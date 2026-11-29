@@ -140,6 +140,26 @@ def register(
         )
         return _leaf(request, ctx, left if left is not None else released)
 
+    @app.get("/photo/{photo_id}/faces", response_class=HTMLResponse)
+    def photo_faces_layer(request: Request, photo_id: int) -> HTMLResponse:
+        """The faces layer of the photo page: the show/hide button, one box per face, and
+        the People line."""
+        return HTMLResponse("")
+
+    @app.post("/photo/{photo_id}/faces/{face_id}/assign", response_class=HTMLResponse)
+    def photo_face_assign(
+        request: Request, photo_id: int, face_id: int, person_id: int = Form(default=0)
+    ) -> HTMLResponse:
+        """Attach the face's group to the owner's person; answers the faces layer."""
+        return HTMLResponse("")
+
+    @app.post("/photo/{photo_id}/faces/{face_id}/person", response_class=HTMLResponse)
+    def photo_face_new_person(
+        request: Request, photo_id: int, face_id: int, name: str = Form(default="")
+    ) -> HTMLResponse:
+        """Create a person for the face's group; answers the faces layer."""
+        return HTMLResponse("")
+
     @app.post("/faces/{group_id}/unassign", response_class=HTMLResponse)
     def face_group_unassign(request: Request, group_id: int) -> HTMLResponse:
         ctx = context()

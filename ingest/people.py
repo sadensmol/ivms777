@@ -58,6 +58,19 @@ class FaceGroup:
     faces: tuple[GroupFace, ...]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PhotoFace:
+    """One face of a photo: its box (x, y, w, h in 0..1 of the upright image), the size of its
+    group and the person of that group, if any."""
+
+    id: int
+    box: tuple[float, float, float, float]
+    group_id: int | None
+    group_size: int
+    person_id: int | None
+    person_name: str | None
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -369,6 +382,28 @@ def release_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> FaceG
         raise
     conn.execute("COMMIT")
     return group_detail(conn, owner_id, int(new_group))
+
+
+def photo_faces(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> list[PhotoFace]:
+    """The faces of the owner's photo, left to right by box, then by id."""
+    return []
+
+
+def assign_face(
+    conn: sqlite3.Connection, owner_id: int, photo_id: int, face_id: int, person_id: int
+) -> PhotoFace | None:
+    """Attach the group of the photo's face to the owner's person; a face with no group gets
+    a group of its own first. None when the photo, the face or the person is missing."""
+    return None
+
+
+def create_person_for_face(
+    conn: sqlite3.Connection, owner_id: int, photo_id: int, face_id: int, name: str
+) -> PhotoFace | None:
+    """Create a person named `name` (never a voice) and attach the group of the photo's face to
+    them. A bad or taken name raises `PersonError`, and nothing is written. None when the photo
+    or the face is missing."""
+    return None
 
 
 def unassign_group(conn: sqlite3.Connection, owner_id: int, group_id: int) -> FaceGroup | None:
