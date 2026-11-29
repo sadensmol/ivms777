@@ -350,6 +350,7 @@ def build_presentation(
     decisions["story"] = {
         **({"source": "draft", "draft_revision": draft.revision} if draft is not None else {}),
         "context_tokens": context_tokens,
+        "teller": None,
         "passages": len(story.script),
         # Whether the final photographs keep the memory's order, "kept" or "broken". A
         # diagnostic: nothing acts on it (§11.1).

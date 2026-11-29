@@ -247,7 +247,7 @@ def write_story(
     shots: list[str] | None = None, language: str = DEFAULT, digest: str = "",
     notes: str = "", directions: str = "", speakers: str = "",
     context_tokens: int | None = None, photos: list[str] | None = None,
-    facts: str = "", cancelled: Callable[[], bool] | None = None,
+    facts: str = "", cancelled: Callable[[], bool] | None = None, teller: str = "",
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
 
