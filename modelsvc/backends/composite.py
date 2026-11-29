@@ -160,7 +160,7 @@ class CompositeBackend:
         check that the reply came from the model that was routed (D26). A stored voice
         identity must never be spoken by another model under its name."""
         def call() -> dict:
-            return self._voice.speak(text, voice, segments, voices, references)
+            return self._voice.speak(text, voice, segments, voices, references, language)
 
         if self._slots is None:  # bare unit tests: no routing, no identity to check
             return self._run(["voice"], Priority.BATCH, "narrating", call)

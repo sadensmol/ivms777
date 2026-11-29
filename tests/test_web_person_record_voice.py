@@ -121,7 +121,16 @@ def test_the_person_page_links_to_record_a_voice_when_the_person_has_one(client)
     assert (f"/voices?person={ann}", RECORD_LINK_TEXT) in page.links
 
 
-def test_no_voice_copy_shows_the_reason_and_no_record_link(jetson):
+def test_the_person_page_on_jetson_links_to_record_a_voice(jetson):
+    ann = add_person(_conn(jetson), name="Ann")
+
+    body, page = _person_page(jetson, ann)
+
+    assert NO_VOICE_COPY not in body
+    assert (f"/voices?person={ann}", RECORD_LINK_TEXT) in page.links
+
+
+def test_no_voice_copy_shows_the_reason_and_no_record_link(jetson_without_voice_copy, jetson):
     ann = add_person(_conn(jetson), name="Ann")
 
     body, page = _person_page(jetson, ann)
@@ -130,7 +139,8 @@ def test_no_voice_copy_shows_the_reason_and_no_record_link(jetson):
     assert not any(href.startswith("/voices?person=") for href in page.hrefs())
 
 
-def test_no_voice_copy_still_lists_the_persons_voices_beside_the_reason(jetson):
+def test_no_voice_copy_still_lists_the_persons_voices_beside_the_reason(
+        jetson_without_voice_copy, jetson):
     ann = add_person(_conn(jetson), name="Ann")
     create_voice(_conn(jetson), OWNER, "Nana", person_id=ann)
 

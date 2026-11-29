@@ -47,6 +47,8 @@ VOICE_TARGETS: dict[str, str] = {
     "kokoro-82m": "audio.kokoro_voice:KokoroVoice",
     "silero-v4-ru": "audio.silero_voice:SileroVoice",
     "voxcpm2": "audio.voxcpm_voice:VoxCPMVoice",
+    "omnivoice": "audio.omnivoice_voice:OmniVoiceVoice",
+    "qwen3-tts-0.6b-base": "audio.qwen3_tts_voice:Qwen3TTSVoice",
 }
 
 # The training child of a bake (§8.1). No slot and no catalog choice: only a bake loads it.
@@ -243,7 +245,7 @@ class SlotManager:
         is single-language, so the swap happens at most once per film.
 
         `cloning=True` routes to the saved-voice entry. False then means the profile
-        has no voice copy for the language (jetson offers none).
+        has no voice copy for the language.
         """
         entry = self.voice_entry_for(language, cloning=cloning)
         if entry is None:
@@ -256,8 +258,8 @@ class SlotManager:
 
     def _register_voice(self) -> None:
         # The `voice` slot is the one whose entries are DIFFERENT models, not variants
-        # of one (§4.1): Kokoro for English, Silero for Russian, VoxCPM2 for a saved
-        # voice. So the child class is chosen by key rather than shared. An unknown key
+        # of one (§4.1): Kokoro for English, Silero for Russian, VoxCPM2 or OmniVoice for
+        # a saved voice. So the child class is chosen by key rather than shared. An unknown key
         # raises: a silent Kokoro fallback would speak another model under its name.
         target = VOICE_TARGETS[self.entry("voice").key]
         self._register_audio_unit("voice", target)

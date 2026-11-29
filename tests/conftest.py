@@ -1,9 +1,11 @@
+import dataclasses
 from pathlib import Path
 
 import pytest
 
 from config import Settings
 from db.connection import connect, migrate
+from models import catalog
 
 
 @pytest.fixture
@@ -30,3 +32,15 @@ def conn(settings: Settings):
     migrate(c)
     yield c
     c.close()
+
+
+@pytest.fixture
+def jetson_without_voice_copy(monkeypatch):
+    """The Jetson with no voice-copy entry and no Whisper: a profile that cannot speak a
+    saved voice. Every profile clones now, but the "not available" path still serves one
+    that does not (§11.1). The catalog helpers read both tuples at call time."""
+    monkeypatch.setattr(catalog, "CATALOG", tuple(
+        entry for entry in catalog.CATALOG if not (entry.clones and "jetson" in entry.profiles)))
+    monkeypatch.setattr(catalog, "TRANSCRIBERS", tuple(
+        dataclasses.replace(entry, profiles=tuple(p for p in entry.profiles if p != "jetson"))
+        for entry in catalog.TRANSCRIBERS))

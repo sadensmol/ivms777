@@ -65,11 +65,10 @@ def test_build_backend_wires_conveyor_on_jetson(tmp_path):
     backend = build_backend(Settings(data_dir=tmp_path, profile="jetson"))
     assert isinstance(backend._scheduler, Scheduler)
     assert backend._scheduler.slots == 1  # jetson serializes the GPU
-    # One managed unit per slot (design §4.1), plus the face unit, which sits outside
-    # the slots and is registered on every profile (§8.1). There is no "off" model any
-    # more, so every slot has one.
+    # One managed unit per slot (design §4.1), plus the face and asr units, which sit
+    # outside the slots (§8.1). There is no "off" model any more, so every slot has one.
     assert set(backend._registry._specs) == {
-        "image_embed", "text_embed", "llm", "llm_vision", "voice", "music", "faces",
+        "image_embed", "text_embed", "llm", "llm_vision", "voice", "music", "faces", "asr",
     }
     assert backend._text_embed_needs == ("text_embed",)
 
@@ -419,16 +418,16 @@ class _CloningVoice:
                       "revision": revision, "conditioning": {}}
         self.calls = []
 
-    def speak(self, text, voice, segments=None, voices=None, references=None):
-        self.calls.append((text, voice, segments, voices, references))
+    def speak(self, text, voice, segments=None, voices=None, references=None, language=None):
+        self.calls.append((text, voice, segments, voices, references, language))
         return self.reply
 
 
 class _CloningSlots:
-    """A SlotManager stub that routes a saved voice to `voxcpm2`, or to nothing."""
+    """A SlotManager stub that routes a saved voice to the entry `key`, or to nothing."""
 
-    def __init__(self, can: bool = True):
-        self.can = can
+    def __init__(self, can: bool = True, key: str = "voxcpm2"):
+        self.can, self.key = can, key
         self.asked: list[tuple[str, bool]] = []
 
     def has_unit(self, unit):
@@ -441,7 +440,24 @@ class _CloningSlots:
     def entry(self, slot):
         from models import catalog
 
-        return catalog.get("voice", "voxcpm2")
+        return catalog.get("voice", self.key)
+
+
+class _VoiceChild:
+    """Stands in for the voice child's `TorchWorker`: records each call and answers as the
+    entry `model` at its pinned commit."""
+
+    def __init__(self, model: str = "omnivoice"):
+        from models import catalog
+
+        self.reply = {"audio": b"RIFF", "sample_rate": 24000, "model": model,
+                      "revision": catalog.get("voice", model).source.revision,
+                      "conditioning": {}}
+        self.calls = []
+
+    def call(self, method, *args):
+        self.calls.append((method, args))
+        return self.reply
 
 
 def test_a_saved_voice_routes_to_the_cloning_entry_on_the_voice_unit_at_batch():
@@ -453,7 +469,7 @@ def test_a_saved_voice_routes_to_the_cloning_entry_on_the_voice_unit_at_batch():
     assert result["model"] == "voxcpm2"
     assert slots.asked == [("ru", True)]
     assert scheduler.seen == [(("voice",), Priority.BATCH)]
-    assert voice.calls == [("hi", "saved:1", ["hi"], ["saved:1"], _REFS)]
+    assert voice.calls == [("hi", "saved:1", ["hi"], ["saved:1"], _REFS, "ru")]
 
 
 def test_a_preset_request_still_routes_without_the_cloning_flag():
@@ -475,14 +491,17 @@ def test_no_voice_copy_for_the_language_is_cloning_unavailable():
     assert voice.calls == []
 
 
-@pytest.mark.parametrize(("model", "revision"), [
-    ("kokoro-82m", None),                 # a preset child answered
-    ("voxcpm2", "0" * 40),                # another Hub commit answered
-    ("voxcpm2", None),
+@pytest.mark.parametrize(("routed", "model", "revision"), [
+    ("voxcpm2", "kokoro-82m", None),                # a preset child answered
+    ("voxcpm2", "voxcpm2", "0" * 40),               # another Hub commit answered
+    ("voxcpm2", "voxcpm2", None),
+    ("omnivoice", "voxcpm2", _VOXCPM_REVISION),     # the Jetson routed, another key answered
+    ("omnivoice", "omnivoice", "0" * 40),
+    ("omnivoice", "omnivoice", None),
 ])
-def test_a_reply_from_another_model_or_revision_is_refused(model, revision):
+def test_a_reply_from_another_model_or_revision_is_refused(routed, model, revision):
     backend = CompositeBackend(embed=None, voice=_CloningVoice(model, revision),
-                               slots=_CloningSlots(), scheduler=_RecordingScheduler())
+                               slots=_CloningSlots(key=routed), scheduler=_RecordingScheduler())
     with pytest.raises(RuntimeError, match="voice identity mismatch"):
         backend.speak("hi", "en", "saved:1", references=_REFS)
 
@@ -492,19 +511,43 @@ def test_without_a_slot_manager_references_pass_straight_to_the_voice():
     backend = CompositeBackend(embed=None, voice=voice)
     assert backend.speak("hi", "en", "saved:1", references=_REFS)["model"] == "anything"
     assert voice.calls[0][4] is _REFS
+    assert voice.calls[0][5] == "en"
 
 
-def test_voice_backend_sends_references_only_when_given():
+def test_voice_backend_sends_references_and_the_language_only_when_given():
     from modelsvc.backends.voice_backend import VoiceBackend
 
     worker = _RecordingWorker()
     backend = VoiceBackend(lambda: worker)
     backend.speak("hi", "af_heart", ["hi"], [None])
-    backend.speak("hi", "saved:1", ["hi"], ["saved:1"], _REFS)
+    backend.speak("hi", "saved:1", ["hi"], ["saved:1"], _REFS, "ru")
     assert worker.calls == [
         ("speak", ("hi", "af_heart", ["hi"], [None])),
-        ("speak", ("hi", "saved:1", ["hi"], ["saved:1"], _REFS)),
+        ("speak", ("hi", "saved:1", ["hi"], ["saved:1"], _REFS, "ru")),
     ]
+
+
+def test_the_target_language_reaches_the_voice_copy_child():
+    from modelsvc.backends.voice_backend import VoiceBackend
+
+    child = _VoiceChild("omnivoice")
+    backend = CompositeBackend(embed=None, voice=VoiceBackend(lambda: child),
+                               slots=_CloningSlots(key="omnivoice"),
+                               scheduler=_RecordingScheduler(), profile="jetson")
+    assert _REFS["saved:1"]["language"] == "en"     # an English take narrates a Russian film
+    backend.speak("Привет", "ru", "saved:1", ["Привет"], ["saved:1"], references=_REFS)
+    assert child.calls == [("speak", ("Привет", "saved:1", ["Привет"], ["saved:1"], _REFS, "ru"))]
+
+
+def test_a_preset_speak_sends_four_arguments():
+    from modelsvc.backends.voice_backend import VoiceBackend
+
+    child = _VoiceChild("kokoro-82m")
+    backend = CompositeBackend(embed=None, voice=VoiceBackend(lambda: child),
+                               slots=_CloningSlots(), scheduler=_RecordingScheduler(),
+                               profile="jetson")
+    backend.speak("hi", "en", "af_heart", ["hi"], [None])
+    assert child.calls == [("speak", ("hi", "af_heart", ["hi"], [None]))]
 
 
 @pytest.mark.parametrize(("language", "preset"), [("en", "kokoro-82m"), ("ru", "silero-v4-ru")])
@@ -757,11 +800,12 @@ def _asr_backend(*, child=None, offered=True, resident=(), states=(((), 20000.0)
     return backend, scheduler, registry
 
 
-def test_transcribe_runs_the_asr_unit_at_batch_and_names_the_entry():
+@pytest.mark.parametrize("profile", ["mac", "jetson"])
+def test_transcribe_runs_the_asr_unit_at_batch_and_names_the_entry(profile):
     from modelsvc.scheduler import Priority
 
     child = _AsrChild()
-    backend, scheduler, _ = _asr_backend(child=child)
+    backend, scheduler, _ = _asr_backend(child=child, profile=profile)
 
     result = backend.transcribe(b"take", "ru")
 
@@ -801,7 +845,7 @@ def test_a_reply_of_another_revision_is_an_identity_mismatch():
 
 
 @pytest.mark.parametrize(("offered", "profile"), [(False, "mac"), (True, "jetson")])
-def test_no_asr_unit_is_transcribe_not_offered(offered, profile):
+def test_no_asr_unit_is_transcribe_not_offered(jetson_without_voice_copy, offered, profile):
     from modelsvc.backends.base import TranscribeNotOffered
 
     backend, scheduler, _ = _asr_backend(offered=offered, profile=profile)
@@ -883,7 +927,7 @@ def test_the_fake_transcribes_a_scripted_text_per_take():
     import io
     import wave
 
-    from modelsvc.backends.base import TranscribeNotOffered, TranscribeRefused
+    from modelsvc.backends.base import TranscribeRefused
 
     def take(sample: bytes) -> bytes:
         buffer = io.BytesIO()
@@ -902,8 +946,15 @@ def test_the_fake_transcribes_a_scripted_text_per_take():
     assert fake.transcribe(other, "en")["text"] == "fake words"
     with pytest.raises(TranscribeRefused):
         fake.transcribe(other, "de")
+    assert FakeBackend("jetson").transcribe(other, "en")["text"] == "fake words"
+
+
+def test_the_fake_refuses_to_transcribe_where_no_transcriber_is_offered(
+        jetson_without_voice_copy):
+    from modelsvc.backends.base import TranscribeNotOffered
+
     with pytest.raises(TranscribeNotOffered):
-        FakeBackend("jetson").transcribe(other, "en")
+        FakeBackend("jetson").transcribe(b"take", "en")
 
 
 _ECAPA_REV = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"

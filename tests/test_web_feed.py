@@ -1079,7 +1079,15 @@ def test_the_picker_shows_presets_and_no_saved_group_with_no_saved_voice(voiced)
         f"preset:{s.name}" for s in offered("ru")]
 
 
-def test_the_picker_on_jetson_offers_presets_and_says_voice_copy_is_not_available(voiced_jetson):
+def test_the_picker_on_jetson_offers_the_saved_voices(voiced_jetson):
+    voice = _voice(voiced_jetson, "Grandma", "en")
+    body = voiced_jetson.get("/feed/memory-0?lang=en").text
+    assert _options(body, SAVED) == [("", AUTOMATIC, True), (str(voice.id), "Grandma", False)]
+    assert "Voice copy not available on this device" not in body
+
+
+def test_the_picker_without_voice_copy_offers_presets_and_says_it_is_not_available(
+        jetson_without_voice_copy, voiced_jetson):
     from feed.voice import offered
 
     _voice(voiced_jetson, "Grandma", "en")
@@ -1164,7 +1172,21 @@ def test_a_narrator_that_is_not_ready_for_the_language_is_409(voiced, words, lan
     assert sv.read_narrator(_ctx(voiced).conn, _group(voiced), "en") is None
 
 
-def test_a_narrator_on_jetson_is_409(voiced_jetson):
+def test_a_saved_narrator_on_jetson_prepares_and_regenerate_preselects_it(voiced_jetson):
+    voice = _voice(voiced_jetson, "Grandma", "en")
+    response = voiced_jetson.post("/feed/memory-0/prepare",
+                                  data={"lang": "en", "narrator": str(voice.id)},
+                                  follow_redirects=False)
+    assert response.status_code == 303
+    voiced_jetson.app.state.await_feed_build()
+    assert (sv.read_narrator(_ctx(voiced_jetson).conn, _group(voiced_jetson), "en")
+            == sv.NarratorChoice(voice.id))
+    body = voiced_jetson.get("/feed/memory-0?lang=en").text
+    regen = body[body.index('class="feed-regen"'):]
+    assert _options(regen, SAVED) == [("", AUTOMATIC, False), (str(voice.id), "Grandma", True)]
+
+
+def test_a_narrator_without_voice_copy_is_409(jetson_without_voice_copy, voiced_jetson):
     voice = _voice(voiced_jetson, "Grandma", "en")
     response = voiced_jetson.post("/feed/memory-0/prepare",
                                   data={"lang": "en", "narrator": str(voice.id)},
@@ -1227,7 +1249,8 @@ def test_a_stored_narrator_that_cannot_narrate_stays_selected_and_links_to_its_v
     assert _no_build_started(voiced)
 
 
-def test_a_stored_narrator_on_jetson_shows_not_available(voiced_jetson):
+def test_a_stored_narrator_without_voice_copy_shows_not_available(jetson_without_voice_copy,
+                                                                 voiced_jetson):
     voice = _voice(voiced_jetson, "Grandma", "en")
     sv.set_narrator(_ctx(voiced_jetson).conn, _group(voiced_jetson), "en", voice.id)
     options = _options(voiced_jetson.get("/feed/memory-0?lang=en").text, SAVED)
@@ -1375,7 +1398,14 @@ def test_the_picker_hints_how_the_voice_is_chosen(client):
     assert "never picked" not in body
 
 
-def test_on_jetson_the_hint_says_the_story_picks_a_preset_voice(voiced_jetson):
+def test_on_jetson_the_hint_says_the_story_may_pick_a_saved_voice(voiced_jetson):
+    body = voiced_jetson.get("/feed/memory-0?lang=en").text
+    assert ("The story picks the voice: a preset voice or one of your saved voices ready for "
+            "English. Otherwise the memory's mood picks a preset voice.") in body
+
+
+def test_without_voice_copy_the_hint_says_the_story_picks_a_preset_voice(
+        jetson_without_voice_copy, voiced_jetson):
     body = voiced_jetson.get("/feed/memory-0?lang=en").text
     assert ("The story picks a preset voice; otherwise the memory's mood guides "
             "the choice.") in body

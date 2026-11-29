@@ -81,7 +81,7 @@ def test_apply_registers_a_unit_per_slot(tmp_path):
     manager, registry, _, _ = _manager(tmp_path)
     manager.apply(catalog.DEFAULTS["jetson"])
     assert set(registry._specs) == {
-        "image_embed", "text_embed", "llm", "llm_vision", "voice", "music", "faces",
+        "image_embed", "text_embed", "llm", "llm_vision", "voice", "music", "faces", "asr",
     }
 
 
@@ -282,9 +282,10 @@ def test_a_saved_voice_routes_to_the_cloning_child_with_its_revision(tmp_path):
     assert registry.cost_mb("voice") == catalog.get("voice", "voxcpm2").cost_mb
 
 
-def test_preset_routing_never_picks_the_cloning_entry(tmp_path):
-    manager, _, _, _ = _manager(tmp_path, profile="mac")
-    manager.apply(catalog.DEFAULTS["mac"])
+@pytest.mark.parametrize("profile", ["mac", "jetson"])
+def test_preset_routing_never_picks_the_cloning_entry(tmp_path, profile):
+    manager, _, _, _ = _manager(tmp_path, profile=profile)
+    manager.apply(catalog.DEFAULTS[profile])
     for language in ("en", "ru"):
         assert manager.voice_entry_for(language).clones is False
 
@@ -303,7 +304,22 @@ def test_a_saved_voice_never_reaches_a_preset_child(tmp_path):
     assert manager.voice_entry_for("en", cloning=True).key == "voxcpm2"
 
 
-def test_jetson_has_no_voice_copy_and_keeps_its_voice(tmp_path):
+@pytest.mark.parametrize("language", ["en", "ru"])
+def test_jetson_voice_copy_routes_to_the_omnivoice_child(tmp_path, language):
+    manager, registry, built, _ = _manager(tmp_path, profile="jetson")
+    manager.apply(catalog.DEFAULTS["jetson"])
+
+    assert manager.ensure_voice_for(language, cloning=True) is True
+    assert manager.entry("voice").key == "omnivoice"
+    registry.ensure("voice")
+    worker = built["workers"][-1]
+    source = catalog.get("voice", "omnivoice").source
+    assert worker.target == "audio.omnivoice_voice:OmniVoiceVoice"
+    assert worker.args == (source.repo, "cuda", source.revision)   # no LoRA argument
+    assert registry.cost_mb("voice") == catalog.get("voice", "omnivoice").cost_mb
+
+
+def test_a_profile_without_voice_copy_keeps_its_voice(jetson_without_voice_copy, tmp_path):
     manager, _, _, _ = _manager(tmp_path, profile="jetson")
     manager.apply(catalog.DEFAULTS["jetson"])
     generation = manager.generation
@@ -401,7 +417,8 @@ def test_a_slot_switch_never_touches_a_leased_training_unit(tmp_path):
 ASR_TARGET = "audio.whisper_asr:WhisperASR"
 
 
-@pytest.mark.parametrize(("profile", "device"), [("mac", "mps"), ("cloud", "cuda")])
+@pytest.mark.parametrize(("profile", "device"),
+                         [("mac", "mps"), ("jetson", "cuda"), ("cloud", "cuda")])
 def test_the_asr_unit_is_registered_from_the_transcriber_entry(tmp_path, profile, device):
     manager, registry, built, _ = _manager(tmp_path, profile=profile)
     manager.apply(catalog.DEFAULTS[profile])
@@ -434,7 +451,7 @@ def test_a_slot_switch_leaves_a_running_asr_child_alone(tmp_path):
     assert manager.worker("asr") is whisper
 
 
-def test_no_asr_unit_on_jetson(tmp_path):
+def test_no_asr_unit_where_no_transcriber_is_offered(jetson_without_voice_copy, tmp_path):
     manager, registry, _, _ = _manager(tmp_path, profile="jetson")
     manager.apply(catalog.DEFAULTS["jetson"])
     assert "asr" not in registry._specs

@@ -271,12 +271,15 @@ class VoxCPMVoice:
     def speak(self, text: str, voice: str | None = None,
               segments: list[str] | None = None,
               voices: list[str | None] | None = None,
-              references: dict | None = None) -> dict:
+              references: dict | None = None, language: str | None = None) -> dict:
         """One WAV for the whole script, every passage in its saved voice.
 
         Same-voice passages are one run (`audio/segments.py`). A run is cut again into
         sentence pieces of at most 500 characters, because one long autoregressive call
         has no measured behaviour on VoxCPM2; the pieces join with no gap.
+
+        `language` is accepted and not used: VoxCPM2 takes no language argument, and its
+        speech must stay what it was before the gateway sent one (§5.1).
         """
         used = check_references(voice, voices, references)
         caches: dict[str, dict | None] = {}

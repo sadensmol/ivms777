@@ -234,12 +234,29 @@ def test_voxcpm2_is_a_pinned_cloning_voice_for_mac_and_cloud():
     assert "ESTIMATE" in entry.note
 
 
+def test_omnivoice_is_a_pinned_cloning_voice_for_jetson_only():
+    entry = catalog.get("voice", "omnivoice")
+    assert isinstance(entry.source, catalog.HfSource)
+    assert entry.source.repo == "k2-fsa/OmniVoice"
+    revision = entry.source.revision
+    assert revision is not None and len(revision) == 40
+    assert all(c in "0123456789abcdef" for c in revision)
+    assert entry.profiles == ("jetson",)
+    assert entry.clones is True
+    assert entry.languages == ("en", "ru")
+    assert entry.speakers == ()           # a saved voice, never a preset speaker
+    assert entry.adapter is None          # no voice models (LoRA) on the Jetson
+    assert entry.cost_measured is False   # not measured on the board yet
+    assert "ESTIMATE" in entry.note
+
+
 def test_unpinned_hf_entries_keep_following_main():
     assert catalog.get("voice", "kokoro-82m").source.revision is None
 
 
 def test_the_cloning_entry_follows_the_profile():
-    assert catalog.cloning_entry_for("jetson", "en") is None
+    assert catalog.cloning_entry_for("jetson", "en").key == "omnivoice"
+    assert catalog.cloning_entry_for("jetson", "ru").key == "omnivoice"
     assert catalog.cloning_entry_for("mac", "ru").key == "voxcpm2"
     assert catalog.cloning_entry_for("cloud", "en").key == "voxcpm2"
     assert catalog.cloning_entry_for("mac", "klingon") is None
@@ -248,6 +265,11 @@ def test_the_cloning_entry_follows_the_profile():
 def test_cloning_languages_follow_the_feed_order():
     assert catalog.cloning_languages("cloud") == ("en", "ru")
     assert catalog.cloning_languages("mac") == ("en", "ru")
+    assert catalog.cloning_languages("jetson") == ("en", "ru")
+
+
+def test_a_profile_without_a_cloning_entry_offers_no_voice_copy(jetson_without_voice_copy):
+    assert catalog.cloning_entry_for("jetson", "en") is None
     assert catalog.cloning_languages("jetson") == ()
 
 
@@ -319,7 +341,7 @@ def test_the_transcriber_is_one_pinned_whisper_entry():
         "openai/whisper-large-v3-turbo", revision="41f01f3fe87f28c78e2fbf8b568835947dd65ed9")
     assert entry.cost_mb == 4000
     assert entry.cost_measured is False
-    assert entry.profiles == ("mac", "cloud")
+    assert entry.profiles == ("mac", "jetson", "cloud")
     assert entry.languages == ("en", "ru")
 
 
@@ -332,10 +354,14 @@ def test_asr_is_no_slot_and_no_catalog_choice():
 def test_the_transcriber_follows_the_profile():
     assert catalog.transcriber_for("mac") is catalog.TRANSCRIBERS[0]
     assert catalog.transcriber_for("cloud") is catalog.TRANSCRIBERS[0]
+    assert catalog.transcriber_for("jetson") is catalog.TRANSCRIBERS[0]
+
+
+def test_a_profile_without_a_transcriber_has_none(jetson_without_voice_copy):
     assert catalog.transcriber_for("jetson") is None
 
 
-@pytest.mark.parametrize("profile", ["mac", "cloud"])
+@pytest.mark.parametrize("profile", PROFILES)
 def test_the_transcriber_can_load_where_it_is_offered(profile):
     settings = Settings(profile=profile, data_dir=Path("/tmp/pl"))
     entry = catalog.transcriber_for(profile)

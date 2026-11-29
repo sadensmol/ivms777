@@ -441,6 +441,31 @@ CATALOG: tuple[ModelEntry, ...] = (
             guidance_minutes=(5.0, 10.0),
         ),
     ),
+    ModelEntry(
+        key="omnivoice", slot="voice", display="OmniVoice · voice copy",
+        source=HfSource("k2-fsa/OmniVoice", revision="3fc979d1cd72492cd679c5ac2611e0d7ac047ba1"),
+        size_mb=3116, cost_mb=3000, cost_measured=False,
+        profiles=("jetson",), languages=("en", "ru"), clones=True,
+        note="Voice copy on the Jetson (§4.1, §11.1): speaks a SAVED voice from its example clip "
+             "and the clip's heard words; no preset speakers, no voice models (LoRA). 0.8B with its "
+             "audio tokenizer, 24 kHz mono, loaded in float16 on CUDA. Code Apache-2.0; the weights "
+             "are CC-BY-NC 4.0, NON-COMMERCIAL: fine for a personal library, not for shipping. "
+             "Pinned to one Hub commit. The cost is an ESTIMATE: the float16 model 1168 MiB + the "
+             "audio tokenizer 768 MiB + 1000 MB of runtime. Measure it and pin it with "
+             "IVMS777_MODEL_COST_MB {\"voice\": ...}.",
+    ),
+    ModelEntry(
+        key="qwen3-tts-0.6b-base", slot="voice", display="Qwen3-TTS 0.6B · voice copy (trial)",
+        source=HfSource("Qwen/Qwen3-TTS-12Hz-0.6B-Base",
+                        revision="5d83992436eae1d760afd27aff78a71d676296fc"),
+        size_mb=2400, cost_mb=3400, cost_measured=False,
+        profiles=("jetson",), languages=("en", "ru"), clones=True,
+        note="TRIAL ONLY (§4.1): the second Jetson voice-copy candidate, removed when it loses the "
+             "board trial. Speaks a SAVED voice from its example clip and the clip's heard words; "
+             "no preset speakers, no voice models (LoRA). 12 Hz speech tokens, 24 kHz mono, loaded "
+             "in bfloat16 on CUDA. Apache-2.0. Pinned to one Hub commit. The cost is an ESTIMATE: "
+             "2395 MiB of files + 1000 MB of runtime.",
+    ),
     # --- music (feed soundtrack, design §11.1) -------------------------------
     ModelEntry(
         key="musicgen-small",
@@ -487,7 +512,7 @@ TRANSCRIBERS: tuple[ModelEntry, ...] = (
         source=HfSource("openai/whisper-large-v3-turbo",
                         revision="41f01f3fe87f28c78e2fbf8b568835947dd65ed9"),
         size_mb=1547, cost_mb=4000, cost_measured=False,
-        profiles=("mac", "cloud"), languages=("en", "ru"),
+        profiles=("mac", "jetson", "cloud"), languages=("en", "ru"),
         note="Hears the words of each take of a saved voice right after it is saved (§4.1, §8.1, §11.1). "
              "808,878,080 params, MIT weights, 16 kHz input, a 30 s window (a take is 5-30 s). Loaded in "
              "float32 on MPS and CUDA, so the cost is an ESTIMATE: 808,878,080 x 4 B + runtime. Measure it "

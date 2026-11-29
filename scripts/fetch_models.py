@@ -7,7 +7,9 @@ looks like a 503 rather than a download. That silent path is exactly how a
 licence-gated music model turned into "the film just has no music".
 
 A failed download FAILS the target, so `make up` stops instead of starting an app
-that is missing a model. It used to be swallowed: aimed at the container path `/data`,
+that is missing a model. On the Jetson, `make run-jetson` runs it inside the `models`
+container with `--only voice,asr` once the service answers (§3.1): the only container
+with the Hugging Face cache, and the voice-copy children load from disk only. It used to be swallowed: aimed at the container path `/data`,
 the Silero download failed on every Mac and the app started with no Russian voice.
 Every model is still tried first, so one run reports every failure at once.
 """
@@ -95,11 +97,16 @@ def _fetch_url(url: str, settings: Settings) -> None:
 def main(argv: list[str] | None = None, *, fetch=None) -> int:
     parser = argparse.ArgumentParser(description="Download every model the app needs.")
     parser.add_argument("--profile", default=None)
+    parser.add_argument("--only", default=None,
+                        help="comma-separated slots or units to fetch, e.g. voice,asr")
     args = parser.parse_args(argv)
     settings = Settings(profile=args.profile) if args.profile else Settings()
     fetch = fetch or (lambda target: _fetch(target, settings))
 
     pairs = wanted(settings)
+    if args.only:
+        only = {name.strip() for name in args.only.split(",") if name.strip()}
+        pairs = [(slot, target) for slot, target in pairs if slot in only]
     print(f"  pre-fetching {len(pairs)} model(s) for profile {settings.profile}…")
     skipped: list[tuple[str, str]] = []
     for slot, target in pairs:
@@ -111,7 +118,7 @@ def main(argv: list[str] | None = None, *, fetch=None) -> int:
     for target, reason in skipped:
         print(f"  ! skipped {target} — {reason}")
     if skipped:
-        print("  make up stops: every model above must download before the app starts.")
+        print("  the target stops: every model above must download before the app uses it.")
         return 1
     return 0
 

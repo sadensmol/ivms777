@@ -1871,15 +1871,16 @@ def story_speakers(monkeypatch):
     return seen
 
 
+@pytest.mark.parametrize("profile", ["mac", "jetson"])
 def test_automatic_may_pick_a_ready_saved_voice(conn, memory_group, audio, voices,
-                                               story_speakers):
+                                               story_speakers, profile):
     from feed.saved_voices import reference_for, token
     from feed.voice import catalogue_for_prompt, offered
 
     grandma, example = saved_voice(conn, voices, "Grandma")
     models = SavedModels(narrator="Grandma")
     result = build_presentation(conn, models, audio, 1, memory_group, voices=voices,
-                                profile="mac")
+                                profile=profile)
     assert result.status == "ready"
     shown = story_speakers[-1].splitlines()
     assert set(catalogue_for_prompt("en").splitlines()) <= set(shown)
@@ -1973,7 +1974,6 @@ def test_an_automatic_story_that_names_no_voice_gets_the_mood_preset(conn, memor
     ("russian takes only", "mac", True),
     ("no heard take", "mac", True),
     ("ready", None, True),
-    ("ready", "jetson", True),
     ("ready", "mac", False),
 ])
 def test_automatic_without_a_saved_candidate_casts_presets_only(
@@ -1990,6 +1990,22 @@ def test_automatic_without_a_saved_candidate_casts_presets_only(
     models = SavedModels(narrator="Grandma")
     result = build_presentation(conn, models, audio, 1, memory_group,
                                 voices=voices if with_voices else None, profile=profile)
+    assert result.status == "ready"
+    assert story_speakers[-1] == catalogue_for_prompt("en")
+    assert models.spoken_voice == pick_speaker("en", read_signals(conn, memory_group))
+    assert result.decisions["cast"]["narrator_chosen_by"] == "mood"
+    assert models.references is None
+
+
+def test_automatic_on_a_profile_without_voice_copy_casts_presets_only(
+        jetson_without_voice_copy, conn, memory_group, audio, voices, story_speakers):
+    from feed.signals import read_signals
+    from feed.voice import catalogue_for_prompt, pick_speaker
+
+    saved_voice(conn, voices, "Grandma")
+    models = SavedModels(narrator="Grandma")
+    result = build_presentation(conn, models, audio, 1, memory_group, voices=voices,
+                                profile="jetson")
     assert result.status == "ready"
     assert story_speakers[-1] == catalogue_for_prompt("en")
     assert models.spoken_voice == pick_speaker("en", read_signals(conn, memory_group))

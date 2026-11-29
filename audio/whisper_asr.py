@@ -75,7 +75,8 @@ class WhisperASR:
             path = snapshot_download(repo, revision=revision, local_files_only=True)
         except LocalEntryNotFoundError as exc:
             raise RuntimeError(
-                f"Whisper weights for {revision} are not on disk: run `make models`"
+                f"Whisper weights for {revision} are not on disk: run `make models` "
+                "(`make run-jetson` on the Jetson)"
             ) from exc
         # The snapshot folder is the commit; anything else is another revision.
         if Path(path).name != revision:

@@ -35,6 +35,7 @@ from feed.saved_voices import (
     request_voice_deletion,
 )
 from feed.voice_preview import PREVIEW_SENTENCES
+from models import catalog
 from models.catalog import cloning_entry_for
 from tests.test_feed_build import WORDS
 from tests.test_saved_voices import hand_header, make_wav
@@ -355,7 +356,19 @@ def test_a_duplicate_example_is_400(client):
     assert "already has" in response.json()["detail"]
 
 
-def test_jetson_shows_the_notice_and_refuses_with_409(jetson):
+def test_jetson_offers_new_voice_and_shows_no_notice(jetson):
+    voice = create_voice(ctx(jetson).conn, OWNER, "Grandma")
+    body = jetson.get("/voices").text
+    assert NOT_AVAILABLE not in body
+    assert "voices-new" in body and "New voice" in body
+    page = leaf(jetson, voice.id)
+    assert NOT_AVAILABLE not in page
+    assert 'class="voice-record"' in page and "voice-upload" in page
+    assert jetson.post("/voices", data={"name": "Nana"}).status_code == 200
+
+
+def test_a_profile_without_voice_copy_shows_the_notice_and_refuses_with_409(
+        jetson_without_voice_copy, jetson):
     voice = create_voice(ctx(jetson).conn, OWNER, "Grandma")
     body = jetson.get("/voices").text
     assert "Voice copy is not available on this device." in body
@@ -984,7 +997,8 @@ def test_a_take_with_no_usable_words_says_why_on_its_row(client):
     assert "Hello there." not in _part(body, "recordings")   # no row shows the heard words
 
 
-def test_takes_of_a_language_voice_copy_does_not_speak_stay_with_no_record(jetson):
+def test_takes_of_a_language_voice_copy_does_not_speak_stay_with_no_record(
+        jetson_without_voice_copy, jetson):
     c = ctx(jetson)
     voice = create_voice(c.conn, OWNER, "Grandma")
     take = add_example(c.conn, c.voices, OWNER, voice.id, language="en", source="recorded",
@@ -1265,8 +1279,9 @@ class VoiceCopyModels(HeardModels):
     voice-copy model and reports, per reference, the conditioning it built from the take
     (D86). A text in `gates` waits for its Event."""
 
-    def __init__(self):
+    def __init__(self, entry=VOXCPM):
         super().__init__()
+        self.entry = entry
         self.calls: list[str] = []
         self.references: list[dict] = []
         self.gates: dict[str, threading.Event] = {}
@@ -1285,10 +1300,11 @@ class VoiceCopyModels(HeardModels):
             self.blocked.set()
             assert gate.wait(10)
         return {
-            "audio": _audio_for(text), "sample_rate": 48000, "model": VOXCPM.key,
-            "revision": VOXCPM.source.revision,
-            "conditioning": {token: {"state": "built", "model": VOXCPM.key,
-                                     "revision": VOXCPM.source.revision, "reason": None, "blob": None}
+            "audio": _audio_for(text), "sample_rate": 48000, "model": self.entry.key,
+            "revision": self.entry.source.revision,
+            "conditioning": {token: {"state": "built", "model": self.entry.key,
+                                     "revision": self.entry.source.revision, "reason": None,
+                                     "blob": None}
                              for token in references},
             "adapters": {token: {"state": "none", "sha256": None} for token in references},
         }
@@ -1466,7 +1482,8 @@ def test_a_test_in_a_language_voice_copy_does_not_speak_is_409(client, models, l
     assert (response.status_code, response.json()["detail"]) == (409, NOT_AVAILABLE)
 
 
-def test_a_test_on_jetson_is_409(jetson, models):
+def test_a_test_on_a_profile_without_voice_copy_is_409(jetson_without_voice_copy, jetson,
+                                                       models):
     voice, _ = voice_with_example(jetson)
     response = _test(jetson, voice.id)
     assert (response.status_code, response.json()["detail"]) == (409, NOT_AVAILABLE)
@@ -3307,6 +3324,24 @@ def test_on_cloud_a_saved_take_is_heard_and_a_test_speaks_from_its_words(setting
     reference = models.references[0][sv.token(voice.id)]
     assert reference["sha256"] == found.take.content_hash and reference["transcript"] == WORDS
     assert "adapter" not in reference
+
+
+def test_on_jetson_a_saved_take_is_heard_and_a_test_speaks_from_its_words(jetson,
+                                                                           monkeypatch):
+    omnivoice = catalog.get("voice", "omnivoice")
+    models = VoiceCopyModels(omnivoice)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: models)
+    voice = create_voice(ctx(jetson).conn, OWNER, "Grandma")
+    assert post_example(jetson, voice.id).status_code == 200
+    jetson.app.state.await_voice_hearing()
+    found = sv.film_take(ctx(jetson).conn, OWNER, voice.id, "en")
+    assert found.problem is None and found.take.transcript == WORDS
+    assert jetson.post(f"/voices/{voice.id}/hear").status_code == 200
+    jetson.app.state.await_voice_hearing()
+    assert _test(jetson, voice.id).status_code == 200
+    jetson.app.state.await_voice_preview()
+    assert _stored_tests(jetson) == [(voice.id, EN_2)]
+    assert models.references[0][sv.token(voice.id)]["transcript"] == WORDS
 
 
 class FailOnceGatedASR(HeardModels):
