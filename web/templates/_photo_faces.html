@@ -1,0 +1,46 @@
+{# The faces layer of the photo page (design §13 `/photo/{id}`, §13.1). photo-faces.js puts
+   #photo-faces over the image and swaps #photo-people into the panel. A name is plain text,
+   never a link: a person page is another leaf. #}
+<div id="photo-faces" class="photo-faces" data-photo-id="{{ photo_id }}">
+  {% if faces %}
+    <button id="faces-toggle" class="faces-toggle" type="button" aria-pressed="true">Faces ({{ faces|length }})</button>
+    <div class="face-boxes">
+      {% for face in faces %}
+        <div class="face-box" data-face-id="{{ face.id }}"
+             style="left: {{ '%.3f'|format(face.box[0] * 100) }}%; top: {{ '%.3f'|format(face.box[1] * 100) }}%; width: {{ '%.3f'|format(face.box[2] * 100) }}%; height: {{ '%.3f'|format(face.box[3] * 100) }}%;">
+          {% if face.person_name is not none %}
+            <span class="face-label">{{ face.person_name }}</span>
+          {% else %}
+            <button class="face-add" type="button">Add to person</button>
+            <div class="face-form" hidden>
+              {% if face.group_size > 1 %}
+                <p class="face-hint">This names all {{ face.group_size }} faces of this group.</p>
+              {% endif %}
+              {% if people %}
+                <form class="js-photo-face-form" method="post"
+                      action="/photo/{{ photo_id }}/faces/{{ face.id }}/assign">
+                  <label for="face-{{ face.id }}-person">This is</label>
+                  <select id="face-{{ face.id }}-person" name="person_id" required>
+                    {% for person in people %}
+                      <option value="{{ person.id }}">{{ person.name }}</option>
+                    {% endfor %}
+                  </select>
+                  <button type="submit">Attach</button>
+                </form>
+              {% endif %}
+              <form class="js-photo-face-form" method="post"
+                    action="/photo/{{ photo_id }}/faces/{{ face.id }}/person">
+                <label for="face-{{ face.id }}-name">New person</label>
+                <input type="text" id="face-{{ face.id }}-name" name="name" maxlength="80" required
+                       placeholder="Grandma">
+                <button type="submit">Create</button>
+              </form>
+              <p class="face-error" role="alert" hidden></p>
+            </div>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+</div>
+<p id="photo-people" class="photo-people"{% if not names %} hidden{% endif %}>{% if names %}People: {{ names|join(', ') }}{% endif %}</p>

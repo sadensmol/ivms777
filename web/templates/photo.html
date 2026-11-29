@@ -13,7 +13,12 @@
        within this collection by carrying the ctx query forward. #}
     {% if prev_id %}<a class="photo-nav prev" href="/photo/{{ prev_id }}{{ q }}" title="Previous (←)"
        onclick="location.replace(this.href);return false;">‹</a>{% endif %}
-    <img class="photo-full" src="/thumb/{{ photo['id'] }}?size=detail" alt="">
+    {# The faces layer (§13) is fetched after first paint by photo-faces.js and replaces
+       #photo-faces; its boxes are percentages of this frame, which is the image's size. #}
+    <div class="photo-frame" data-photo-id="{{ photo['id'] }}">
+      <img class="photo-full" src="/thumb/{{ photo['id'] }}?size=detail" alt="">
+      <div id="photo-faces" class="photo-faces"></div>
+    </div>
     {% if next_id %}<a class="photo-nav next" href="/photo/{{ next_id }}{{ q }}" title="Next (→)"
        onclick="location.replace(this.href);return false;">›</a>{% endif %}
   </div>
@@ -97,7 +102,7 @@
 
     {# The people recognised in the photo (§6, §13): plain text — a link to a person
        would open a leaf from a leaf (§13.1). #}
-    {% if people %}<p class="photo-people">People: {{ people|join(', ') }}</p>{% endif %}
+    <p id="photo-people" class="photo-people"{% if not people %} hidden{% endif %}>{% if people %}People: {{ people|join(', ') }}{% endif %}</p>
 
     <h3>AI</h3>
     {% if embedded %}
@@ -187,10 +192,18 @@
     return false;
   }
   // Desktop keyboard paging: ← newer, → older (mirrors the ‹/› buttons); Esc closes.
+  // An open Add to person form of the faces layer is a level of this leaf: Esc closes it
+  // first, and the arrows never page out of a field being typed in (§13.1 rule 4).
   (function () {
     var prev = {{ prev_id or 'null' }}, next = {{ next_id or 'null' }};
     var q = "{{ ('?' + ctx_query) if ctx_query else '' }}";
     document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && window.photoFaces && window.photoFaces.escape()) { return; }
+      var tag = e.target && e.target.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+        if (e.key === "Escape") { ivmsClose(); }
+        return;
+      }
       // replace (not push) so "close" always returns to the grid, not the chain
       // of photos paged through; q keeps paging inside the same collection.
       if (e.key === "ArrowLeft" && prev) { location.replace("/photo/" + prev + q); }
@@ -199,4 +212,5 @@
     });
   })();
 </script>
+<script src="/static/photo-faces.js?v={{ static_v('photo-faces.js') }}" defer></script>
 {% endblock %}
