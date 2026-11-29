@@ -45,6 +45,12 @@
   globalThis.t = translate;
   globalThis.tn = translatePlural;
 
+  // Work the page must not lose to a language reload (an upload): `pageWork.begin(name)`
+  // when it starts, `pageWork.end(name)` when it ends. While any runs, the page stays
+  // as it is, in its own language (design §13.2).
+  const work = new Set();
+  globalThis.pageWork = { begin: (name) => work.add(name), end: (name) => work.delete(name) };
+
   // A page the browser brings back without asking the server — the bfcache on Back,
   // or htmx's own history cache — still shows the language it was made in. When the
   // owner chose another one meanwhile, reload it at the same URL (design §13.2).
@@ -52,7 +58,7 @@
     try {
       const response = await fetch("/settings/language", { cache: "no-store" });
       const { language } = await response.json();
-      if (language && language !== page.documentElement.lang) { location.reload(); }
+      if (language && language !== page.documentElement.lang && !work.size) { location.reload(); }
     } catch (error) {
       // The next htmx request corrects the page instead (StalePageLanguage).
     }
@@ -61,5 +67,14 @@
   if (win && typeof win.addEventListener === "function" && page && page.documentElement) {
     win.addEventListener("pageshow", (event) => { if (event.persisted) { reloadWhenStale(); } });
     page.addEventListener("htmx:historyRestore", reloadWhenStale);
+    // A nav click from a page another tab moved to a new language: the server marks the
+    // answer, and the URL clicked is loaded in full, so no part of the page keeps the
+    // old language. Only a nav click is marked; a poll never moves the page.
+    page.addEventListener("htmx:beforeSwap", (event) => {
+      const { xhr, pathInfo } = event.detail || {};
+      if (!xhr || !xhr.getResponseHeader("X-UI-Language-Stale") || work.size) { return; }
+      event.detail.shouldSwap = false;
+      location.assign(pathInfo.requestPath);
+    });
   }
 })();

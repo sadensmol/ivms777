@@ -3661,15 +3661,20 @@ blurbs and model notes of Settings. Counts take the Russian plural forms (1 фо
   with `HX-Refresh`, so the page reloads at the SAME URL — query, filters, sort, `ctx`
   and scroll kept — and no history entry is added (§13.1 is untouched). Text typed and
   not yet sent is lost on that reload.
-- **A page left in an older language moves to the current one.** Every page sends the
-  language it shows with each htmx request (`X-UI-Language` on `<body>`). When another tab
-  changed the language meanwhile, an htmx GET is answered with a full navigation instead
-  of a mixed page: a boosted nav click goes to the URL it asked for (`HX-Redirect`), any
-  other GET reloads the page it came from (`HX-Refresh`); a POST is still done, so nothing
-  the person sent is lost. A page the browser restores by itself — the bfcache on Back
-  (§13.1 close) or htmx's history cache — asks `GET /settings/language` and reloads at the
-  same URL when its language is no longer the owner's. A tab that is only looked at, with
-  no request and no Back, keeps its language until its next htmx request.
+- **A page left in an older language moves to the current one — but never stops work
+  in it.** Every page sends the language it shows with each htmx request
+  (`X-UI-Language` on `<body>`). Only a **nav click** (a boosted link) from a page whose
+  language another tab changed meanwhile is marked (`X-UI-Language-Stale`): `i18n.js`
+  then loads the clicked URL in full instead of swapping a new-language `<main>` into an
+  old-language page. A **timed poll** (upload progress, a memory or film build, the
+  settings download bar, a voice job), a fragment and a POST are answered as usual and
+  never reload the page. A page the browser restores by itself — the bfcache on Back
+  (§13.1 close) or htmx's history cache — asks `GET /settings/language` and reloads at
+  the same URL when its language is no longer the owner's. While the page has **work in
+  flight** (`pageWork`: an upload being sent), neither the nav-click load nor the
+  restore reload happens; the page stays in its own language. A tab that is only looked
+  at keeps its language — and its polls may bring parts in the new one — until a nav
+  click, a Back or a reload.
 - **Independent of the film language** (§11.1). The UI language never picks the film's
   language, and the film's Language selector never changes the UI.
 - **The English text is the key.** With English chosen every lookup returns its own

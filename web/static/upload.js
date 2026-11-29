@@ -182,9 +182,11 @@ async function run() {
 }
 
 startButton.addEventListener('click', () => {
+  // A language switch in another tab must not reload this page while it sends (§13.2).
+  globalThis.pageWork?.begin('upload');
   run().catch((error) => {
     say(t('upload failed: {reason}', { reason: error.message }));
     startButton.disabled = false;
     clearButton.disabled = selectedByPath.size === 0;
-  });
+  }).finally(() => globalThis.pageWork?.end('upload'));
 });
