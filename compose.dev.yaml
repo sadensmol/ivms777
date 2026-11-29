@@ -29,6 +29,7 @@ services:
       - ./chat:/app/chat
       - ./db:/app/db
       - ./embedding:/app/embedding
+      - ./i18n:/app/i18n
       - ./inference:/app/inference
       - ./ingest:/app/ingest
       - ./search:/app/search
@@ -47,6 +48,7 @@ services:
       - ./chat:/app/chat
       - ./db:/app/db
       - ./embedding:/app/embedding
+      - ./i18n:/app/i18n
       - ./inference:/app/inference
       - ./ingest:/app/ingest
       - ./search:/app/search

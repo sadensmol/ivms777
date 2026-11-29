@@ -7,9 +7,13 @@
 // picks the plural form of `count` and fills `{count}`.
 (() => {
   const SEPARATOR = "\u0004";
+  // Through globalThis, not the bare names: a script that declares its own `document`
+  // or `window` later (a test harness) must not make this file throw.
+  const page = globalThis.document;
+  const win = globalThis.window;
   let catalog = {};
   try {
-    const node = typeof document === "undefined" ? null : document.getElementById("i18n-catalog");
+    const node = page ? page.getElementById("i18n-catalog") : null;
     if (node) { catalog = JSON.parse(node.textContent) || {}; }
   } catch (error) {
     catalog = {};
@@ -40,4 +44,22 @@
 
   globalThis.t = translate;
   globalThis.tn = translatePlural;
+
+  // A page the browser brings back without asking the server — the bfcache on Back,
+  // or htmx's own history cache — still shows the language it was made in. When the
+  // owner chose another one meanwhile, reload it at the same URL (design §13.2).
+  async function reloadWhenStale() {
+    try {
+      const response = await fetch("/settings/language", { cache: "no-store" });
+      const { language } = await response.json();
+      if (language && language !== page.documentElement.lang) { location.reload(); }
+    } catch (error) {
+      // The next htmx request corrects the page instead (StalePageLanguage).
+    }
+  }
+
+  if (win && typeof win.addEventListener === "function" && page && page.documentElement) {
+    win.addEventListener("pageshow", (event) => { if (event.persisted) { reloadWhenStale(); } });
+    page.addEventListener("htmx:historyRestore", reloadWhenStale);
+  }
 })();

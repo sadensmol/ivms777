@@ -133,7 +133,13 @@ from search.tags import parse_tag_filters, tag_sidebar, tag_where
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.people_api import register as register_people_api
-from web.translation import facet_value, tag_label, template_context, translation_context
+from web.translation import (
+    StalePageLanguage,
+    facet_value,
+    tag_label,
+    template_context,
+    translation_context,
+)
 from web.upload_api import register as register_upload_api
 from web.voices_api import language_label, language_name
 from web.voices_api import register as register_voices_api
@@ -325,6 +331,8 @@ def create_app(settings: Settings) -> FastAPI:
     def ui_language() -> str:
         ctx = context()
         return get_ui_language(ctx.conn, ctx.settings.owner_id)
+
+    app.add_middleware(StalePageLanguage, language=ui_language)
 
     @app.exception_handler(StarletteHTTPException)
     async def translated_refusal(request: Request, exc: StarletteHTTPException) -> Response:
@@ -772,6 +780,12 @@ def create_app(settings: Settings) -> FastAPI:
         except Exception:  # noqa: BLE001
             logger.warning("model slots stored but not pushed; the next poll retries")
         return _settings_response(request, None)
+
+    @app.get("/settings/language")
+    def current_ui_language() -> JSONResponse:
+        # A page restored from the bfcache asks this, and reloads when its own
+        # language is no longer the owner's (§13.2).
+        return JSONResponse({"language": ui_language()}, headers={"Cache-Control": "no-store"})
 
     @app.post("/settings/language")
     def choose_ui_language(language: str = Form(...)) -> Response:

@@ -1,10 +1,14 @@
 """The UI language in the templates (design §13.2): `t`, `tn`, the page language and
 the catalog the page scripts read."""
 
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import Request
 from markupsafe import Markup
+from starlette.datastructures import Headers
+from starlette.responses import Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from i18n import get_ui_language, plural_form, script_catalog, translate
 
@@ -47,6 +51,36 @@ def translation_context(language: str) -> dict[str, Any]:
             "facet_value": lambda value: facet_value(language, value),
             "dimension_name": lambda dimension: dimension_name(language, dimension),
             "tag_label": lambda label: tag_label(language, label)}
+
+
+class StalePageLanguage:
+    """Moves a page shown in an older UI language to the current one (design §13.2).
+
+    Every page sends its own language with each htmx request (`X-UI-Language`, set on
+    <body>). When another tab changed the language meanwhile, an htmx GET would swap a
+    new-language part into an old-language page; it gets a full navigation instead:
+    a boosted nav click goes to the URL it asked for (HX-Redirect), any other GET
+    reloads the page it came from (HX-Refresh). Both keep the URL. A POST is left
+    alone, so a stale page never loses what the person just sent."""
+
+    def __init__(self, app: ASGIApp, language: Callable[[], str]) -> None:
+        self.app = app
+        self.language = language
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "GET":
+            headers = Headers(scope=scope)
+            shown = headers.get("x-ui-language")
+            if shown is not None and headers.get("hx-request") and shown != self.language():
+                if headers.get("hx-boosted"):
+                    query = scope.get("query_string", b"").decode("latin-1")
+                    target = scope["path"] + (f"?{query}" if query else "")
+                    move = {"HX-Redirect": target}
+                else:
+                    move = {"HX-Refresh": "true"}
+                await Response(status_code=204, headers=move)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 # Names of what the library filters on. Only the SHOWN text is translated: forms,

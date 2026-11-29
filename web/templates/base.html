@@ -10,7 +10,9 @@
     <script id="i18n-catalog" type="application/json">{{ ui_script_catalog | tojson }}</script>
     <script src="/static/i18n.js?v={{ static_v('i18n.js') }}"></script>
   </head>
-  <body>
+  {# Each htmx request says which language this page shows, so a page left behind by a
+     switch in another tab moves to the current one (StalePageLanguage, §13.2). #}
+  <body hx-headers='{"X-UI-Language": "{{ ui_language }}"}'>
     {# The persistent app shell: only the six nav links are HTMX-boosted, and they
        swap ONLY <main>. So <nav> — and the live resource bar's polling — stay in the
        DOM across top-level navigation; the menu never re-renders and the resbar never

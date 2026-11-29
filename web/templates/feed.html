@@ -76,6 +76,7 @@
     {% endif %}
   {% endmacro %}
   <body class="feed-body{{ ' is-building' if building else '' }}"
+        hx-headers='{"X-UI-Language": "{{ ui_language }}"}'
         data-key="{{ key }}" data-lang="{{ language }}">
     {# The page's controls, in ONE header — the only positioned element among them
        (D43). The action row wraps; the settings region of a ready film scrolls inside

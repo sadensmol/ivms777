@@ -54,6 +54,8 @@ Right after ⚙ sit two small buttons, **EN** and **RU**; the current language i
 marked (`aria-pressed="true"`). Pressing the other one posts `language` to
 `POST /settings/language`, which stores the owner's UI language and answers 204 with
 `HX-Refresh`, so the page reloads at the same URL with no history entry (design §13.2).
+A page still showing the old language — another tab, or a page restored on Back — moves
+to the new one at its next htmx request or on its restore (design §13.2).
 
 ## Settings popup (⚙) — language and model slots
 
