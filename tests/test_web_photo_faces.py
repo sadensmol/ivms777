@@ -206,6 +206,18 @@ def test_a_face_that_fills_the_photo_gets_a_full_size_box(client):
         {"left": 0.0, "top": 0.0, "width": 100.0, "height": 100.0})
 
 
+def test_a_photo_with_no_face_gets_an_empty_layer_with_no_box_and_no_button(client):
+    photo = _photo(client)
+    _face(client, _photo(client), add_face_group(_conn(client)))
+
+    body = _assert_layer(client.get(f"/photo/{photo}/faces"))
+
+    assert _by_id(body, "photo-faces") is not None
+    assert _boxes(body) == {}
+    assert _by_id(body, "faces-toggle") is None
+    assert "Faces (" not in body
+
+
 @pytest.mark.parametrize("whose", ["missing", "other-owner"])
 def test_the_faces_layer_of_a_photo_the_owner_does_not_hold_is_404(client, whose):
     photo = MISSING_ID
@@ -482,6 +494,20 @@ def test_the_form_of_a_face_in_a_larger_group_says_it_names_all_of_them(client):
     box = _box(_assert_layer(client.get(f"/photo/{photo}/faces")), face)
 
     assert "This names all 3 faces of this group." in box.text()
+
+
+@pytest.mark.parametrize("grouped", [
+    pytest.param(True, id="one-face-group"),
+    pytest.param(False, id="no-group"),
+])
+def test_the_form_of_a_face_alone_in_its_group_has_no_group_line(client, grouped):
+    photo = _photo(client)
+    face = _face(client, photo, add_face_group(_conn(client)) if grouped else None)
+
+    box = _box(_assert_layer(client.get(f"/photo/{photo}/faces")), face)
+
+    assert _mentions(box, "Add to person")
+    assert "This names all" not in box.text()
 
 
 # AC11 — every photo page loads the layer, whatever collection opened it.
