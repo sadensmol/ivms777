@@ -114,7 +114,10 @@ resident together**: the memory governor (§8.1) evicts SigLIP before it loads g
 and reloads it afterwards — they **swap** across the embed↔caption stage boundary.
 The catalog's per-model cost figures (§4.1, overridable with
 `IVMS777_MODEL_COST_MB`) must track these real figures: an under-estimate for gemma makes it skip the eviction and load gemma
-on top of SigLIP → OOM.
+on top of SigLIP → OOM. The voice-copy model and Whisper (§4.1) do not fit together
+either: Whisper is estimated at 4000 MB and the voice-copy model at 3000 MB (OmniVoice)
+or 3400 MB (Qwen3-TTS, board trial only), so the governor swaps them too (§8.1). Every
+one of these Jetson figures is an **estimate** until the board measures it.
 
 Everything model-related runs **on the GPU — never the CPU. There is no CPU
 offload, on any profile.** gemma must therefore fit **entirely** in GPU RAM:
@@ -210,7 +213,26 @@ reproducible from-scratch builder for a fresh board. Captioning is therefore a
 plain OpenAI `/v1/chat/completions` call to the `inference` container with the
 image as an `image_url` — no `transformers` VLM, no `bitsandbytes`/`accelerate`,
 no C toolchain in `Dockerfile.models.jetson`. The `models` service on jetson
-loads only SigLIP and the small nomic caption-text embedder on the cu132 GPU.
+runs its torch children on the cu132 GPU: SigLIP, the small nomic caption-text
+embedder, the feed's voice and music children, the face model, the voice-copy child and
+Whisper (§4.1, §8.1).
+
+**The Jetson models image also holds voice copy and Whisper.** The voice-copy packages
+are in the `models` extra, so the same `uv sync --extra models` installs them before
+the cu132 torch reinstall: `omnivoice` and, for the board trial only, `qwen-tts`
+(`docs/models.md`). Whisper needs no package of its own (`transformers`). They add no
+C toolchain to the image: its arm64 build succeeds without one (the desk gates in
+`docs/models.md`). It also ships the downloader
+(`scripts/__init__.py`, `scripts/fetch_models.py`).
+
+**`make run-jetson` downloads the voice models and Whisper.** Their children load
+pinned weights from disk only, and only the `models` container holds the Hugging Face
+cache. So once the models service answers `GET /models`, `make run-jetson` runs
+`scripts/fetch_models.py --only voice,asr` inside the `models` container: every `voice`
+entry the jetson offers (Kokoro, Silero and both voice-copy entries) and Whisper, each
+pinned entry at its Hub commit. A failed download stops `make run-jetson` with each
+failed model and its reason, as `make up` does. `make run-jetson` pre-fetches nothing
+else (`docs/models.md` "Model download").
 
 ### 3.2 Multi-tenancy
 
@@ -362,7 +384,7 @@ budget, the scheduler's "needs" list, and the ingest stages a switch invalidates
 | `text_embed` | `nomic-embed-text-v1.5` | caption-meaning vectors (§9) | `caption_embed` |
 | `caption` | `gemma4-E2B` GGUF (vision) | the caption sentence | `caption` → `caption_embed` |
 | `planner` | `gemma4-E2B` GGUF (text) | query planner + chat | nothing (no stored output) |
-| `voice` | Kokoro-82M (en) · Silero v4_ru (ru) · VoxCPM2 = saved voices (en, ru; mac/cloud) | the narration read over a memory film (§11.1) | nothing (no stored output) |
+| `voice` | Kokoro-82M (en) · Silero v4_ru (ru) · saved voices (en, ru): VoxCPM2 on mac/cloud, OmniVoice on jetson (Qwen3-TTS 0.6B also on jetson, board trial only) | the narration read over a memory film (§11.1) | nothing (no stored output) |
 | `music` | MusicGen **medium** on mac · small on jetson/cloud | the score generated per memory film (§11.1) | nothing (no stored output) |
 
 **`off` is a real catalog entry, not a missing one.** `voice` and `music` are the two
@@ -383,11 +405,29 @@ speak it. Kokoro ships nine languages upstream but **not Russian**, which is exa
 why a second entry exists rather than a bigger one — and why the settings popup states
 each voice's languages.
 
-**A `clones` entry speaks SAVED voices, never presets.** `voxcpm2` (VoxCPM2,
-`openbmb/VoxCPM2` pinned to one Hub commit, `profiles=("mac", "cloud")`,
-`languages=("en", "ru")`) carries `clones=True` and declares **no `speakers`**: it
-reads a passage in the voice of an example clip that the request itself brings
-(`references`, §5.1). A take holds no words when it is added, recorded or uploaded:
+**A `clones` entry speaks SAVED voices, never presets.** A `clones` entry carries
+`clones=True` and declares **no `speakers`**: it reads a passage in the voice of an
+example clip that the request itself brings (`references`, §5.1). Three entries do,
+each pinned to one Hub commit, each with `languages=("en", "ru")`:
+
+- `voxcpm2` — VoxCPM2, `openbmb/VoxCPM2`, `profiles=("mac", "cloud")`.
+- `omnivoice` — OmniVoice, `k2-fsa/OmniVoice` @ `3fc979d…`, `profiles=("jetson",)`:
+  0.8B with its audio tokenizer, loaded in float16 on CUDA only. The code is
+  Apache-2.0; **the weights are CC-BY-NC 4.0, non-commercial**. The app is a private
+  family library, so it is allowed here, like MusicGen and InsightFace: never ship it in
+  a commercial build. The catalog `note` says the same.
+- `qwen3-tts-0.6b-base` — Qwen3-TTS 12Hz 0.6B Base, `Qwen/Qwen3-TTS-12Hz-0.6B-Base` @
+  `5d83992…`, `profiles=("jetson",)`, loaded in bfloat16 on CUDA only, Apache-2.0.
+  **Trial only:** it is the second Jetson candidate of the board trial
+  (`docs/models.md`). It leaves with its child line, driver, tests, package and
+  override when it loses.
+
+So during the trial the jetson lists two cloning entries. Routing takes the selected
+entry first, then `entries_for` order (the default first, then by display name), so
+OmniVoice comes before Qwen3-TTS: `cloning_entry_for("jetson", …)` names OmniVoice, and
+a film or a test speaks with it. Qwen3-TTS speaks only while the `voice` slot holds it,
+and only the voice check selects it there (`--model`, `docs/models.md`), putting the
+old slot back at its end. A take holds no words when it is added, recorded or uploaded:
 its words exist only after speech recognition hears them, right after the take is saved
 (§6, §11.1). Saved
 voices and presets never meet in routing. `voice_entry_for` and
@@ -399,7 +439,8 @@ voice never reaches a preset child. The speakers rule (CLAUDE.md § "A model's o
 metadata is DECLARED") does not apply to a `clones` entry: its voices are user data,
 never a `catalog.Speaker`. `catalog.cloning_entry_for(profile, language)` and
 `cloning_languages(profile)` answer "is voice copy available here" from the catalog
-alone; jetson lists no cloning entry. The voice child of an entry comes from
+alone; mac, jetson and cloud each list a cloning entry, and the "not available" path
+stays for a profile that lists none. The voice child of an entry comes from
 `VOICE_TARGETS[key]` with no fallback — an unknown key raises instead of loading Kokoro.
 
 **A cloning entry may declare an `AdapterSpec`** (`ModelEntry.adapter`). With it, a
@@ -440,13 +481,14 @@ no words: a take is free speech, and the recording kit's text is only a suggesti
 tuple of its own, `catalog.TRANSCRIBERS`:
 
 - `whisper-large-v3-turbo` — `openai/whisper-large-v3-turbo` pinned to the Hub commit
-  `41f01f3…`, MIT weights, `languages=("en", "ru")`, `profiles=("mac", "cloud")`,
-  `cost_mb` 4000 with `cost_measured=False` — an **estimate** (`docs/models.md`). It
-  runs on every profile that clones (MPS on mac, CUDA on cloud, float32 on both), so
-  each take is heard right after it is saved wherever a saved voice can speak. A
-  profile with no transcriber hears no words, so no saved voice is ready for films
-  there; jetson clones nothing and lists none. There is no CPU path and no fallback
-  that speaks a take without its words.
+  `41f01f3…`, MIT weights, `languages=("en", "ru")`, `profiles=("mac", "jetson",
+  "cloud")`, `cost_mb` 4000 with `cost_measured=False` — an **estimate**
+  (`docs/models.md`). It runs on every profile that clones (MPS on mac, CUDA on jetson
+  and cloud, float32 on all three), so each take is heard right after it is saved
+  wherever a saved voice can speak. On the jetson 4000 + 512 MB of headroom fits the
+  5000 MB budget alone, but not beside a voice-copy child (§8.1). A profile with no
+  transcriber hears no words, so no saved voice is ready for films there. There is no
+  CPU path and no fallback that speaks a take without its words.
 - It is **no slot and no user choice**: `SLOTS`, `DEFAULTS`, `CATALOG` and the settings
   popup do not list it. `catalog.transcriber_for(profile)` names the entry offered on a
   profile, else `None`.
@@ -592,7 +634,7 @@ already makes (§13) and re-pushes only those when they differ — so a `models`
 converges back to the user's selection without a coordinating store, and no second
 polling loop exists. The automatic `voice` slot is in neither the comparison nor the
 push: the `models` service owns it (`ensure_voice_for` routes each request — VoxCPM2
-for a saved voice, Silero for Russian), and `app` resolves it only to the profile
+or OmniVoice for a saved voice, Silero for Russian), and `app` resolves it only to the profile
 default, so pushing that back would unload the routed voice child, mid-call too. On
 `cloud` nothing is switchable, so nothing is pushed. The `generation` is what
 invalidates the caller's cached `/embed/spec` (§5.1).
@@ -752,6 +794,30 @@ HTTP.
     and after the call checks that the reply's `model` is the routed key and its
     `revision` is the entry's pinned commit — a mismatch is a 500
     (`voice identity mismatch`).
+  - **The target language reaches the voice-copy child.** With `references` the gateway
+    also passes the request's `language`, the language of the TEXT, and the voice
+    backend calls the child with six positional arguments `(text, voice, segments,
+    voices, references, language)`. A request without `references` still reaches Kokoro
+    and Silero with four. A reference's own `language` is its take's label, and in a
+    cross-language film it is not the language of the text. VoxCPM2 accepts the sixth
+    argument and ignores it, so its speech is unchanged; OmniVoice speaks in it, and
+    Qwen3-TTS maps `en` / `ru` to its own language names and refuses any other code.
+  - **What the Jetson voice-copy children refuse.** `omnivoice`
+    (`audio/omnivoice_voice.py`) and `qwen3-tts-0.6b-base` (`audio/qwen3_tts_voice.py`)
+    clone from the take's clip AND its heard words. Each refuses, with a readable reason
+    that the gateway returns as a 500: a reference with an `adapter` ("this voice child
+    was built without LoRA"), `use_clip: false` ("this voice child speaks only from the
+    take's clip"), `controls` ("this voice child takes no generation settings"), and a
+    take with no heard words ("the take has no heard words yet, and OmniVoice clones from
+    the clip and its words"). Neither child ever loads speech recognition itself:
+    OmniVoice would load its own Whisper for a take with no words, a second copy of the
+    model the `asr` unit already hosts (CLAUDE.md § "One model process"). Each child
+    loads on CUDA only (any other device is a load error), from the pinned snapshot on
+    disk only. The OmniVoice child first checks that the snapshot holds every file it
+    needs, the `audio_tokenizer/` folder included, and names a missing one, so the
+    package never downloads an unpinned tokenizer. A run is cut at sentences into pieces
+    of at most 500 characters, joined with no gap, as on VoxCPM2. The reply's `adapters`
+    is `none` for every token.
   - `revision` is the Hub commit the voice ran at (`None` for Kokoro and Silero).
     `conditioning` is `{token → {state: built | restored, model, revision, reason,
     blob}}`: a `built` entry carries the new blob (base64) and why it was built, a
@@ -805,8 +871,9 @@ HTTP.
   - **409** for every voice request, preset or saved, while a voice is being baked:
     "a voice is being baked (N%); try again when it ends, or cancel it" (the voice
     gate, `/voice/bakes` below).
-  - Any other synthesis failure — VoxCPM2 weights not on disk, a revision mismatch at
-    load, a CPU device — is a **500 carrying the model's own message**, because that
+  - Any other synthesis failure — VoxCPM2 weights not on disk, OmniVoice or Qwen3-TTS
+    weights not on disk ("… are not on disk: run `make run-jetson`, which downloads
+    them"), a revision mismatch at load, a CPU device — is a **500 carrying the model's own message**, because that
     reason is shown to the user: a film with no speech is a FAILED film (§11.1), so the
     error has to be readable, never swallowed into "no voice".
   - `ModelsClient.speak(…, references=None, timeout=None)` encodes the base64 and
@@ -921,7 +988,10 @@ HTTP.
     that the entry does not list.
   - **409**, the voice gate's text, while a bake holds the gate (above).
   - **503** "hearing the words of a take is not offered on this device yet" when the
-    service has no `asr` unit (no `TRANSCRIBERS` entry on this profile).
+    service has no `asr` unit (no `TRANSCRIBERS` entry on this profile). Whisper is
+    offered on mac, jetson and cloud. On the jetson the voice-copy children need these
+    words: they refuse a take without them and never hear it themselves (`/speak`
+    above).
   - **500** with the model's own message for a load or model error, for example
     "Whisper weights for <revision> are not on disk: run `make models`". After the
     call the reply's `revision` must equal the entry's pinned commit, else a 500
@@ -1440,6 +1510,43 @@ zero-shot generate, so "resident" means a first call costs no hidden load.
 The `voxcpm2` child is built with the catalog's LoRA layers for baked voices (§4.1):
 about 18 MB in float32, an estimate, inside that 10500.
 
+**On the jetson the `voice` unit can hold the voice-copy child** (`omnivoice`, or
+`qwen3-tts-0.6b-base` during the board trial, §4.1) — the same one unit, so it swaps
+with Kokoro and Silero like any language swap. Both costs are **estimates**
+(`cost_measured=False`): `omnivoice` 3000 MB (the float16 model 1168 MiB + the audio
+tokenizer 768 MiB + 1000 MB of runtime) and `qwen3-tts-0.6b-base` 3400 MB (2395 MiB of
+files + 1000 MB). Each fits the jetson budget alone (`cost + 512 ≤ 5000`).
+`IVMS777_MODEL_COST_MB='{"voice": <measured>}'` overrides the figure. The child loads
+on CUDA only, and its `warm()` runs one short generation: OmniVoice with no reference,
+Qwen3-TTS from a one-second tone by its speaker embedding alone, because the Base model
+has no preset voice.
+
+**On the jetson `voice` and `asr` cannot be resident together.** Whisper's 4000 MB
+estimate plus either voice-copy estimate plus the 512 MB headroom passes the 5000 MB
+budget, so the governor evicts one to load the other: they swap, like gemma and SigLIP.
+
+**How a Jetson cost is measured: one unit, nothing else resident.** The voice check
+(`scripts/voice_check.py`, `docs/models.md`) measures Whisper first and then the voice
+model, each with this sequence through the service's own API:
+
+1. `GET /models`: stop when `active` is set (the service is busy).
+2. `POST /models/<unit>/unload` for every resident unit: stop on a 409 (a leased unit).
+3. `GET /models`: stop when any unit is still resident.
+4. The baseline: the median of three `free_mb` reads, 1 s apart.
+5. `POST /models/<unit>/ensure`, timed as the cold load.
+6. `GET /models`: the resident set must be exactly `[<unit>]`, else the run reports
+   "evicted or extra units: <units> — not a cost".
+7. The load cost = the baseline − `free_mb` after the load.
+8. The unit's representative operation, with `free_mb` read every 0.5 s: for `asr`
+   hearing the clip (those words then go to the voice model, as in a film), for
+   `voice` the fresh pass. The observed peak = `free_mb` after the load − the lowest
+   read. Sampling only observes a peak; the true peak can be higher.
+9. `POST /models/<unit>/unload`, before the next unit.
+
+A dead child ("worker died during …") or a governor refusal ("cannot fit …") during a
+load or an operation fails the run. A figure is pinned in the catalog with
+`cost_measured=True` only from such a run.
+
 **The `voice_train` unit** hosts the training child of a bake
 (`audio.voxcpm_trainer:VoxCPMTrainer`, `/voice/bakes` in §5.1). It is no slot and no
 catalog choice: `SlotManager` registers it once, when an entry bakes on the profile
@@ -1483,7 +1590,7 @@ float32 weights plus an unmeasured allowance for activations and gradients), and
 `POST /voice/transcribe` in §5.1). It is no slot and no catalog choice. The rules:
 
 - **Registered once.** `SlotManager` registers it once, when the catalog offers a
-  transcriber on the profile (`transcriber_for`, §4.1; mac and cloud), as it registers
+  transcriber on the profile (`transcriber_for`, §4.1; mac, jetson and cloud), as it registers
   `voice_train`: a registration first unloads its unit, so a later slot switch never
   ends a transcribe call. It holds ONE Whisper child, loaded on the GPU (`mps` or
   `cuda`; a CPU device is a load error) from the pinned snapshot on disk only. The
@@ -1497,10 +1604,12 @@ float32 weights plus an unmeasured allowance for activations and gradients), and
 - **Unloaded before training.** A bake unloads `asr` right after `voice`, before the
   training lease, so Whisper is never resident beside the training child. Outside a
   bake it can sit beside the voice child under the mac and cloud budgets, and the governor evicts
-  it like any other unit. The next transcribe loads it again.
+  it like any other unit. On the jetson it cannot sit beside a voice-copy child (above).
+  The next transcribe loads it again.
 - **A hot reload ends it**, like any child.
 - **Its cost is an estimate.** `cost_mb` 4000 with `cost_measured=False`: 3086 MiB of
-  float32 weights plus an unmeasured allowance (`docs/models.md`).
+  float32 weights plus an unmeasured allowance (`docs/models.md`). It loads in float32
+  on the jetson too; the voice check measures it there first (above).
   `IVMS777_MODEL_COST_MB='{"asr": <measured>}'` overrides it. When a transcribe call
   loads the child, the service logs one line: `asr <key>@<first 7 of revision> loaded
   by this request: free_mb <before> → <after>, net change <N> MB; evicted: <units, or
@@ -2387,7 +2496,7 @@ flowchart TB
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
     story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
-    narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>voxcpm2 — a SAVED voice (mac/cloud): its newest heard take of the language, with its words<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
+    narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
     beats["4c · Beats (PURE numpy, feed/beats.py)<br/>spectral flux → onset envelope → tempo → downbeats<br/>NO model"] --> cond
@@ -2463,7 +2572,8 @@ film a saved-voice film. The narration is one `POST /speak` with `references` �
 narrator's take and the take of each saved passage voice (Automatic only), each the
 voice's newest heard take of the language with its audio, its heard words and its
 stored conditioning blobs (`reference_for`, §5.1), and no adapter —
-and it routes to the cloning entry, VoxCPM2 on mac/cloud (§4.1). A saved-voice
+and it routes to the cloning entry, VoxCPM2 on mac/cloud and OmniVoice on jetson
+(§4.1), with the film's language as the language of the text (§5.1). A saved-voice
 narration can take minutes, so the call has a longer timeout and the "recording the
 voice" bar moves on an estimate. A narration call waits while another voice call of
 `app` runs (a film, a voice test or the hearing job), and the bar then reads "waiting
@@ -3373,8 +3483,8 @@ that the six top-level links swap without re-rendering the nav. The routes:
   page closes to `/people`. Then, all in place and with no link to another leaf: the
   person's **voices** by name (plain text), ending with **Record a voice** — a plain link
   to the Voices grid `/voices?person=<id>` (a grid, not a leaf) — or, when the catalog
-  lists no cloning entry for the profile (§4.1), the text "Voice copy is not available on
-  this device." instead; their **face groups** each with up to four
+  lists no cloning entry for the profile (§4.1; mac, jetson and cloud each list one), the
+  text "Voice copy is not available on this device." instead; their **face groups** each with up to four
   crops, the number of faces and **Remove from this person** (the group returns to
   "Faces to name"), and the thumbnails of the **photos** with their faces. Another
   owner's person or a missing id answers 404.
@@ -3392,7 +3502,8 @@ that the six top-level links swap without re-rendering the nav. The routes:
   with no link, and the grid polls while a card shows "deleting…" (§6). With no voice, the grid reads "No voices yet." Create
   opens the new voice at once. The grid shows "Voice copy is not available on this device." and no New voice
   when the catalog lists no cloning entry for the profile (§4.1); existing cards still
-  open, for rename and delete. Faces are not on this grid: they belong to people
+  open, for rename and delete. The jetson offers voice copy (OmniVoice, §4.1), so there
+  the grid shows New voice, like mac and cloud. Faces are not on this grid: they belong to people
   (`/people`). It is a top-level grid (§13.1). The
   old address `/organize/voices` answers 308 to `/voices`.
 - **`/faces/{id}`** — one face group, a leaf of the People grid (§13.1). The header

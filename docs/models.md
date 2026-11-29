@@ -14,7 +14,7 @@ inside the one `models` service (design §5.1), loaded once — never in
 | `caption` — captions (caption sentence only — no tags) | `gemma4-E2B` GGUF (mac/jetson) · `qwen2.5vl:7b` (cloud) | OpenAI `/v1` call to `llama-server` (mac/jetson) / vLLM (cloud) | `llm_vision` |
 | `planner` — query planning, chat answers | `gemma4-E2B` GGUF (mac/jetson) · `qwen2.5:3b` (cloud) | OpenAI `/v1` call to `llama-server` (mac/jetson) / vLLM (cloud) | `llm` |
 | `text_embed` — caption text embeddings (§9 similar) | `nomic-embed-text-v1.5` (dedicated text embedder) | `TorchWorker` child, `transformers` — MPS (mac) / CUDA (jetson) | `text_embed` |
-| `voice` — memory-film narration (§11.1) | `Kokoro-82M` (en) · `Silero v4_ru` (ru) · `VoxCPM2` = saved voices (en, ru; mac/cloud). The `voxcpm2` voice child is built with LoRA layers for baked voices: about 18 MB in float32 (an estimate), inside `cost_mb` 10500; with no adapter loaded they add no adapter contribution, and their extra matmuls are not measured. | `TorchWorker` child, `kokoro` / `torch.package` / `voxcpm` — MPS (mac) / CUDA (jetson, cloud) | `voice` |
+| `voice` — memory-film narration (§11.1) | `Kokoro-82M` (en) · `Silero v4_ru` (ru) · saved voices (en, ru): `VoxCPM2` on mac/cloud, `OmniVoice` on jetson (`Qwen3-TTS 0.6B` also on jetson, board trial only). The `voxcpm2` voice child is built with LoRA layers for baked voices: about 18 MB in float32 (an estimate), inside `cost_mb` 10500; with no adapter loaded they add no adapter contribution, and their extra matmuls are not measured. | `TorchWorker` child, `kokoro` / `torch.package` / `voxcpm` / `omnivoice` / `qwen-tts` — MPS (mac) / CUDA (jetson, cloud) | `voice` |
 | `music` — memory-film score (§11.1) | `MusicGen medium` (mac) · `MusicGen small` (jetson/cloud) | `TorchWorker` child, `transformers` — MPS (mac) / CUDA (jetson) | `music` |
 
 Each slot is switchable at runtime from the settings popup (design §4.1, §13);
@@ -24,7 +24,7 @@ the two **optional** slots: their `off` entry registers no residency unit at all
 the governor never budgets for a model the user turned off.
 
 One more model runs in the `models` service and is **no slot**: the speech recognition
-of a take, `whisper-large-v3-turbo` (`openai/whisper-large-v3-turbo`, mac and cloud), in
+of a take, `whisper-large-v3-turbo` (`openai/whisper-large-v3-turbo`, mac, jetson and cloud), in
 the `asr` residency unit (a `TorchWorker` child, `transformers` on MPS or CUDA). It hears the
 words of a saved voice's takes right after they are saved (films and tests send a take
 with its words), and a bake check's bake asks for it too; nothing else uses it. It is
@@ -55,9 +55,9 @@ What ships:
 | `text_embed` | `nomic-1.5` (default) · `embeddinggemma-300m` · `qwen3-embed-0.6b` |
 | `caption` | `gemma4-E2B` (default) · `qwen3-vl-4b` · `qwen3-vl-8b` (mac) |
 | `planner` | `gemma4-E2B` (default) · `qwen3-4b-2507` · `qwen3-vl-8b` (mac) |
-| `voice` | `kokoro-82m` (default, English) · `silero-v4-ru` (Russian) · `voxcpm2` (saved voices — voice copy, English + Russian; mac/cloud). The `voxcpm2` voice child is built with LoRA layers for baked voices: about 18 MB in float32 (an estimate), inside `cost_mb` 10500; with no adapter loaded they add no adapter contribution, and their extra matmuls are not measured. |
+| `voice` | `kokoro-82m` (default, English) · `silero-v4-ru` (Russian) · `voxcpm2` (saved voices — voice copy, English + Russian; mac/cloud) · `omnivoice` (voice copy, English + Russian; jetson; non-commercial weights) · `qwen3-tts-0.6b-base` (voice copy, English + Russian; jetson; board trial only, removed when it loses). The `voxcpm2` voice child is built with LoRA layers for baked voices: about 18 MB in float32 (an estimate), inside `cost_mb` 10500; with no adapter loaded they add no adapter contribution, and their extra matmuls are not measured. |
 | `music` | `musicgen-medium` (default on mac, mac-only) · `musicgen-small` (default on jetson/cloud) |
-| *(no slot)* `catalog.TRANSCRIBERS` | `whisper-large-v3-turbo` (the speech recognition of a take — its words, heard after it is saved; English + Russian; mac and cloud). Outside `CATALOG` and `SLOTS`: no user choice; `transcriber_for(profile)` names it. |
+| *(no slot)* `catalog.TRANSCRIBERS` | `whisper-large-v3-turbo` (the speech recognition of a take — its words, heard after it is saved; English + Russian; mac, jetson and cloud). Outside `CATALOG` and `SLOTS`: no user choice; `transcriber_for(profile)` names it. |
 | *(no slot)* `catalog.SPEAKER_EMBEDDERS` | `ecapa-voxceleb` (the speaker-similarity meter — a 192-value speaker embedding of a clip; mac only). Outside `CATALOG` and `SLOTS`: no user choice; `speaker_embedder_for(profile)` names it. |
 | *(no slot)* `catalog.FACE_MODELS` | `buffalo-l` (the faces of a photo — a box, a score and a 512-value vector per face; mac, jetson and cloud; non-commercial weights). Outside `CATALOG` and `SLOTS`: no user choice; `face_model_for(profile)` names it. |
 
@@ -109,7 +109,8 @@ degraded embeddings).
 
 ### Voice copy — VoxCPM2
 
-`voxcpm2` is the one `voice` entry with `clones=True` (design §4.1): it speaks a
+`voxcpm2` is the `voice` entry with `clones=True` on mac and cloud (design §4.1; the
+jetson has its own, "Voice copy on the jetson" below): it speaks a
 SAVED voice from an example clip that `POST /speak` brings in `references` (design
 §5.1), and it declares no preset `speakers`. Preset routing never picks it, and a
 saved-voice request never reaches Kokoro or Silero.
@@ -122,7 +123,7 @@ saved-voice request never reaches Kokoro or Silero.
 | Size | 2,290,004,544 params; `model.safetensors` 4,580,080,592 B + `audiovae.pth` 376,951,122 B (`size_mb=4728`) |
 | Output | `tts_model.sample_rate` — 48 kHz **mono** |
 | Cost | `cost_mb=10500`, **estimated**: float32 on MPS = 2,290,004,544 × 4 B + the 377 MB AudioVAE ≈ 9.1 GB, plus ≈ 15 % runtime (design §8.1) |
-| Profiles | `mac`, `cloud` (jetson lists no voice copy) |
+| Profiles | `mac`, `cloud` (its cost does not fit the jetson; the jetson has its own voice copy, below) |
 | Languages | `en`, `ru` — the two languages the app films in |
 | Driver | `audio/voxcpm_voice.py:VoxCPMVoice`, a `TorchWorker` child (`VOICE_TARGETS["voxcpm2"]`) |
 
@@ -257,6 +258,232 @@ exceptions, listed below with exact versions:
 
 The obligations above restate the licence texts in the selected wheels for unmodified
 commercial use and redistribution; they are not legal advice.
+
+### Voice copy on the jetson — OmniVoice, with Qwen3-TTS on trial
+
+VoxCPM2's 10500 MB estimate does not fit the jetson, where every model must fit 4488 MB
+(the 5000 MB budget minus the 512 MB headroom). So the jetson has voice copy of its own
+(design §4.1, §5.1, §8.1, §11.1). **This is the trial state:** the catalog holds two
+jetson voice-copy entries, the board trial picks one, and the other leaves the catalog,
+`VOICE_TARGETS`, its driver, its tests, its package and its override. Every jetson cost
+below is an **estimate** until the board measures it.
+
+| | OmniVoice | Qwen3-TTS 12Hz 0.6B Base (trial only) |
+|---|---|---|
+| Key | `omnivoice` | `qwen3-tts-0.6b-base` |
+| Package | `omnivoice==0.2.1` | `qwen-tts==0.1.1`, with a declared override (below) |
+| Weights | `k2-fsa/OmniVoice`, pinned: `HfSource(revision="3fc979d1cd72492cd679c5ac2611e0d7ac047ba1")` | `Qwen/Qwen3-TTS-12Hz-0.6B-Base`, pinned: `HfSource(revision="5d83992436eae1d760afd27aff78a71d676296fc")` |
+| Licence | code Apache-2.0; **weights CC-BY-NC 4.0, non-commercial** — fine for a personal library, never for a commercial build (the MusicGen rule) | Apache-2.0 |
+| Size | 0.8B with its audio tokenizer; `size_mb=3116` | `size_mb=2400` |
+| Load | float16 on CUDA | bfloat16 on CUDA |
+| Output | the model's `sampling_rate` (24 kHz mono, catalog `note`) | the speech tokenizer's output rate (24 kHz mono, catalog `note`) |
+| Cost | `cost_mb=3000`, **estimated**: the float16 model 1168 MiB + the audio tokenizer 768 MiB + 1000 MB of runtime | `cost_mb=3400`, **estimated**: 2395 MiB of files + 1000 MB of runtime |
+| Profiles | `jetson` | `jetson` |
+| Languages | `en`, `ru` | `en`, `ru` |
+| Driver | `audio/omnivoice_voice.py:OmniVoiceVoice` (`VOICE_TARGETS["omnivoice"]`) | `audio/qwen3_tts_voice.py:Qwen3TTSVoice` (`VOICE_TARGETS["qwen3-tts-0.6b-base"]`) |
+
+OmniVoice is the one a film, a test and the Voices page use: routing takes the selected
+entry first, then `entries_for` order, and "OmniVoice · voice copy" sorts before
+"Qwen3-TTS 0.6B · voice copy (trial)". Qwen3-TTS speaks only while the voice check holds
+it in the `voice` slot ("The voice check", below).
+
+**Loading.** Each child gets `(repo, device, revision)`: no LoRA argument, because
+neither entry declares an `AdapterSpec`. It refuses any device that is not `cuda*` (under
+MPS OmniVoice runs its audio tokenizer on the CPU, `omnivoice/models/omnivoice.py:359-363`).
+It resolves the snapshot with `snapshot_download(repo, revision=revision,
+local_files_only=True)` and checks that the snapshot folder name IS the revision.
+Weights not on disk are a load error that names the fix ("… are not on disk: run `make
+run-jetson`, which downloads them"). The OmniVoice child then checks that the snapshot
+holds `config.json`, `model.safetensors`, `tokenizer.json`, `tokenizer_config.json`,
+`audio_tokenizer/config.json`, `audio_tokenizer/model.safetensors` and
+`audio_tokenizer/preprocessor_config.json`, and a missing file is a load error that names
+it. Without `audio_tokenizer/` the package downloads `eustlb/higgs-audio-v2-tokenizer` at
+no revision (`omnivoice.py:352-357`). Then `OmniVoice.from_pretrained(<local path>,
+device_map=<device>, dtype=torch.float16)` or `Qwen3TTSModel.from_pretrained(<local
+path>, device_map=<device>, dtype=torch.bfloat16)`. The module scope of both drivers
+imports no torch, no model package and no `huggingface_hub`.
+
+**Speaking.** Each child clones from the take's clip AND its heard words: OmniVoice with
+`create_voice_clone_prompt(ref_audio, ref_text)` and `generate(text, language,
+voice_clone_prompt)`; Qwen3-TTS with `create_voice_clone_prompt(ref_audio, ref_text)` and
+`generate_voice_clone(text, language, voice_clone_prompt)`, its ICL mode. The target
+language is the sixth argument of the child call (design §5.1): OmniVoice gets the code
+as sent, Qwen3-TTS gets `English` or `Russian` (`Auto` when none is sent) and refuses any
+other code. Each passage is whitespace-normalised and split at sentences into pieces of
+≤ 500 characters (`audio.silero_voice.split_text`), and the pieces are joined directly;
+same-voice passages are one run (`audio/segments.py`). The package's own generation
+settings keep their defaults. `warm()` runs one short generation: OmniVoice with no
+reference; Qwen3-TTS clones a one-second tone from its speaker embedding alone
+(`x_vector_only_mode`), because the Base model has no preset voice.
+
+**What each child refuses**, with a readable reason (a 500 through the gateway): a
+reference with an `adapter`, `use_clip: false`, `controls`, and a take with no heard words.
+Neither child loads speech recognition: OmniVoice loads its own Whisper when `ref_text`
+is `None` (`omnivoice.py:808-814`), which would be a second copy of the `asr` model.
+
+**Conditioning blob.** Building the conditioning encodes the clip, so the child returns
+it for the caller to keep, as the VoxCPM2 child does. OmniVoice's blob is `torch.save` of
+`{"format": 1, "model": "omnivoice", "revision", "omnivoice": <installed version>,
+"sha256", "transcript", "ref_audio_tokens", "ref_text", "ref_rms"}`; Qwen3-TTS's holds
+`"qwen_tts"`, `"ref_code"`, `"ref_spk_embedding"` and `"ref_text"` in place of the
+OmniVoice fields. The child reads a stored blob with `torch.load(…, map_location="cpu",
+weights_only=True)` and **restores** it only when every field matches and the tensors
+have the expected kind (OmniVoice: a 2-D integer token tensor; Qwen3-TTS: 2-D integer
+codes and a 1-D float speaker embedding). Otherwise it **rebuilds** and returns the
+reason: `no stored conditioning`, `stored for another revision`, `omnivoice version
+changed` / `qwen-tts version changed`, `clip changed`, `transcript changed`, or `stored
+conditioning is invalid`. The child rebuilds the prompt from the blob's fields, never from
+a file path. The reply carries the WAV, its rate, the key, the revision, the passage
+times, the conditioning and `adapters` `none` for every token.
+
+**Candidates.** Published similarity and Russian figures screen; they never pick. The
+shared set is the MiniMax multilingual set. A memory estimate is the weight bytes in the
+load precision plus a 1000 MB allowance (an assumption, not measured). Speed on the Orin
+Nano is unknown for every candidate until the board trial.
+
+| Candidate | Published similarity | Published Russian | Jetson estimate | Licence | Verdict |
+|---|---|---|---|---|---|
+| OmniVoice (`omnivoice` 0.2.1) | ru 0.783, en 0.884 | WER 2.233 | 2937 MB | weights CC-BY-NC (allowed for this library) | shortlisted first |
+| Qwen3-TTS 12Hz 0.6B Base (`qwen-tts` 0.1.1) | ru 0.781, en 0.829 | WER 4.458 | 3395 MB | Apache-2.0 | shortlisted second |
+| Chatterbox Multilingual V3 (`chatterbox-tts` 0.1.7) | not on this set | — | 4058 MB | MIT, a watermark on every output | rejected: five conflicting pins; the repo is an archive |
+| XTTS-v2 (`coqui-tts` 0.28.0) | not on this set | — | 2789 MB | weights CPML, non-commercial | deprioritised: needs C source builds (no aarch64 Linux wheel of `monotonic-alignment-search`), and the jetson image has no C toolchain; not proved incompatible |
+| Audio8-TTS-Realistic-Air | ru 0.749, en 0.774 | WER 3.071 | 3434 MB | Apache-2.0 | rejected: no package, remote code, `transformers<5` |
+| CosyVoice 3 (0.5B) | — | Chinese speech for Russian text (issue #1790) | — | Apache-2.0 | rejected: ONNX models on the CPU, `transformers==4.51.3` |
+| VoxCPM2 | — | — | 10500 MB | Apache-2.0 | does not fit the jetson; stays on mac and cloud |
+| Pocket TTS, Phonon, Zonos3-Mini, Supertonic 3 | — | — | — | — | rejected: no Russian, no cloning, size or runtime |
+
+**The desk gates (S1, 2026-11-29, dev mac, uv 0.13.9, `docker buildx` for linux/arm64).**
+The inputs: a copy of the repo with both packages in the `models` extra and the declared
+override. Every input and log is kept in the task's S1 logs.
+
+- **Full lock, builds allowed.** `uv lock` resolved 238 packages. It added `braceexpand`,
+  `flatbuffers`, `omnivoice`, `onnxruntime`, `qwen-tts`, `sox` and `webdataset`, and
+  changed the version of no locked package. The repo's own `uv.lock` is byte-identical.
+- **Per platform.** `uv pip compile` of the `uv export` with `--python-version 3.12`
+  resolved for `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` and
+  `aarch64-apple-darwin`.
+- **mac install.** `uv sync --no-dev --extra models --frozen` succeeded.
+- **Jetson image.** `docker buildx build --platform linux/arm64 -f
+  Dockerfile.models.jetson` succeeded. Installed after the cu132 reinstall: `torch`
+  2.15.0+cu132, `torchvision` 0.29.2+cu132, `torchaudio` 2.11.1 (PyPI, unchanged by the
+  reinstall), `transformers` 5.15.0, `accelerate` 1.14.0, `numpy` 2.5.4, `omnivoice`
+  0.2.1, `qwen-tts` 0.1.1, `onnxruntime` 1.32.0.
+- **`uv pip check` in the image** reports 6 items:
+  1. `qwen-tts` requires `transformers==4.57.3` and `accelerate==1.12.0` — the declared
+     trial override (below).
+  2. `voxcpm` requires `funasr` — the existing declared override ("Voice copy — VoxCPM2").
+  3. `datasets` requires `fsspec<=2025.3.0`, and 2026.9.0 is installed.
+  4. `nvidia-cusparselt-cu13` is "built for a different platform".
+  5. `gradio` requires `pillow<13`, and 13.0.0 is installed.
+
+  Items 3-5 come from the existing cu132 reinstall step (`uv pip install --reinstall torch
+  torchvision --index-url …/cu132`). It moves `fsspec` 2025.3.0 → 2026.9.0 and `pillow`
+  12.3.0 → 13.0.0 and reinstalls `cusparselt`; the locked sync installs `fsspec` 2025.3.0
+  and `pillow` 12.3.0. `datasets` and `gradio` were locked before this change (`gradio`
+  through `voxcpm`). Both candidates declare `gradio` too, and only their demo CLIs import
+  it (`omnivoice/cli/demo.py`, `qwen_tts/cli/demo.py`), never a model path.
+- **Source facts at the pinned versions.** OmniVoice: the audio tokenizer comes from
+  `<snapshot>/audio_tokenizer`, else an unpinned download (`omnivoice.py:352-357`), so the
+  child requires the files first; the tokenizer runs on the CPU only under MPS
+  (`:359-363`), so the child is CUDA only; it loads Whisper itself when `ref_text` is
+  `None` (`:808-814`), so the child refuses a take without words. Qwen3-TTS:
+  `qwen_tts/core/__init__.py:16-17` imports the 25 Hz tokenizer, whose
+  `speech_vq.py:20` imports `onnxruntime` and whose `:124-125` builds a
+  `CPUExecutionProvider` session. That session is built only inside `XVectorExtractor`,
+  which only the 25 Hz V1 tokenizer constructs
+  (`tokenizer_25hz/modeling_qwen3_tts_tokenizer_v1.py:1379`). The 12 Hz model loads its
+  own `speech_tokenizer/` from the snapshot (`core/models/modeling_qwen3_tts.py:1900-1920`),
+  so no ONNX session is built.
+- **Verdict.** OmniVoice passes every desk gate. Qwen3-TTS passes with its declared
+  override. The shortlist stands: OmniVoice, then Qwen3-TTS.
+- **Board risks left.** `torchaudio` 2.11.1 beside `torch` 2.15.0+cu132 (OmniVoice
+  imports `torchaudio` and uses `torchaudio.functional.resample`), and every runtime
+  claim.
+
+**The board trial.** The user deploys with `make run-jetson`, records one English and
+one Russian clip (WAV, mono, 48 kHz, 16-bit, 12-15 s, a quiet room), and runs the voice
+check for each candidate and each clip with `--cross`, OmniVoice first, while the app is
+idle. Then one blind set over all runs is built and scored, and only after every score is
+saved is the key opened ("The voice check", below). A candidate passes when, in English
+AND in Russian: the same-language mean likeness ≥ 4 of 5 and naturalness ≥ 4 of 5; at
+most 1 wrong word per sentence; fresh and restored judged the same voice; every automatic
+check passes; and the real-time factor is ≤ 3.0 on the jetson. Among the candidates that
+pass, the higher mean of likeness and naturalness over English and Russian wins; a tie
+goes to the lower measured cost, then to the permissive licence. If none passes, voice
+copy on the jetson is not accepted; a preset voice never takes its place.
+
+**Trial results: pending the board trial.** No candidate has run on the board yet, so no
+cost, speed or score is measured.
+
+**Dependencies.** `omnivoice==0.2.1` and `qwen-tts==0.1.1` are in the `models` extra,
+pinned, because each child's conditioning blob is bound to its package version.
+`qwen-tts` 0.1.1 pins `transformers==4.57.3` and `accelerate==1.12.0`, older than the
+project's `transformers>=5.15.0`. So `pyproject.toml` declares
+`[tool.uv] override-dependencies = ["transformers>=5.15.0", "accelerate>=1.0"]` beside
+the `funasr` line, commented as trial only: the lock keeps the project's own versions,
+and qwen-tts runs on them. The names it imports exist in `transformers` 5.15.0; whether
+it behaves the same there is known only when it runs on the board. **The override and
+`qwen-tts` leave together when Qwen3-TTS loses.** `omnivoice` declares
+`transformers>=5.3.0` and needs no override. The lock adds `braceexpand` 0.1.7,
+`webdataset` 1.0.2 (OmniVoice), and `flatbuffers` 25.12.19, `onnxruntime` 1.32.0, `sox`
+1.5.0 (Qwen3-TTS).
+
+### The voice check — any voice-copy model
+
+`scripts/voice_check.py` validates voice copy of any voice-copy model in the user's own
+stack. It is a thin client: no torch, no model; every call goes to the running models
+service. It has three modes:
+
+```text
+python -m scripts.voice_check --wav /data/voice-en.wav --language en --cross --model omnivoice
+python -m scripts.voice_check --blind <run ids>
+python -m scripts.voice_check --unblind blind-<stamp>
+```
+
+**A run (`--wav`).** The clip must be a mono 16-bit PCM WAV at 48 kHz, 5-30 s, ≤ 4 MiB,
+not silent. `--model` names the voice-copy model (default: the profile's
+`cloning_entry_for` the clip's language); it must be a `clones` entry offered on the
+profile. The run stops before it starts when the service is busy. It selects the model
+with `PUT /models/slots` and puts the old `voice` slot back at the end. It reads the
+expected key and commit from the catalog.
+
+- **Measured alone.** Whisper first, then the voice model, each with the isolated
+  sequence of design §8.1: every resident unit unloaded (a 409 or a unit left resident
+  stops the check), a baseline of three `free_mb` reads 1 s apart, a timed `ensure` of
+  that unit only, a check that the resident set is exactly that unit, the load cost, the
+  representative operation with `free_mb` read every 0.5 s, the observed peak, and an
+  unload. Whisper's operation hears the clip, and those words go to the voice model, as
+  in a film. `--no-words` skips Whisper and sends the clip with no words; a jetson
+  voice-copy child refuses such a take.
+- **Two passes.** Pass 1 ("fresh") speaks the fixed sentences EN-1..5 / RU-1..5 (the
+  long one also as 5 segments in one call) with no stored conditioning; it is the voice
+  model's measured operation. The unit is then unloaded, and pass 2 ("restored") speaks
+  them again in a fresh child with the blob pass 1 built. `--cross` adds the other
+  language's sentences, reported only.
+- **Automatic checks.** Every call answered; no VOID reply (a reply of another key or
+  commit); the reply's `sample_rate` equals its WAV header; audio that is not silent and
+  holds no NaN; monotonic segments; pass 1 `built`, pass 2 `restored`; every unit measured
+  alone; no dead child ("worker died during") and no headroom refusal ("cannot fit").
+  The run's RTF is the fresh pass's wall time over its seconds of speech. The speed rule
+  is RTF ≤ 3.0 on the jetson and ≤ 1.0 on the mac; cloud takes the mac rule.
+- **Blind by construction.** The run is saved under `<data_dir>/voice-check/runs/<opaque
+  id>/` (`report.json` and one WAV per call and pass), with no model name in the path, and
+  prints only `run <id>: N/M automatic checks passed`.
+
+**`--blind <run ids…>`** builds one listening set over every fresh/restored pair of the
+given runs, shuffled across runs, candidates and languages, and renamed:
+`<data_dir>/voice-check/blind-<stamp>/` with `<pair>-A.wav`, `<pair>-B.wav` (A and B
+shuffled too) and `scores.csv` (pair, text language, likeness, naturalness, wrong words,
+same voice). The key goes to `<data_dir>/voice-check/keys/blind-<stamp>.json`, outside
+the set. Do not open `runs/` or `keys/` before `--unblind`.
+
+**`--unblind blind-<stamp>`** refuses while any score is empty or out of range (likeness
+and naturalness 1-5, wrong words 0 or more, same voice yes or no). Then it joins the
+scores, the key and the run reports, and prints per candidate and clip language: PASS or
+FAIL against the thresholds above from same-language pairs only, the cross-language
+scores (reported only), each run's automatic checks and RTF, and each unit's load cost,
+cold load time and observed peak. Then one PASS or FAIL line per candidate over English
+and Russian.
 
 ### Voice baking — LoRA adapters
 
@@ -627,12 +854,17 @@ the kit text (design §4.1, §5.1, §8.1, §11.1).
   model card says it is much faster, at a minor quality loss. Declared in
   `catalog.TRANSCRIBERS` with `transcriber_for(profile)`, outside `CATALOG` and `SLOTS`:
   no slot, no default, no settings row.
-- **Where it runs.** On mac and cloud (`profiles=("mac", "cloud")`), every profile
-  that clones, so each take is heard right after it is saved. One `asr`
+- **Where it runs.** On mac, jetson and cloud (`profiles=("mac", "jetson", "cloud")`),
+  every profile that clones, so each take is heard right after it is saved. One `asr`
   child in the models service (`audio/whisper_asr.py:WhisperASR`), loaded in
   **float32 on MPS or CUDA** (no float16 run was measured here), from the pinned
   snapshot on disk only. It is counted in the voice gate, runs at BATCH, and a bake
-  unloads it before training, so it never shares memory with the training child.
+  unloads it before training, so it never shares memory with the training child. On the
+  jetson the voice-copy children refuse a take with no words and never hear it
+  themselves, so every jetson film and test depends on this unit. There its 4000 MB
+  estimate fits the budget alone (4000 + 512 ≤ 5000) but not beside a voice-copy child,
+  so the governor swaps `asr` and `voice` (design §8.1). `make run-jetson` downloads it
+  ("Model download", below).
 - **The input.** One take per `POST /voice/transcribe` call. A take is a mono PCM-16
   WAV at 48 kHz, 5-30 s, so it fits Whisper's one 30 s window in one pass. The child
   resamples it to Whisper's 16 kHz exactly (48000 / 16000 = 3,
@@ -654,7 +886,8 @@ the kit text (design §4.1, §5.1, §8.1, §11.1).
   <before> → <after>, net change <N> MB; evicted: <units, or none>`. That line reports
   the net free-memory change of that request, other units it evicted included; it is
   not a cost. A cost is pinned only from a load that evicts nothing, measured as
-  design §8.1 requires.
+  design §8.1 requires; on the jetson the voice check measures it that way, alone in
+  memory ("The voice check", above).
 - **Accuracy.** No accuracy figure is claimed. Words it hears wrongly are sent as
   heard, and nobody corrects them: in the blind test 2 of 14 sample clips had wrong
   words. A take is heard once, also after a later revision.
@@ -883,14 +1116,26 @@ vLLM fetches its model from Hugging Face. All these caches survive restarts.
 **`make up` downloads every model the app needs before it starts anything**
 (`make models` → `scripts/fetch_models.py`): every selected slot, plus every entry
 of an AUTOMATIC slot (`voice` routes by language, so both Kokoro and Silero), and,
-each at its pinned revision, Whisper on every profile that offers it (mac and cloud,
-`transcriber_for`, about 1.6 GB, once) and the speaker-similarity model on every
+each at its pinned revision, Whisper on every profile that offers it (mac, jetson and
+cloud, `transcriber_for`, about 1.6 GB, once) and the speaker-similarity model on every
 profile that offers it (mac, `speaker_embedder_for`, about 89 MB, once). It uses the same `IVMS777_DATA_DIR`/`IVMS777_PROFILE` defaults as `up`, so a URL model
 (Silero) lands in the `DATA_DIR/models` the `models` service reads. **A failed
 download stops `make up`** with each failed model and its reason — it used to be
 swallowed, and a fetch aimed at the container path `/data` failed on every Mac
 while the app started anyway with no Russian voice. Already-present weights are
 skipped, so a rerun costs nothing.
+
+**`--only` fetches a subset.** `scripts/fetch_models.py --only voice,asr` keeps only the
+pairs whose slot or unit is named (comma-separated). **`make run-jetson` runs exactly
+that, inside the `models` container**, once the service answers `GET /models` (design
+§3.1): the jetson voice children and Whisper load pinned weights from disk only, and only
+that container holds the Hugging Face cache, so the Jetson models image ships
+`scripts/__init__.py` and `scripts/fetch_models.py`. On the jetson that is Kokoro, Silero,
+`omnivoice` and `qwen3-tts-0.6b-base` (every entry the automatic `voice` slot can route
+to), each pinned one at its commit, and Whisper at its commit: about 3.27 GB for
+OmniVoice, 2.52 GB for Qwen3-TTS and 1.62 GB for Whisper. A failed download stops
+`make run-jetson` with each failed model and its reason, as it stops `make up`. Nothing
+else is pre-fetched by `make run-jetson`.
 
 **Kokoro's espeak data must sit on a short path.** espeak-ng keeps its data path in
 a 160-byte buffer; a longer one (a worktree venv put the bundled `espeakng_loader`

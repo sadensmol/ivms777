@@ -60,6 +60,13 @@ models = [
     # torch runtime of the service, never on an ONNX CPU provider.
     "onnx>=1.17",
     "onnx2torch>=1.5.15",
+    # Voice copy on the Jetson (design §4.1): OmniVoice speaks a SAVED voice from its take
+    # and the take's heard words. Pinned: the child's conditioning blobs are bound to this
+    # exact version. Jetson only; code Apache-2.0, weights CC-BY-NC (non-commercial).
+    "omnivoice==0.2.1",
+    # TRIAL ONLY (design §4.1): the second Jetson voice-copy candidate, removed with its
+    # override below when it loses the board trial.
+    "qwen-tts==0.1.1",
 ]
 
 [dependency-groups]
@@ -91,5 +98,11 @@ addopts = "-m 'not slow'"
 line-length = 100
 
 # voxcpm declares funasr, which pulls kaldiio (an evaluation-only licence); voxcpm 2.0.3 never imports funasr.
+# TRIAL ONLY: qwen-tts 0.1.1 pins transformers==4.57.3 and accelerate==1.12.0; the override
+# lets it run on the project's own versions (docs/models.md). It leaves with qwen-tts.
 [tool.uv]
-override-dependencies = ["funasr; sys_platform == 'never'"]
+override-dependencies = [
+    "funasr; sys_platform == 'never'",
+    "transformers>=5.15.0",
+    "accelerate>=1.0",
+]

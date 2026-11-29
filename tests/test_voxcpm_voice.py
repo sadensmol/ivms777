@@ -383,6 +383,16 @@ def test_reply_shape():
     assert reply["audio"][:4] == b"RIFF"
 
 
+def test_the_target_language_changes_nothing():
+    references = {"t": ref(b"RIFF-english-take", transcript="Morning light.")}
+    plain_tts, russian_tts = FakeTTS(), FakeTTS()
+    plain = child(plain_tts).speak("Привет. Пока.", "t", ["Привет.", "Пока."], None, references)
+    russian = child(russian_tts).speak("Привет. Пока.", "t", ["Привет.", "Пока."], None,
+                                       references, "ru")
+    assert russian == plain
+    assert russian_tts.calls == plain_tts.calls
+
+
 def _top_level_imports(node) -> list[str]:
     """Modules imported at import time — everything outside a function body."""
     names: list[str] = []

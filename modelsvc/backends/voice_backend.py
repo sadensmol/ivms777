@@ -16,9 +16,12 @@ class VoiceBackend:
     def speak(self, text: str, voice: str | None = None,
               segments: list[str] | None = None,
               voices: list[str | None] | None = None,
-              references: dict | None = None) -> dict:
-        # The fifth argument goes only to the voice-copy child: Kokoro and Silero take
-        # four, and a request without references must reach them exactly as before.
+              references: dict | None = None, language: str | None = None) -> dict:
+        # The fifth and sixth arguments go only to the voice-copy child: Kokoro and Silero
+        # take four, and a request without references must reach them exactly as before.
+        # The language is the TEXT's: a reference carries its take's own language, which
+        # differs in a cross-language film (§5.1).
         if references is None:
             return self._provider().call("speak", text, voice, segments, voices)
-        return self._provider().call("speak", text, voice, segments, voices, references)
+        return self._provider().call("speak", text, voice, segments, voices, references,
+                                     language)

@@ -82,9 +82,11 @@ from feed.saved_voices import (
 )
 from feed.voice_likeness import Meter, Reference, build_reference, language_takes
 from models import catalog
-from scripts.voice_check import MODEL_KEY, SENTENCES, _data_dir, is_void, wav_metrics
+from scripts.voice_check import SENTENCES, _data_dir, is_void, wav_metrics
 from storage.local import LocalStorage
 
+# A bake trains VoxCPM2 only (§4.1): the one cloning entry with an adapter.
+MODEL_KEY = "voxcpm2"
 TOKEN = "saved:check"  # pragma: allowlist secret
 POLL_SECONDS = 2.0
 POLL_TIMEOUT_SECONDS = 60.0
@@ -566,7 +568,7 @@ def speak_row(client, run: CheckRun, row: dict, text: str, ref: dict,
         "conditioning_state": conditioning.get("state"),
         "wall_s": round(wall, 3),
         "rtf": round(wall / seconds, 3) if seconds else None,
-        "void": is_void(reply, revision),
+        "void": is_void(reply, MODEL_KEY, revision),
     })
     if "controls" in ref:
         row["controls_echo"] = reply["controls"].get(TOKEN)

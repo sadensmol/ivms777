@@ -369,7 +369,15 @@ def test_no_voice_copy_on_the_profile_is_a_503_with_the_reason():
                                      "no voice-copy model speaks en on jetson")
 
 
-def test_the_fake_refuses_voice_copy_where_the_profile_has_none():
+def test_the_fake_speaks_a_saved_voice_on_jetson():
+    with TestClient(create_models_app(FakeBackend("jetson"))) as tc:
+        resp = tc.post("/speak", json={"text": "hi", "voice": "saved:1",
+                                       "references": {"saved:1": _reference()}})
+    assert resp.status_code == 200
+    assert set(resp.json()["conditioning"]) == {"saved:1"}
+
+
+def test_the_fake_refuses_voice_copy_where_the_profile_has_none(jetson_without_voice_copy):
     with TestClient(create_models_app(FakeBackend("jetson"))) as tc:
         resp = tc.post("/speak", json={"text": "hi", "voice": "saved:1",
                                        "references": {"saved:1": _reference()}})
@@ -902,7 +910,14 @@ def test_transcribe_during_a_bake_is_a_409():
     assert resp.json()["detail"].startswith("a voice is being baked (40%)")
 
 
-def test_transcribe_where_none_is_offered_is_a_503():
+def test_transcribe_on_jetson_answers_the_words_of_the_take():
+    with TestClient(create_models_app(FakeBackend("jetson"))) as tc:
+        resp = tc.post("/voice/transcribe", json=_transcribe_body(_wav_take(), language="en"))
+    assert resp.status_code == 200
+    assert resp.json()["model"] == "fake-asr"
+
+
+def test_transcribe_where_none_is_offered_is_a_503(jetson_without_voice_copy):
     with TestClient(create_models_app(FakeBackend("jetson"))) as tc:
         resp = tc.post("/voice/transcribe", json=_transcribe_body(_wav_take(), language="en"))
     assert resp.status_code == 503

@@ -93,7 +93,7 @@ def test_it_reports_what_it_skipped_and_why(capsys):
     assert "musicgen-medium" in out
     assert "requires approval" in out
     assert "skipped" in out
-    assert "make up stops" in out
+    assert "the target stops" in out
 
 
 def test_a_clean_run_reports_no_skips(capsys):
@@ -165,9 +165,36 @@ def test_whisper_is_prefetched_at_its_pinned_commit_where_voices_clone(profile):
     assert ("asr", WHISPER) in wanted(settings)
 
 
-def test_jetson_does_not_prefetch_whisper():
+def test_jetson_prefetches_whisper_at_its_pinned_commit():
     settings = Settings(data_dir=Path("/tmp/pl"), profile="jetson")
-    assert not any(slot == "asr" or "whisper" in target for slot, target in wanted(settings))
+    assert ("asr", WHISPER) in wanted(settings)
+
+
+def test_jetson_prefetches_its_voice_copy_entry_at_its_pinned_commit():
+    from models import catalog
+
+    source = catalog.get("voice", "omnivoice").source
+    settings = Settings(data_dir=Path("/tmp/pl"), profile="jetson")
+    assert ("voice", f"k2-fsa/OmniVoice@{source.revision}") in wanted(settings)
+
+
+def test_only_keeps_the_named_units():
+    fetched = []
+    assert main(["--profile", "jetson", "--only", "voice,asr"], fetch=fetched.append) == 0
+    settings = Settings(data_dir=Path("/tmp/pl"), profile="jetson")
+    assert fetched == [target for slot, target in wanted(settings) if slot in {"voice", "asr"}]
+    assert WHISPER in fetched
+    assert not any("siglip" in target or "musicgen" in target for target in fetched)
+
+
+def test_a_failed_download_under_only_fails_and_names_the_model_and_reason(capsys):
+    def fetch(target):
+        if "OmniVoice" in target:
+            raise RuntimeError("connection reset")
+
+    assert main(["--profile", "jetson", "--only", "voice,asr"], fetch=fetch) == 1
+    out = capsys.readouterr().out
+    assert "k2-fsa/OmniVoice" in out and "connection reset" in out
 
 
 ECAPA = "speechbrain/spkrec-ecapa-voxceleb@0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"

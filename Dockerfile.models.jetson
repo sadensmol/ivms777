@@ -63,6 +63,10 @@ COPY search/__init__.py search/signals.py ./search/
 #                        and `feed` share across the one-model-process line (§5.1)
 COPY audio ./audio
 COPY storage/__init__.py storage/wav.py ./storage/
+#   scripts/fetch_models.py — the downloader `make run-jetson` runs in THIS container for
+#                        the voice models and Whisper (§3.1): only `models` holds the HF
+#                        cache, and their children load pinned weights from disk only.
+COPY scripts/__init__.py scripts/fetch_models.py ./scripts/
 
 # Drop CUDA forward-compat libs. The nvidia/cuda base ships /usr/local/cuda/compat_orin;
 # on Jetson forward-compat is never used (container CUDA 13.2 == host driver, torch cu132
