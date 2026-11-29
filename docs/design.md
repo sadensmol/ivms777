@@ -537,8 +537,11 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
 - **Its use is declared, not chosen at the call site** (CLAUDE.md § "A model's own
   metadata is DECLARED"): `score_floor` 0.7 (a lower detection score is dropped),
   `match_threshold` 0.5 (the lowest cosine similarity that joins a face to a group,
-  §8), `input_edge` 640 (the long edge the worker shrinks a photo to before it sends
-  it) and `min_face_px` 32 (a smaller face side is dropped). The floor and the
+  §8), `input_edge` 1280 (the long edge the worker shrinks a photo to before it sends
+  it, and the side of the square the detector reads) and `min_face_px` 32 (a smaller
+  face side, in px of the image sent, is dropped). The edge is twice Immich's: a face
+  in a group photo is about 30 px at half that size, under the minimum, so it was never
+  found. The floor and the
   threshold are Immich's public defaults for this model, not tuned on this library;
   `config.py` lets an env value override the threshold and the minimum group size of
   "Faces to name" (2, §13).
@@ -1281,7 +1284,9 @@ The library is one SQLite file. **The full DDL — every table and index, the
   `group_id` is `ON DELETE SET NULL`. Both ids use `AUTOINCREMENT`, so a stale page
   never acts on a new group or face. A face group with no face is deleted by the
   folder-deletion drain (§3.2c). No file is stored for a face: a crop is cut from the
-  detail thumbnail when a page asks for it (§13).
+  detail thumbnail when a page asks for it (§13). Naming a face on the photo page's
+  faces layer (§13) attaches that face's whole group to the person; a face with no
+  group first gets a group of its own.
 - **`data_dir/voices`** — the saved-voice files: example WAVs, conditioning blobs,
   voice model files and test WAVs, content-addressed (`storage/keys.py`). It is a store of its own, apart from the film
   audio in `data_dir/audio`, so the film's orphan-audio prune never sees it.
@@ -1663,7 +1668,7 @@ no catalog choice. The rules:
 - **A hot reload ends it**, like any child.
 - **Its cost is an estimate.** `cost_mb` 1000 with `cost_measured=False`: 182 MiB of
   ONNX files plus an unmeasured allowance for the torch runtime and the activations of
-  a 640 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
+  a 1280 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
   overrides it.
 
 **Residency is a claim about the world, not a note to self.** gemma lives in a
@@ -2275,6 +2280,23 @@ whole difference between a film and a slideshow with a soundtrack near it.
    harmless: the matching call's per-photo briefs, the score and the conductor. Written **directly in the target language**, so it is also the translation — the shot lines
    are never the raw `ai_title`, which is object labelling ("Spray Bottle in Hand")
    and reads as such.
+
+   **The story is told in the first person, by someone who lived the moment.** A
+   memory is not a scene to describe: the writer is asked to be one of the people who
+   were there and to tell what happened, what it felt like and why it mattered, with an
+   ending that lands. It was previously told the memory was SOMEONE ELSE'S, to be told
+   back to the person who lived it, and it wrote as an outside viewer — "I tell what I
+   see". Feeling, thought and meaning are free; events, people, places and weather still
+   come only from the facts. **The teller is named only when the user chose a
+   saved voice as the narrator**: the teller is that voice's person (`people.name`, never
+   the voice's own name), and the instruction forbids speaking of them in the third person.
+   Automatic and a chosen preset have an unnamed "I", because Automatic casts its
+   narrator in this same call, after the words. The film records the teller in
+   `decisions["story"]["teller"]` (the name, or null). The "write more" follow-up keeps
+   the same first person and the same teller, and the one-sentence note rewrite keeps
+   the first person. Each photograph line also carries **the people named in it**
+   (`ShotSignal.people`, after the description) — a first-person teller has to know who
+   was with them. A photograph with no named person keeps its bare description.
 4. **Audio** — narration (`POST /speak`) and the score (`POST /music`), both `BATCH`.
    **Narration is MANDATORY and music is not.** A film is a story being told; with no
    voice there is no film, only a slideshow. So a narration that cannot be written in
@@ -2495,7 +2517,7 @@ flowchart TB
     trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3450,7 +3472,22 @@ that the six top-level links swap without re-rendering the nav. The routes:
   the people recognised in it (§6: the person's name in `people`, never a voice's),
   each once, as plain text, never a link (a link to a person would open a leaf from a
   leaf, §13.1) — and an async "similar" strip with
-  why-it-matched reasons (§9). All drill-down navigation obeys §13.1.
+  why-it-matched reasons (§9). Over the image sits the **faces layer**, loaded after
+  first paint from `GET /photo/{id}/faces` like the similar strip: a **Faces (N)**
+  button (N = the faces of the photo; no button for a photo with no face) shows and
+  hides one rectangle per face, placed by the face box (§6) as percentages of the image.
+  The choice is kept in the browser (local storage), so it holds on the next photo and
+  after a reload; with no stored choice the boxes are shown. A face whose group is
+  attached to a person shows the person's name as plain text, never a link (§13.1). A
+  face with no person shows **Add to person**, which opens a form in place: a select
+  of the owner's people with **Attach**, and a **New person** name with **Create** (the
+  person name rules of `/people`; a refusal shows its reason and writes nothing).
+  Naming a face names its whole face group (§6), the same action as on `/faces/{id}`;
+  the form says "This names all N faces of this group." when the group holds more than
+  one face. Each action is a POST to `/photo/{id}/faces/{face_id}/assign` or `/person`,
+  answered with the layer and the People line, swapped in place. It works on every
+  photo leaf, whatever its `ctx` (library, album, memory, similar, chat). All
+  drill-down navigation obeys §13.1.
 - **`/organize`** — a principle dropdown (date grain / camera / place / memories) over
   album cards; memories has the background Rebuild control; the last-opened view is
   remembered. An **Organize files…** button turns the current principle into a
@@ -3683,7 +3720,9 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    another top-level grid, like a nav link, never a leaf-to-leaf move. Back from there
    returns to the person page. The voice page names its person as
    plain text, with no link to the person page, and the photo page's People line holds
-   no link either.
+   no link either. **The photo leaf's faces layer** (§13) is leaf state too: showing
+   or hiding it, opening an Add to person form, Attach and Create push no history and
+   leave the URL as it is; a name on a face is plain text, never a link.
 
 2. **The leaf records its grid in a `ctx` URL parameter** — never guessed:
    - `ctx=library` (plus `q`/`f_`/`n_`/`t_`/`sort`/`date_*`) → the library grid.
@@ -3750,7 +3789,10 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    an unsaved take asks first. The person leaf and the face-group leaf close the same
    way: × and Esc run `history.back()` when the page carries `data-from-grid` (same
    origin, path `/people`), else `location.replace("/people")`. They hold no level of
-   their own. Deleting a person closes the person leaf the same way.
+   their own. Deleting a person closes the person leaf the same way. The photo leaf
+   holds one level of its own: an open Add to person form of the faces layer (§13).
+   Esc closes the form first and only then closes the photo; while a field of the form
+   has focus, ← and → type in the field and never page.
 
 5. **Prev/next move only *within* the current layer's order** (owner-scoped),
    carrying `ctx` forward — never leaking into a sibling album/memory or the wider

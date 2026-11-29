@@ -42,7 +42,7 @@ the column existed backfills the same way — no re-caption needed.
 6. **faces** — the last stage (design §8), drained after `caption_embed` in a guarded
    group of its own (`ingest/faces.py`). For each photo with a pending `faces` job the
    handler opens the original upright (EXIF rotation applied, RGB), shrinks its long
-   edge to the face entry's `input_edge` (640, design §4.1), and calls the `models`
+   edge to the face entry's `input_edge` (1280, design §4.1), and calls the `models`
    service's `POST /faces/detect` (design §5.1) through
    `ModelsClient.detect_faces`. In one transaction it deletes that photo's faces and
    inserts the new ones (box in 0..1, score, vector, `model` = `<key>@<revision>`),

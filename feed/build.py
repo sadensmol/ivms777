@@ -312,11 +312,12 @@ def build_presentation(
     # instead of being rejected whole — which is what an over-long listing did: llama-server
     # refused the call and the film failed for want of narration.
     context_tokens = _context_tokens(client)
-    photos = [s.description or s.caption for s in shot_signals[: len(edit.shots)]]
+    photos = [s.story_line() for s in shot_signals[: len(edit.shots)]]
     # THE USER'S EDITED NARRATION, when there is one: its words are the script, spoken as
     # written, and no story pass runs. Only each passage's photograph is asked for again
     # (§11.1 "Edited narration is spoken as written").
     draft = read_draft(conn, group_id, language)
+    teller = ""
     if draft is not None:
         story = match_photographs(client, planner_model, draft_story(draft, photo_ids), photos,
                                   len(edit.shots), context_tokens, cancelled)
@@ -326,6 +327,12 @@ def build_presentation(
         # `season_weather=snow`, the place and the hour — every label that turns a
         # description of pictures into a memory of an evening (§11.1). Plus a digest of
         # what the memory is as a WHOLE, which no per-photo line can carry.
+        # THE TELLER: a saved voice the user chose tells the story as its PERSON, never by
+        # the voice's own name. Automatic casts after the words, so its "I" stays unnamed
+        # (§11.1).
+        if saved_chosen and chosen.voice_id is not None:
+            chosen_voice = get_voice(conn, owner_id, chosen.voice_id)
+            teller = (chosen_voice.person_name or "") if chosen_voice is not None else ""
         story = write_story(
             client, planner_model, title=title, description=description, edit=edit,
             shots=[s.brief() for s in shot_signals[: len(edit.shots)]],
@@ -343,6 +350,7 @@ def build_presentation(
             # that story pass is shown no voice.
             speakers=automatic_for_prompt(language, saved_cast) if chosen is None else "",
             context_tokens=context_tokens,
+            teller=teller,
         )
     # THE STORY IS THE FILM. The shot list is rebuilt from the script's passages, not
     # from the photo list: a shot is a passage, and a photograph is what illustrates it.
@@ -351,6 +359,7 @@ def build_presentation(
     decisions["story"] = {
         **({"source": "draft", "draft_revision": draft.revision} if draft is not None else {}),
         "context_tokens": context_tokens,
+        "teller": teller or None,
         "passages": len(story.script),
         # Whether the final photographs keep the memory's order, "kept" or "broken". A
         # diagnostic: nothing acts on it (§11.1).
