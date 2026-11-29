@@ -742,6 +742,10 @@ def create_app(settings: Settings) -> FastAPI:
             logger.warning("model slots stored but not pushed; the next poll retries")
         return _settings_response(request, None)
 
+    @app.post("/settings/language")
+    def set_language_route(language: str = Form(...)) -> Response:
+        return Response(status_code=204)
+
     @app.post("/settings/models/download", response_class=HTMLResponse)
     def download_model(
         request: Request, slot: str = Form(...), key: str = Form(...)

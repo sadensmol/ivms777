@@ -87,7 +87,7 @@ allow-direct-references = true
 # Flat layout: the source lives at the repo root (no package folder), so ship
 # each top-level package plus the config module explicitly.
 [tool.hatch.build.targets.wheel]
-only-include = ["config.py", "albums", "audio", "captioning", "chat", "db", "embedding", "feed", "inference", "ingest", "models", "modelsvc", "organize", "search", "storage", "web"]
+only-include = ["config.py", "albums", "audio", "captioning", "chat", "db", "embedding", "feed", "i18n", "inference", "ingest", "models", "modelsvc", "organize", "search", "storage", "web"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
