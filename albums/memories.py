@@ -2,6 +2,7 @@ import sqlite3
 
 from albums.base import Album
 from albums.memory_store import read_memories
+from i18n import DEFAULT as DEFAULT_LANGUAGE
 
 
 class MemoriesOrganizer:
@@ -9,7 +10,8 @@ class MemoriesOrganizer:
     label = "Memories"
 
     def organize(
-        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None
+        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None,
+        *, language: str = DEFAULT_LANGUAGE,
     ) -> list[Album]:
         # Reads stored memories and renders instantly — no model on the page load
         # (§11). The agentic build runs offline; `grain` is ignored.

@@ -2,7 +2,7 @@
    pass on load, and — after "Show more" — the LOOSE pass, which is APPENDED below
    so a weaker match can never sit above a real one. #}
 {% if not loose %}<div id="similar">
-<h3>Similar photos</h3>{% endif %}
+<h3>{{ t("Similar photos") }}</h3>{% endif %}
 {% if similar %}
 <div class="similar-strip{% if loose %} similar-loose{% endif %}">
   {% for s in similar %}
@@ -17,24 +17,24 @@
       <img src="/thumb/{{ s.id }}?size=detail" loading="lazy" alt="">
       <div class="similar-why">
         {% for r in s.reasons %}
-          <div class="why-line"><span class="why-label">{{ r.text }}</span><span class="why-pct">{{ r.pct }}%</span></div>
+          <div class="why-line"><span class="why-label">{% if r.tag %}{{ filter_name(r.tag[0]) }}: {{ tag_label(r.tag[1]) }}{% else %}{{ t(r.text, context="similarity") }}{% endif %}</span><span class="why-pct">{{ r.pct }}%</span></div>
         {% endfor %}
       </div>
     </a>
   {% endfor %}
 </div>
 {% elif not loose %}
-<p class="hint">No similar photos — nothing in the library shares this one's subject, caption meaning, look, or time and place.</p>
+<p class="hint">{{ t("No similar photos — nothing in the library shares this one's subject, caption meaning, look, or time and place.") }}</p>
 {% endif %}
 {% if loose and not similar %}
-<p class="hint">Nothing more — even at the looser bar, the library has no other match for this photo.</p>
+<p class="hint">{{ t("Nothing more — even at the looser bar, the library has no other match for this photo.") }}</p>
 {% endif %}
 {% if can_widen %}
   {# Only offered when the strict pass did not fill the strip. It swaps ITSELF for
      the looser results, so the strict ones above stay exactly where they are. #}
   <button class="show-more" hx-get="/photo/{{ photo['id'] }}/similar?loose=1{% if ctx_query %}&{{ ctx_query }}{% endif %}"
           hx-target="this" hx-swap="outerHTML">
-    Show more — looser matches
+    {{ t("Show more — looser matches") }}
   </button>
 {% endif %}
 {% if not loose %}</div>{% endif %}

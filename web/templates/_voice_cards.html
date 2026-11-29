@@ -6,34 +6,34 @@
    no card names a take for films. #}
 <div id="voice-cards" class="voice-cards">
   {% if not voices %}
-    <p class="hint">No voices yet.</p>
+    <p class="hint">{{ t("No voices yet.") }}</p>
   {% endif %}
   {% for voice in voices %}
     {% if voice.deleting %}
       <div class="voice-card voice-pending" data-voice-id="{{ voice.id }}" data-deleting>
         <span class="voice-card-name">{{ voice.name }}</span>
-        <span class="voice-deleting">deleting…</span>
+        <span class="voice-deleting">{{ t("deleting…") }}</span>
       </div>
     {% else %}
       <a class="voice-card" href="/voices/{{ voice.id }}" data-voice-id="{{ voice.id }}"{% if created == voice.id %} data-created{% endif %}>
         <span class="voice-card-name">{{ voice.name }}</span>
         {% if voice.person_name %}
-          <span class="voice-card-person">Voice of {{ voice.person_name }}</span>
+          <span class="voice-card-person">{{ t("Voice of {name}", name=voice.person_name) }}</span>
         {% endif %}
         {% set kept = voice.examples|rejectattr('deleting')|list %}
         {% for code, language in all_languages %}
           {% set takes = kept|selectattr('language', 'equalto', code)|list %}
           {% if takes %}
-            <span class="voice-card-line">{{ language }} · {{ (takes|sum(attribute='seconds'))|clock }} · {{ takes|length }} take{{ 's' if takes|length != 1 else '' }}</span>
+            <span class="voice-card-line">{{ language }} · {{ (takes|sum(attribute='seconds'))|clock }} · {{ tn("{count} take", "{count} takes", takes|length) }}</span>
           {% endif %}
         {% endfor %}
         {% if not kept %}
-          <span class="voice-card-line muted">No takes yet</span>
+          <span class="voice-card-line muted">{{ t("No takes yet") }}</span>
         {% endif %}
         {% if ready[voice.id] %}
-          <span class="voice-card-ready">For films: {{ ready[voice.id]|join(', ') }}</span>
+          <span class="voice-card-ready">{{ t("For films: {languages}", languages=ready[voice.id]|join(', ')) }}</span>
         {% else %}
-          <span class="voice-card-ready voice-card-unready">Not ready for films yet</span>
+          <span class="voice-card-ready voice-card-unready">{{ t("Not ready for films yet") }}</span>
         {% endif %}
       </a>
     {% endif %}

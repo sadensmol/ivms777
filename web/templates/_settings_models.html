@@ -12,16 +12,15 @@
      hx-target="#settings-body"
      hx-swap="outerHTML"{% endif %}>
 
-  <h2 class="settings-title">Models</h2>
-  {% if error %}<p class="settings-error">Download state unavailable — {{ error }}.</p>{% endif %}
+  <h2 class="settings-title">{{ t("Models") }}</h2>
+  {% if error %}<p class="settings-error">{{ t("Download state unavailable — {error}.", error=error) }}</p>{% endif %}
 
   {% for section in sections %}
     <section class="slot" data-slot="{{ section.slot }}">
       <h3>{{ section.title }}</h3>
       <p class="slot-blurb">{{ section.blurb }}</p>
       {% if not section.switchable %}
-        <p class="slot-locked">Not switchable on this profile — the model is served
-          by the inference container and set in config.</p>
+        <p class="slot-locked">{{ t("Not switchable on this profile — the model is served by the inference container and set in config.") }}</p>
       {% endif %}
 
       <ul class="model-list">
@@ -38,34 +37,34 @@
                        hx-swap="outerHTML">
               {% endif %}
               <span class="model-name">{{ entry.display }}</span>
-              {% if entry.current %}<span class="badge badge-current">in use</span>{% endif %}
+              {% if entry.current %}<span class="badge badge-current">{{ t("in use") }}</span>{% endif %}
             </label>
 
             <p class="model-meta">
-              {{ entry.size_gb }} GB download ·
-              {{ entry.cost_mb }} MB RAM{% if not entry.cost_measured %}
-                <span class="badge badge-estimate">estimated</span>{% endif %}
+              {{ t("{size} GB download", size=entry.size_gb) }} ·
+              {{ t("{size} MB RAM", size=entry.cost_mb) }}{% if not entry.cost_measured %}
+                <span class="badge badge-estimate">{{ t("estimated") }}</span>{% endif %}
               ·
               {% if entry.download.state == "ready" %}
-                <span class="state-ready">on disk</span>
+                <span class="state-ready">{{ t("on disk") }}</span>
               {% elif entry.download.state == "downloading" %}
                 <progress value="{{ entry.pct }}" max="100"></progress>
                 <span class="state-downloading">{{ entry.pct }}%</span>
               {% elif entry.download.state == "error" %}
-                <span class="state-error">download failed: {{ entry.download.error }}</span>
+                <span class="state-error">{{ t("download failed: {error}", error=entry.download.error) }}</span>
                 <button type="button"
                         hx-post="/settings/models/download"
                         hx-vals='{"slot": "{{ section.slot }}", "key": "{{ entry.key }}"}'
                         hx-target="#settings-body"
-                        hx-swap="outerHTML">Retry</button>
+                        hx-swap="outerHTML">{{ t("Retry") }}</button>
               {% elif entry.download.state == "unknown" %}
-                <span class="state-unknown">state unknown</span>
+                <span class="state-unknown">{{ t("state unknown") }}</span>
               {% else %}
                 <button type="button"
                         hx-post="/settings/models/download"
                         hx-vals='{"slot": "{{ section.slot }}", "key": "{{ entry.key }}"}'
                         hx-target="#settings-body"
-                        hx-swap="outerHTML">Download</button>
+                        hx-swap="outerHTML">{{ t("Download") }}</button>
               {% endif %}
             </p>
             {# Part of this entry can already be on disk because two slots share a
@@ -73,11 +72,11 @@
                or the button looks like it will re-fetch several GB it already has. #}
             {% if entry.have_gb %}
               <p class="model-partial">
-                {{ entry.have_gb }} GB already on disk ·
-                <strong>{{ entry.left_gb }} GB still to fetch</strong>
+                {{ t("{size} GB already on disk", size=entry.have_gb) }} ·
+                <strong>{{ t("{size} GB still to fetch", size=entry.left_gb) }}</strong>
               </p>
             {% endif %}
-            {% if entry.note %}<p class="model-note">{{ entry.note }}</p>{% endif %}
+            {% if entry.note %}<p class="model-note">{{ t(entry.note, context="model note") }}</p>{% endif %}
           </li>
         {% endfor %}
       </ul>
@@ -87,28 +86,28 @@
         {% set entry = section.entries | selectattr("key", "equalto", confirm.key) | first %}
         <div class="switch-confirm">
           {% if confirm.stages %}
-            <p>Switching re-runs <strong>{{ confirm.stages | join(", ") }}</strong>
-              for <strong>{{ confirm.photos }} photos</strong>.
+            {% set stage_names = [] %}
+            {% for stage in confirm.stages %}{% set _ = stage_names.append(t(stage, context="stage")) %}{% endfor %}
+            <p>{{ t("Switching re-runs <strong>{stages}</strong> for <strong>{photos}</strong>.", html=True, stages=stage_names | join(", "), photos=tn("{count} photos", "{count} photos", confirm.photos)) }}
               {% if section.slot in ("image_embed", "text_embed") %}
-                Search results are incomplete until that finishes.
+                {{ t("Search results are incomplete until that finishes.") }}
               {% endif %}
               {% if confirm.vectors_dropped %}
-                The stored image vectors are dropped — this model uses a different
-                vector width.
+                {{ t("The stored image vectors are dropped — this model uses a different vector width.") }}
               {% endif %}
             </p>
           {% else %}
-            <p>Switching re-runs nothing — this slot stores no output.</p>
+            <p>{{ t("Switching re-runs nothing — this slot stores no output.") }}</p>
           {% endif %}
           <form hx-post="/settings/models" hx-target="#settings-body" hx-swap="outerHTML">
             <input type="hidden" name="slot" value="{{ section.slot }}">
             <input type="hidden" name="key" value="{{ confirm.key }}">
             <button type="submit"
                     {% if entry and entry.download.state != "ready" %}disabled{% endif %}>
-              Switch
+              {{ t("Switch") }}
             </button>
             {% if entry and entry.download.state != "ready" %}
-              <span class="hint">Download it first.</span>
+              <span class="hint">{{ t("Download it first.") }}</span>
             {% endif %}
           </form>
         </div>

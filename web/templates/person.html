@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ person.name }} — People — ivms777{% endblock %}
+{% block title %}{{ person.name }} — {{ t("People") }} — ivms777{% endblock %}
 {% block content %}
 {# One person: a LEAF of the People grid (design §13, §13.1). Voices, face groups and
    photos are shown in place with no link to another leaf; "Record a voice" is a plain
@@ -12,47 +12,47 @@
 
   <div id="person">
     <header class="voice-head">
-      <h1 class="voice-title"><a class="people-up" href="/people">People</a>
+      <h1 class="voice-title"><a class="people-up" href="/people">{{ t("People") }}</a>
         <span class="voice-crumb">›</span> <span class="voice-name">{{ person.name }}</span></h1>
       <details class="voice-menu">
-        <summary aria-label="Person actions">⋯</summary>
+        <summary aria-label="{{ t("Person actions") }}">⋯</summary>
         <div class="voice-menu-body">
           <form class="voice-rename js-people-form" method="post"
                 action="/people/{{ person.id }}/rename" data-swap="person">
             <input type="text" name="name" value="{{ person.name }}" maxlength="80"
-                   aria-label="Person name" required>
-            <button type="submit">Rename…</button>
+                   aria-label="{{ t("Person name") }}" required>
+            <button type="submit">{{ t("Rename…") }}</button>
           </form>
           <form class="person-delete js-people-form" method="post"
                 action="/people/{{ person.id }}/delete" data-close
-                data-confirm="Delete «{{ person.name }}»? Their faces return to Faces to name. No photo, face or voice is deleted.">
-            <button type="submit" class="danger">Delete person…</button>
+                data-confirm="{{ t("Delete «{name}»? Their faces return to Faces to name. No photo, face or voice is deleted.", name=person.name) }}">
+            <button type="submit" class="danger">{{ t("Delete person…") }}</button>
           </form>
         </div>
       </details>
-      <button class="voices-close people-close" type="button" aria-label="Close">×</button>
+      <button class="voices-close people-close" type="button" aria-label="{{ t("Close") }}">×</button>
     </header>
 
     <section class="person-voices">
-      <h2>Voices</h2>
+      <h2>{{ t("Voices") }}</h2>
       {% if voices %}
         <ul class="person-voice-list">
           {% for voice in voices %}
-            <li>{{ voice.name }}{% if voice.deleting %} <span class="voice-deleting">deleting…</span>{% endif %}</li>
+            <li>{{ voice.name }}{% if voice.deleting %} <span class="voice-deleting">{{ t("deleting…") }}</span>{% endif %}</li>
           {% endfor %}
         </ul>
       {% else %}
-        <p class="hint">No voices yet.</p>
+        <p class="hint">{{ t("No voices yet.") }}</p>
       {% endif %}
       {% if voice_copy %}
-        <p><a class="person-record-voice" href="/voices?person={{ person.id }}">Record a voice</a></p>
+        <p><a class="person-record-voice" href="/voices?person={{ person.id }}">{{ t("Record a voice") }}</a></p>
       {% else %}
         <p class="voices-unavailable">{{ not_available }}</p>
       {% endif %}
     </section>
 
     <section class="person-faces">
-      <h2>Faces</h2>
+      <h2>{{ t("Faces") }}</h2>
       {% if groups %}
         <div class="face-groups">
           {% for group in groups %}
@@ -62,23 +62,23 @@
                   <img src="/faces/crop/{{ face.id }}" alt="" loading="lazy" width="64" height="64">
                 {% endfor %}
               </span>
-              <span class="voice-card-line">{{ group.face_count }} face{{ '' if group.face_count == 1 else 's' }}</span>
+              <span class="voice-card-line">{{ tn("{count} face", "{count} faces", group.face_count) }}</span>
               <form class="face-unassign js-people-form" method="post"
                     action="/faces/{{ group.id }}/unassign" data-swap="person"
                     data-reload="/people/{{ person.id }}">
-                <button type="submit" class="reprocess-btn">Remove from this person</button>
+                <button type="submit" class="reprocess-btn">{{ t("Remove from this person") }}</button>
               </form>
             </div>
           {% endfor %}
         </div>
       {% else %}
-        <p class="hint">No faces yet.</p>
+        <p class="hint">{{ t("No faces yet.") }}</p>
       {% endif %}
     </section>
 
     {% if photo_ids %}
       <section class="person-photos">
-        <h2>Photos</h2>
+        <h2>{{ t("Photos") }}</h2>
         <div class="person-photo-grid">
           {% for photo_id in photo_ids %}
             <img src="/thumb/{{ photo_id }}" alt="" loading="lazy">

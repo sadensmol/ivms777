@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 from PIL import Image, UnidentifiedImageError
 
+from i18n import UserMessage
 from ingest.people import (
     FaceGroup,
     PersonError,
@@ -28,9 +29,9 @@ from ingest.thumbs import thumb_key
 from web.deps import AppContext
 from web.people_api import refuse_person
 
-GROUP_NOT_FOUND = "This face group does not exist."
-FACE_NOT_FOUND = "This face does not exist."
-PERSON_NOT_FOUND = "This person does not exist."
+GROUP_NOT_FOUND = UserMessage("This face group does not exist.")
+FACE_NOT_FOUND = UserMessage("This face does not exist.")
+PERSON_NOT_FOUND = UserMessage("This person does not exist.")
 # The crop shows a little of the head around the detected box, a share of its side.
 CROP_MARGIN = 0.2
 CROP_QUALITY = 85

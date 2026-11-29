@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, replace
 from feed.language import LANGUAGES
 from feed.store import Presentation, read_presentation
 from feed.story import Story, introduces_in_order
+from i18n import UserMessage
 
 NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 MAX_SCRIPT_CHARS = 10_000   # a provisional app limit (D115)
@@ -92,10 +93,16 @@ class NarrationRows:
 
 
 class NarrationRefused(ValueError):
-    def __init__(self, code: str, message: str | None = None):
-        super().__init__(message or _REFUSALS[code])
+    """A refused narration change: its `code` for the page, its words for the person."""
+
+    def __init__(self, code: str, message: str | None = None, **params: object):
+        self.words = UserMessage(message or _REFUSALS[code], **params)
+        super().__init__(str(self.words))
         self.code = code
-        self.message = message or _REFUSALS[code]
+        self.message = str(self.words)
+
+    def translated(self, language: str) -> str:
+        return self.words.translated(language)
 
 
 def timeline_script(story: Story, segments: Sequence[dict], passage_voices: Sequence[str | None],
@@ -194,8 +201,8 @@ def save_passage(conn: sqlite3.Connection, group_id: int, language: str, n: int,
         if total > MAX_SCRIPT_CHARS:
             raise NarrationRefused(
                 "too_long",
-                f"The narration is longer than this app allows: {total} characters,"
-                f" at most {MAX_SCRIPT_CHARS}.",
+                "The narration is longer than this app allows: {total} characters,"
+                " at most {limit}.", total=total, limit=MAX_SCRIPT_CHARS,
             )
         return changed
 
@@ -223,8 +230,8 @@ def rewrite_passages(conn: sqlite3.Connection, group_id: int, language: str,
         if total > MAX_SCRIPT_CHARS:
             raise NarrationRefused(
                 "too_long",
-                f"The narration is longer than this app allows: {total} characters,"
-                f" at most {MAX_SCRIPT_CHARS}.",
+                "The narration is longer than this app allows: {total} characters,"
+                " at most {limit}.", total=total, limit=MAX_SCRIPT_CHARS,
             )
         return changed
 

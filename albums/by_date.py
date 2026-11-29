@@ -2,6 +2,8 @@ import sqlite3
 from datetime import datetime
 
 from albums.base import Album
+from i18n import DEFAULT as DEFAULT_LANGUAGE
+from i18n import translate, translate_plural
 
 # The "By date" grains: one axis (the calendar) at three zooms. `month` is the
 # default — the most useful bucket for browsing a phone dump. Order here is the
@@ -12,6 +14,11 @@ GRAIN_LABELS = [("day", "Day"), ("month", "Month"), ("year", "Year")]
 GRAINS = tuple(value for value, _ in GRAIN_LABELS)
 DEFAULT_GRAIN = "month"
 
+# Spelled out rather than `strftime`, whose month names follow the process locale; the
+# English ones are the keys of their translations (design §13.2).
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+          "September", "October", "November", "December")
+
 
 def _parse(shot_at: str) -> datetime | None:
     try:
@@ -20,19 +27,22 @@ def _parse(shot_at: str) -> datetime | None:
         return None
 
 
-def _bucket(dt: datetime, grain: str) -> tuple[str, str, object]:
+def _bucket(dt: datetime, grain: str, language: str) -> tuple[str, str, object]:
     """Return (url-safe key, display title, sort key) for a calendar grain."""
+    month = MONTHS[dt.month - 1]
     if grain == "day":
-        return f"day-{dt.date().isoformat()}", dt.strftime("%-d %b %Y"), dt.date()
+        short = translate(language, month[:3], context="month short")
+        return f"day-{dt.date().isoformat()}", f"{dt.day} {short} {dt.year}", dt.date()
     if grain == "year":
         return f"year-{dt.year}", str(dt.year), dt.year
-    return f"month-{dt.year:04d}-{dt.month:02d}", dt.strftime("%B %Y"), (dt.year, dt.month)
+    title = f"{translate(language, month, context='month')} {dt.year}"
+    return f"month-{dt.year:04d}-{dt.month:02d}", title, (dt.year, dt.month)
 
 
-def _describe(count: int, cameras: list[str | None]) -> str:
-    desc = f"{count} photo{'s' if count != 1 else ''}"
+def _describe(count: int, cameras: list[str | None], language: str) -> str:
+    desc = translate_plural(language, "{count} photo", "{count} photos", count)
     camera = _dominant(cameras)
-    return desc + (f", mostly {camera}." if camera else ".")
+    return desc + (translate(language, ", mostly {camera}.", camera=camera) if camera else ".")
 
 
 class ByDateOrganizer:
@@ -41,7 +51,8 @@ class ByDateOrganizer:
     grains = GRAINS
 
     def organize(
-        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None
+        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None,
+        *, language: str = DEFAULT_LANGUAGE,
     ) -> list[Album]:
         grain = grain if grain in GRAINS else DEFAULT_GRAIN
         rows = conn.execute(
@@ -56,7 +67,7 @@ class ByDateOrganizer:
             when = _parse(row["shot_at"])
             if when is None:
                 continue
-            key, title, sort = _bucket(when, grain)
+            key, title, sort = _bucket(when, grain, language)
             bucket = buckets.setdefault(
                 key, {"title": title, "sort": sort, "ids": [], "cameras": []}
             )
@@ -68,7 +79,7 @@ class ByDateOrganizer:
             Album(
                 key=key,
                 title=bucket["title"],
-                description=_describe(len(bucket["ids"]), bucket["cameras"]),
+                description=_describe(len(bucket["ids"]), bucket["cameras"], language),
                 photo_ids=bucket["ids"],
                 cover_id=bucket["ids"][0],
                 meta={"kind": "date", "grain": grain},

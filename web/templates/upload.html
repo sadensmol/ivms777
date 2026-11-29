@@ -1,53 +1,48 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="upload-shell" data-hash-worker="/static/hash-worker.js?v={{ static_v('hash-worker.js') }}">
-<h1>Upload photos</h1>
+<h1>{{ t("Upload photos") }}</h1>
 
 <p class="hint">
-  Your library is made of the folders below. Add a folder to upload its photos;
-  every photo format is accepted and videos are skipped. Deleting a folder removes
-  its photos from the library only — the folder on your disk is never touched.
+  {{ t("Your library is made of the folders below. Add a folder to upload its photos; every photo format is accepted and videos are skipped. Deleting a folder removes its photos from the library only — the folder on your disk is never touched.") }}
 </p>
 
-<h2 class="section-title">Folders in your library</h2>
+<h2 class="section-title">{{ t("Folders in your library") }}</h2>
 {% if folders %}
   <ul class="folder-list">
     {% for f in folders %}
       <li class="folder-row">
         <span class="folder-name">{{ f.name }}</span>
-        <span class="muted">{{ f.photos }} photo{{ '' if f.photos == 1 else 's' }}</span>
+        <span class="muted">{{ tn("{count} photo", "{count} photos", f.photos) }}</span>
         {% if f.deleting %}
-          <span class="folder-deleting">deleting…</span>
+          <span class="folder-deleting">{{ t("deleting…") }}</span>
         {% else %}
           <form method="post" action="/upload/folder/delete" class="folder-delete"
-                onsubmit="return confirm('Delete “{{ f.name }}” and its {{ f.photos }} photo(s) from the library? Your folder on disk is NOT touched.');">
+                onsubmit="return confirm('{{ t("Delete “{name}” and its {count} photo(s) from the library? Your folder on disk is NOT touched.", name=f.name, count=f.photos) }}');">
             <input type="hidden" name="root_label" value="{{ f.name }}">
-            <button type="submit" class="danger reprocess-btn">Delete from library</button>
+            <button type="submit" class="danger reprocess-btn">{{ t("Delete from library") }}</button>
           </form>
         {% endif %}
       </li>
     {% endfor %}
   </ul>
 {% else %}
-  <p class="hint">No folders yet — add one below.</p>
+  <p class="hint">{{ t("No folders yet — add one below.") }}</p>
 {% endif %}
 
-<h2 class="section-title">Add a folder</h2>
-<label class="picker-btn">Choose folder<input type="file" id="picker" webkitdirectory directory multiple accept="image/*" hidden></label>
-<button id="start" disabled>Upload</button>
-<button id="clear" disabled>Clear</button>
+<h2 class="section-title">{{ t("Add a folder") }}</h2>
+<label class="picker-btn">{{ t("Choose folder") }}<input type="file" id="picker" webkitdirectory directory multiple accept="image/*" hidden></label>
+<button id="start" disabled>{{ t("Upload", context="button") }}</button>
+<button id="clear" disabled>{{ t("Clear") }}</button>
 
-<p id="status">no folder selected</p>
+<p id="status">{{ t("no folder selected") }}</p>
 <progress id="bar" value="0" max="1"></progress>
 
 <ul id="upload-failures" class="failures"></ul>
 
 {% include "_progress.html" %}
 
-<p class="hint">Reprocess the already-uploaded library — no re-upload needed. Each
-  stage above has its own <strong>Reprocess</strong> button that re-runs just that
-  stage: rebuild thumbnails, re-embed, re-tag (after editing <code>vocab.yaml</code>),
-  or re-caption. Re-caption runs the slow vision model and asks first.</p>
+<p class="hint">{{ t("Reprocess the already-uploaded library — no re-upload needed. Each stage above has its own <strong>Reprocess</strong> button that re-runs just that stage: rebuild thumbnails, re-embed, re-tag (after editing <code>vocab.yaml</code>), or re-caption. Re-caption runs the slow vision model and asks first.", html=True) }}</p>
 
 </div>
 <script src="/static/upload.js?v={{ static_v('upload.js') }}" defer></script>

@@ -2093,6 +2093,7 @@ h.tick = async () => {
 for (const script of doc.querySelectorAll('script')) {
   if (!script.hasAttribute('src') && !script.hasAttribute('type')) { (0, eval)(script.textContent); }
 }
+(0, eval)(I18N_JS);  // the page loads the UI-language lookup first (design §13.2)
 (0, eval)(NOTES_JS);
 
 const initial = JSON.parse(doc.getElementById('narration-data').textContent);
@@ -2172,7 +2173,9 @@ def _panel(client, scenario: str, session: dict | None = None) -> dict:
     tree.feed(client.get("/feed/memory-0").text)
     notes_js = (pathlib.Path(__file__).parent.parent / "web" / "static"
                 / "feed-notes.js").read_text()
+    i18n_js = (pathlib.Path(__file__).parent.parent / "web" / "static" / "i18n.js").read_text()
     script = (f"const TREE = {json.dumps(tree.root)};\nconst NOTES_JS = {json.dumps(notes_js)};\n"
+              f"const I18N_JS = {json.dumps(i18n_js)};\n"
               f"const SESSION = {json.dumps(session or {})};\n"
               f"{PANEL_HARNESS}\n(async () => {{\n{scenario}\n}})();")
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30,

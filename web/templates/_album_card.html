@@ -38,7 +38,7 @@
            it changes the memory, and every film made of it follows. #}
         <form class="album-retell" method="post" action="/feed/{{ album.key }}/rebuild">
           <button type="submit" {{ 'disabled' if retelling else '' }}>
-            {{ '↻ Retelling…' if retelling else '↻ Retell memory' }}
+            {{ t("↻ Retelling…") if retelling else t("↻ Retell memory") }}
           </button>
         </form>
         <p class="album-retell-note">{{ films.retell }}</p>
@@ -53,7 +53,7 @@
       {# Folded away by default: these steer the next FILM, so they matter when you
          are working on the video and are noise the rest of the time. #}
       <details class="album-notes">
-        <summary>{{ notes|length }} note{{ '' if notes|length == 1 else 's' }} for the film</summary>
+        <summary>{{ tn("{count} note for the film", "{count} notes for the film", notes|length) }}</summary>
         <ul>
           {% for note in notes %}
             <li>

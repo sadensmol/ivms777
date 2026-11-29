@@ -6,13 +6,16 @@
    [grid, leaf] invariant §13.1 rule 3 depends on. So the player renders its own
    page, with its own stylesheet, and every navigation out of it is a plain move. #}
 <!doctype html>
-<html lang="{{ language }}">
+<html lang="{{ ui_language }}">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ title }} — ivms777</title>
     <link rel="stylesheet" href="/static/feed.css?v={{ static_v('feed.css') }}">
     <script src="/static/htmx.min.js?v={{ static_v('htmx.min.js') }}"></script>
+    {# The page scripts' Russian texts (design §13.2); `{}` on an English page. #}
+    <script id="i18n-catalog" type="application/json">{{ ui_script_catalog | tojson }}</script>
+    <script src="/static/i18n.js?v={{ static_v('i18n.js') }}"></script>
   </head>
   {# The narrator select of BOTH film forms (D18, D40, D78): Automatic, the presets of the
      language from the catalog, the saved voices ready for it (§11.1), and
@@ -21,10 +24,10 @@
      shows Automatic in place of the user's choice; when it needs a take, a line
      links to its voice page. Its help lines live here, so each page shows them once. #}
   {% macro narrator_picker() %}
-    <label class="feed-narrator">Narrator for the next film
+    <label class="feed-narrator">{{ t("Narrator for the next film") }}
       <select name="narrator">
-        <option value="" {{ 'selected' if picker.selected == '' else '' }}>Automatic — the app picks a voice for this memory</option>
-        <optgroup label="Preset voices">
+        <option value="" {{ 'selected' if picker.selected == '' else '' }}>{{ t("Automatic — the app picks a voice for this memory") }}</option>
+        <optgroup label="{{ t("Preset voices") }}">
           {% for value, label in picker.presets %}
             <option value="{{ value }}" {{ 'selected' if picker.selected == value else '' }}>{{ label }}</option>
           {% endfor %}
@@ -34,7 +37,7 @@
         </optgroup>
         {% set saved_unavailable = picker.unavailable and picker.unavailable[0] == 'saved' %}
         {% if picker.saved or picker.saved_blocked or saved_unavailable or not picker.voice_copy %}
-          <optgroup label="Saved voices">
+          <optgroup label="{{ t("Saved voices") }}">
             {% for value, label in picker.saved %}
               <option value="{{ value }}" {{ 'selected' if picker.selected == value else '' }}>{{ label }}</option>
             {% endfor %}
@@ -45,7 +48,7 @@
               <option value="{{ picker.unavailable[1] }}" selected>{{ picker.unavailable[2] }}</option>
             {% endif %}
             {% if not picker.voice_copy %}
-              <option disabled>Voice copy not available on this device</option>
+              <option disabled>{{ t("Voice copy not available on this device") }}</option>
             {% endif %}
           </optgroup>
         {% endif %}
@@ -53,23 +56,23 @@
     </label>
     {% if picker.needs_take %}
       {% set voice_id, voice_name = picker.needs_take %}
-      <p class="feed-note">«{{ voice_name }}» needs a {{ language_name }} take with heard words for {{ language_name }} films: <a href="/voices/{{ voice_id }}">open «{{ voice_name }}» in Voices</a>.</p>
+      <p class="feed-note">{{ t("«{name}» needs a {language} take with heard words for {language} films:", name=voice_name, language=language_name) }} <a href="/voices/{{ voice_id }}">{{ t("open «{name}» in Voices", name=voice_name) }}</a>.</p>
     {% endif %}
     {% if picker.voice_copy %}
-      <p class="feed-note">The story picks the voice: a preset voice or one of your saved voices ready for {{ language_name }}. Otherwise the memory's mood picks a preset voice.</p>
+      <p class="feed-note">{{ t("The story picks the voice: a preset voice or one of your saved voices ready for {language}. Otherwise the memory's mood picks a preset voice.", language=language_name) }}</p>
     {% else %}
-      <p class="feed-note">The story picks a preset voice; otherwise the memory's mood guides the choice.</p>
+      <p class="feed-note">{{ t("The story picks a preset voice; otherwise the memory's mood guides the choice.") }}</p>
     {% endif %}
     {% if picker.voice_copy %}
-      <p class="feed-note">Add a voice under <a href="/voices">Voices</a>.</p>
+      <p class="feed-note">{{ t("Add a voice under <a href=\"/voices\">Voices</a>.", html=True) }}</p>
     {% endif %}
     {% if picker.selected %}
-      <p class="feed-note">The chosen narrator reads the whole film.</p>
+      <p class="feed-note">{{ t("The chosen narrator reads the whole film.") }}</p>
     {% else %}
       {# An edited narration runs no story pass, so a [voice] note can only keep a voice
          the story already gave (D124); `feed-notes.js` switches the twins after a reply. #}
-      <p class="feed-note" data-narration="no-draft" {{ 'hidden' if narration.state == 'draft' else '' }}>A [voice] note can request another voice for one passage: another preset when a preset narrates, another saved voice when a saved voice narrates.</p>
-      <p class="feed-note" data-narration="draft" {{ '' if narration.state == 'draft' else 'hidden' }}>With your edited narration, a [voice] note cannot ask for a new voice: it keeps the voice the story already gave the passage it points at.</p>
+      <p class="feed-note" data-narration="no-draft" {{ 'hidden' if narration.state == 'draft' else '' }}>{{ t("A [voice] note can request another voice for one passage: another preset when a preset narrates, another saved voice when a saved voice narrates.") }}</p>
+      <p class="feed-note" data-narration="draft" {{ '' if narration.state == 'draft' else 'hidden' }}>{{ t("With your edited narration, a [voice] note cannot ask for a new voice: it keeps the voice the story already gave the passage it points at.") }}</p>
     {% endif %}
   {% endmacro %}
   <body class="feed-body{{ ' is-building' if building else '' }}"
@@ -82,7 +85,7 @@
         {# Each language is prepared and cached separately (§11.1), so switching offers
            its own Prepare rather than discarding the other. ✓ = its film plays now. #}
         <form class="feed-lang" method="get" action="/feed/{{ key }}">
-          <span class="feed-lang-label">Film language</span>
+          <span class="feed-lang-label">{{ t("Film language") }}</span>
           {% for code, label, done in languages %}
             <button type="submit" name="lang" value="{{ code }}"
                     class="{{ 'is-current' if code == language else '' }}">{{ label }}{{ ' ✓' if done else '' }}</button>
@@ -94,13 +97,12 @@
              there is no way to mux a faster-than-realtime audio track without shipping a
              muxer. #}
           <button class="feed-download" id="download" type="button"
-                  title="Record this film to a video file. Plays it through once in real
-time — leave the tab visible while it records.">
-            <span class="feed-download-text">↓ Download</span>
+                  title="{{ t("Record this film to a video file. Plays it through once in real time — leave the tab visible while it records.") }}">
+            <span class="feed-download-text">{{ t("↓ Download") }}</span>
           </button>
         {% endif %}
         <button class="feed-close" type="button" data-origin="{{ origin_url }}"
-                aria-label="Close">×</button>
+                aria-label="{{ t("Close") }}">×</button>
       </div>
       {% if ready %}
         <div class="feed-settings">
@@ -110,24 +112,24 @@ time — leave the tab visible while it records.">
           <form class="feed-regen" method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
             {% if this_film %}
-              <p class="feed-this-film">This film: {{ language_name }} · narrated by {{ this_film.label }} —
-                {%- if this_film.chosen_by == 'user' %} your choice
-                {%- elif this_film.chosen_by == 'story' %} picked automatically by the story
-                {%- elif this_film.chosen_by == 'mood' %} picked automatically using the memory's mood
-                {%- else %} picked automatically{% endif %}
+              <p class="feed-this-film">{{ t("This film: {language} · narrated by {label} —", language=language_name, label=this_film.label) }}
+                {%- if this_film.chosen_by == 'user' %} {{ t("your choice") }}
+                {%- elif this_film.chosen_by == 'story' %} {{ t("picked automatically by the story") }}
+                {%- elif this_film.chosen_by == 'mood' %} {{ t("picked automatically using the memory's mood") }}
+                {%- else %} {{ t("picked automatically") }}{% endif %}
                 {%- if this_film.model %} · {{ this_film.model }}{% endif %}</p>
               {% if this_film.others %}
-                <p class="feed-other-voices">Other voices:
-                  {%- for passage, label in this_film.others %} passage {{ passage }} → {{ label }}{{ ';' if not loop.last }}{% endfor %}</p>
+                <p class="feed-other-voices">{{ t("Other voices:") }}
+                  {%- for passage, label in this_film.others %} {{ t("passage {number} → {label}", number=passage, label=label) }}{{ ';' if not loop.last }}{% endfor %}</p>
               {% endif %}
             {% else %}
-              <p class="feed-this-film">This film: {{ language_name }} · Voice not recorded</p>
+              <p class="feed-this-film">{{ t("This film: {language} · Voice not recorded", language=language_name) }}</p>
             {% endif %}
             {{ narrator_picker() }}
             <button type="submit"
-                    title="{{ 'Speak your edited narration, and score this memory again' if narration.state == 'draft' else 'Write and score this memory again, using your notes' }}"
-                    data-title-draft="Speak your edited narration, and score this memory again"
-                    data-title-no-draft="Write and score this memory again, using your notes">↻ Regenerate</button>
+                    title="{{ t("Speak your edited narration, and score this memory again") if narration.state == 'draft' else t("Write and score this memory again, using your notes") }}"
+                    data-title-draft="{{ t("Speak your edited narration, and score this memory again") }}"
+                    data-title-no-draft="{{ t("Write and score this memory again, using your notes") }}">{{ t("↻ Regenerate") }}</button>
           </form>
         </div>
       {% endif %}
@@ -136,8 +138,7 @@ time — leave the tab visible while it records.">
     {% if busy %}
       {# Regenerate was refused: one film is made at a time per process (§3.2). Saying
          so beats a button that silently does nothing. #}
-      <p class="feed-busy">Stopping <strong>{{ busy }}</strong> first — this one starts
-        as soon as it does.</p>
+      <p class="feed-busy">{{ t("Stopping <strong>{name}</strong> first — this one starts as soon as it does.", html=True, name=busy) }}</p>
     {% endif %}
 
     {% if ready %}
@@ -148,11 +149,11 @@ time — leave the tab visible while it records.">
         <span class="feed-start-desc">{{ description }}</span>
         {# Browsers refuse to start audio without a user gesture, so the film opens
            paused behind this control — deliberate, not a loading state (§11.1). #}
-        <span class="feed-start-play">▶ Play</span>
+        <span class="feed-start-play">{{ t("▶ Play") }}</span>
         {# PAUSED is not the same state as NOT STARTED. Throwing the title card back
            over the frame hides the very moment you stopped to look at, so a pause
            shows only this, over an almost-clear scrim. #}
-        <span class="feed-start-resume">❚❚ Paused — click to resume</span>
+        <span class="feed-start-resume">{{ t("❚❚ Paused — click to resume") }}</span>
       </button>
       {% if missing %}
         <p class="feed-missing">{{ missing }}</p>
@@ -222,20 +223,19 @@ time — leave the tab visible while it records.">
           <div hx-get="/feed/{{ key }}/prepare/progress?lang={{ language }}"
                hx-trigger="load, every 1s" hx-swap="outerHTML">
             <div class="feed-bar"><span style="width: 0%"></span></div>
-            <p class="feed-step">starting · 0%</p>
+            <p class="feed-step">{{ t("starting", context="job stage") }} · 0%</p>
           </div>
         {% else %}
           <form method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
             {{ narrator_picker() }}
             <button type="submit"
-                    {% if narration.state == 'draft' %}title="Speak your edited narration, and score this memory again"{% endif %}
-                    data-title-draft="Speak your edited narration, and score this memory again"
-                    data-title-no-draft="">Prepare this memory</button>
+                    {% if narration.state == 'draft' %}title="{{ t("Speak your edited narration, and score this memory again") }}"{% endif %}
+                    data-title-draft="{{ t("Speak your edited narration, and score this memory again") }}"
+                    data-title-no-draft="">{{ t("Prepare this memory") }}</button>
           </form>
           <p class="feed-note">
-            Writes the edit, the narration and a soundtrack on this machine. It runs
-            once per language and is kept until the memory is rebuilt.
+            {{ t("Writes the edit, the narration and a soundtrack on this machine. It runs once per language and is kept until the memory is rebuilt.") }}
           </p>
         {% endif %}
       </div>
@@ -264,7 +264,7 @@ time — leave the tab visible while it records.">
            notes ABOUT is not a trade worth making. #}
         <button class="feed-notes-title" id="notes-toggle" type="button"
                 aria-expanded="true" aria-controls="notes-body">
-          <span>Tell the story better</span>
+          <span>{{ t("Tell the story better") }}</span>
           <span class="feed-notes-count" id="notes-count"></span>
           <span class="feed-notes-chevron" aria-hidden="true">▾</span>
         </button>
@@ -272,47 +272,47 @@ time — leave the tab visible while it records.">
         {# Which narration the next film speaks. One line per state; `feed-notes.js`
            shows the one of the current rows after every reply (§11.3, D119, D120). #}
         {% set draft = narration.state == 'draft' %}
-        <p class="feed-narration-state" data-state="film" {{ '' if narration.state == 'film' else 'hidden' }}>The film's narration is in this list with your notes. Change its words, and ↻ Regenerate speaks them as written. With no change, ↻ Regenerate writes a new story.</p>
-        <p class="feed-narration-state" data-state="draft-changed" {{ '' if draft and narration.changed else 'hidden' }}>Your edited narration. ↻ Regenerate speaks it as written.</p>
-        <p class="feed-narration-state" data-state="draft-unchanged" {{ '' if draft and not narration.changed else 'hidden' }}>This film speaks your edited narration. ↻ Regenerate speaks it again as written.</p>
-        <p class="feed-narration-state" data-state="draft" {{ '' if draft else 'hidden' }}>Notes cannot rewrite these words or provide a new voice or music interpretation. Existing voice choices still pass current note gating and validation. Effect instructions reach the conductor; matched speech fixes shot timing.
+        <p class="feed-narration-state" data-state="film" {{ '' if narration.state == 'film' else 'hidden' }}>{{ t("The film's narration is in this list with your notes. Change its words, and ↻ Regenerate speaks them as written. With no change, ↻ Regenerate writes a new story.") }}</p>
+        <p class="feed-narration-state" data-state="draft-changed" {{ '' if draft and narration.changed else 'hidden' }}>{{ t("Your edited narration. ↻ Regenerate speaks it as written.") }}</p>
+        <p class="feed-narration-state" data-state="draft-unchanged" {{ '' if draft and not narration.changed else 'hidden' }}>{{ t("This film speaks your edited narration. ↻ Regenerate speaks it again as written.") }}</p>
+        <p class="feed-narration-state" data-state="draft" {{ '' if draft else 'hidden' }}>{{ t("Notes cannot rewrite these words or provide a new voice or music interpretation. Existing voice choices still pass current note gating and validation. Effect instructions reach the conductor; matched speech fixes shot timing.") }}
           <button class="feed-narration-undo" type="button"
-                  data-confirm="Stop using your edited narration? The next Prepare or Regenerate writes a new story.">Write a new story</button></p>
-        <p class="feed-narration-state" data-state="legacy" {{ '' if narration.state == 'legacy' else 'hidden' }}>This older film has no timed narration text. ↻ Regenerate makes a new film whose narration you can edit here.</p>
+                  data-confirm="{{ t("Stop using your edited narration? The next Prepare or Regenerate writes a new story.") }}">{{ t("Write a new story") }}</button></p>
+        <p class="feed-narration-state" data-state="legacy" {{ '' if narration.state == 'legacy' else 'hidden' }}>{{ t("This older film has no timed narration text. ↻ Regenerate makes a new film whose narration you can edit here.") }}</p>
         <p class="feed-narration-error" role="alert" hidden
-           data-offline="Not saved: the app did not answer. Your text stays in its row.">
+           data-offline="{{ t("Not saved: the app did not answer. Your text stays in its row.") }}">
           <span class="feed-narration-message"></span>
-          <span data-error-tail hidden>Copy any text you want to keep, then load the current narration.</span>
-          <button type="button" data-error-reload hidden>Load the current narration</button>
+          <span data-error-tail hidden>{{ t("Copy any text you want to keep, then load the current narration.") }}</span>
+          <button type="button" data-error-reload hidden>{{ t("Load the current narration") }}</button>
         </p>
         <ul class="feed-notes-list" id="notes-list"></ul>
         {# The AI proposes, the viewer decides (§11.3): nothing changes until Use this. The
            transcript and the proposal are model text, so `feed-notes.js` only ever sets
            them as text. Hidden with no rows; the script keeps that true after a reply. #}
         <section class="feed-rephrase" id="rephrase" {{ '' if narration.state in ('film', 'draft') else 'hidden' }}
-                 data-unsaved="Not sent: an edit to the narration is not saved."
-                 data-unused="Not used: an edit to the narration is not saved."
-                 data-offline="The app did not answer. Nothing changed."
-                 data-lost="This did not finish. Ask again."
-                 data-cancelled="Cancelled.">
-          <h2 class="feed-rephrase-title">Ask AI to rephrase</h2>
+                 data-unsaved="{{ t("Not sent: an edit to the narration is not saved.") }}"
+                 data-unused="{{ t("Not used: an edit to the narration is not saved.") }}"
+                 data-offline="{{ t("The app did not answer. Nothing changed.") }}"
+                 data-lost="{{ t("This did not finish. Ask again.") }}"
+                 data-cancelled="{{ t("Cancelled.") }}">
+          <h2 class="feed-rephrase-title">{{ t("Ask AI to rephrase") }}</h2>
           <ol class="feed-rephrase-log" id="rephrase-log" aria-live="polite"></ol>
           <div class="feed-rephrase-proposal" id="rephrase-proposal" hidden>
             <p class="feed-rephrase-summary" id="rephrase-summary"></p>
             <ul class="feed-rephrase-changes" id="rephrase-changes"></ul>
-            <p class="feed-rephrase-outdated" id="rephrase-outdated" hidden>These words were written for an older narration. Ask again.</p>
-            <button type="button" id="rephrase-use">Use this</button>
-            <button type="button" id="rephrase-dismiss">Dismiss</button>
+            <p class="feed-rephrase-outdated" id="rephrase-outdated" hidden>{{ t("These words were written for an older narration. Ask again.") }}</p>
+            <button type="button" id="rephrase-use">{{ t("Use this") }}</button>
+            <button type="button" id="rephrase-dismiss">{{ t("Dismiss") }}</button>
           </div>
           <p class="feed-rephrase-progress" id="rephrase-progress" hidden>
             <span id="rephrase-stage"></span>
-            <button type="button" id="rephrase-cancel">Cancel</button>
+            <button type="button" id="rephrase-cancel">{{ t("Cancel") }}</button>
           </p>
           <p class="feed-rephrase-refused" id="rephrase-refused" role="alert" hidden></p>
           <form class="feed-rephrase-form" id="rephrase-form">
             <textarea id="rephrase-text" rows="1" maxlength="1000"
-                      placeholder="Ask for a change…"></textarea>
-            <button type="submit" id="rephrase-send">Send</button>
+                      placeholder="{{ t("Ask for a change…") }}"></textarea>
+            <button type="submit" id="rephrase-send">{{ t("Send") }}</button>
           </form>
         </section>
         {# Anything in [square brackets] is an INSTRUCTION rather than a sentence: it
@@ -320,29 +320,26 @@ time — leave the tab visible while it records.">
            the rest of the note stays as prose (§11.3). The list is generated from the
            parser's own vocabulary, so it cannot drift from what actually works. #}
         <details class="feed-legend">
-          <summary>Use [brackets] to direct it</summary>
+          <summary>{{ t("Use [brackets] to direct it") }}</summary>
           <p class="feed-legend-lead" data-narration="no-draft" {{ 'hidden' if draft else '' }}>
-            <code>[low man's voice] it was a bad day</code> — the words become
-            narration, the bracket becomes an instruction. Add a number for a length:
-            <code>[hold 5s]</code>.
+            {{ t("<code>[low man's voice] it was a bad day</code> — the words become narration, the bracket becomes an instruction. Add a number for a length: <code>[hold 5s]</code>.", html=True) }}
           </p>
-          <p class="feed-legend-lead" data-narration="draft" {{ '' if draft else 'hidden' }}>With your edited narration, a note's words are not narrated and cannot change its words, voices or music. Effect brackets still reach the conductor; matched speech fixes shot timing.</p>
+          <p class="feed-legend-lead" data-narration="draft" {{ '' if draft else 'hidden' }}>{{ t("With your edited narration, a note's words are not narrated and cannot change its words, voices or music. Effect brackets still reach the conductor; matched speech fixes shot timing.") }}</p>
           {% for kind, blurb, words in legend %}
             <p class="feed-legend-row">
-              <strong>{{ kind }}</strong> <span>{{ blurb }}</span><br>
+              <strong>{{ t(kind, context="legend") }}</strong> <span>{{ t(blurb, context="legend") }}</span><br>
               {% for word in words %}<code>[{{ word }}]</code>{% endfor %}
             </p>
           {% endfor %}
           <p class="feed-legend-lead">
-            Anything else in brackets is passed on as-is, so
-            <code>[like a fairytale]</code> works too.
+            {{ t("Anything else in brackets is passed on as-is, so <code>[like a fairytale]</code> works too.", html=True) }}
           </p>
         </details>
         <form class="feed-notes-new" id="note-form">
           <label class="feed-notes-at" for="note-text"><span id="note-at">0:00</span></label>
           <textarea id="note-text" rows="2"
-                    placeholder="Who is this? What happened here?"></textarea>
-          <button type="submit">Add</button>
+                    placeholder="{{ t("Who is this? What happened here?") }}"></textarea>
+          <button type="submit">{{ t("Add") }}</button>
         </form>
         </div>
       </div>
@@ -399,7 +396,7 @@ time — leave the tab visible while it records.">
             // The build reads the edited narration when it starts, so every passage
             // save must have landed first; an unsaved or refused edit starts nothing (D123).
             if (window.feedNotes && !(await window.feedNotes.settled())) {
-              refuse('Not started: an edit to the narration is not saved. See Tell the story better.');
+              refuse({{ t("Not started: an edit to the narration is not saved. See Tell the story better.") | tojson }});
               return;
             }
             const response = await fetch(form.getAttribute('action'), {
@@ -410,7 +407,7 @@ time — leave the tab visible while it records.">
             // A refused narrator (409: being deleted, no example…) says why under the
             // form, and the page stays. Every other reply reloads, as before.
             if (response && response.status >= 400 && response.status < 500) {
-              let detail = `The film was not started (${response.status}).`;
+              let detail = {{ t("The film was not started ({status}).") | tojson }}.replace('{status}', response.status);
               try {
                 const body = await response.json();
                 if (body && typeof body.detail === 'string') { detail = body.detail; }

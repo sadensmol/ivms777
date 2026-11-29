@@ -36,6 +36,7 @@ from feed.story import (
     _is_in_language,
     _loads,
 )
+from i18n import UserMessage
 
 MAX_REQUEST_CHARS = 1_000
 MAX_HISTORY_MESSAGES = 6
@@ -69,10 +70,10 @@ SCHEMA: dict = {
 }
 
 
-class RephraseRefused(ValueError):
-    def __init__(self, message: str):
-        super().__init__(message)
-        self.message = message
+class RephraseRefused(UserMessage):
+    def __init__(self, message: str, **params: object):
+        super().__init__(message, **params)
+        self.message = str(self)
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,7 @@ def clean_request(text: str) -> str:
     if not cleaned:
         raise RephraseRefused("Ask for a change first.")
     if len(cleaned) > MAX_REQUEST_CHARS:
-        raise RephraseRefused(f"A request is at most {MAX_REQUEST_CHARS} characters.")
+        raise RephraseRefused("A request is at most {limit} characters.", limit=MAX_REQUEST_CHARS)
     return cleaned
 
 
@@ -243,8 +244,9 @@ def check_fit(prompt: str, output: int, context_tokens: int | None) -> None:
     needed = _estimated_tokens(prompt) + output + TEMPLATE_TOKENS
     if context_tokens and needed > context_tokens:
         raise RephraseRefused(
-            f"This film's details are too long for the model: about {needed} tokens, and it"
-            f" takes {context_tokens}. Nothing was cut and nothing was sent.")
+            "This film's details are too long for the model: about {needed} tokens, and it"
+            " takes {limit}. Nothing was cut and nothing was sent.",
+            needed=needed, limit=context_tokens)
 
 
 def repair(raw: str) -> tuple[str, list[tuple[object, object]]]:
@@ -278,24 +280,24 @@ def check_changes(rows: Sequence[Passage], proposal: Mapping[int, str],
     seen: set[int] = set()
     for n, text in changes:
         if type(n) is not int or n not in saved:
-            raise RephraseRefused(f"Not used: the AI named a passage that does not exist ({n}).")
+            raise RephraseRefused("Not used: the AI named a passage that does not exist ({n}).", n=n)
         if n in seen:
-            raise RephraseRefused(f"Not used: the AI changed passage {n} twice.")
+            raise RephraseRefused("Not used: the AI changed passage {n} twice.", n=n)
         seen.add(n)
         if not isinstance(text, str) or not text:
-            raise RephraseRefused(f"Not used: passage {n} came back empty.")
+            raise RephraseRefused("Not used: passage {n} came back empty.", n=n)
         if "[" in text or "]" in text:
-            raise RephraseRefused(f"Not used: passage {n} has a [bracket].")
+            raise RephraseRefused("Not used: passage {n} has a [bracket].", n=n)
         if not _is_in_language(text, language):
-            raise RephraseRefused(
-                f"Not used: passage {n} is not in {_LANGUAGE_NAME.get(language, language)}.")
+            raise RephraseRefused("Not used: passage {n} is not in {language}.", n=n,
+                                  language=_LANGUAGE_NAME.get(language, language))
     if not proposal.keys() <= saved.keys():
         raise RephraseRefused("The proposal does not fit the saved narration. Ask again.")
     words = {**saved, **proposal, **dict(changes)}
     total = sum(len(text) for text in words.values())
     if total > MAX_SCRIPT_CHARS:
-        raise RephraseRefused(
-            f"Not used: the narration would be {total} characters, at most {MAX_SCRIPT_CHARS}.")
+        raise RephraseRefused("Not used: the narration would be {total} characters, at most {limit}.",
+                              total=total, limit=MAX_SCRIPT_CHARS)
     return {n: text for n, text in words.items() if text != saved[n]}
 
 

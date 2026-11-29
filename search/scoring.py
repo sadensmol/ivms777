@@ -146,7 +146,8 @@ def score_candidates(contributions: dict[int, list[dict]]) -> list[dict]:
         results.append({
             "id": photo_id,
             "score": score,
-            "reasons": [{"text": c["text"], "pct": c["pct"]} for c in ordered[:3]],
+            "reasons": [{"text": c["text"], "pct": c["pct"], "tag": c.get("tag")}
+                        for c in ordered[:3]],
             "tags": [c["tag"] for c in ordered if c.get("tag")],
         })
     results.sort(key=lambda r: -r["score"])

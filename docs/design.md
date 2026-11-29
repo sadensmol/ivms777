@@ -3434,7 +3434,8 @@ safety rules live in [`docs/sync-cli.md`](sync-cli.md).** The design:
 ## 13. UI
 
 The app is a **persistent HTMX-boosted shell** — a fixed full-width nav with a live
-resource bar (RAM/CPU always, GPU and board temperatures where readable) over a
+resource bar (RAM/CPU always, GPU and board temperatures where readable), the ⚙
+**Settings** button and the **EN / RU** language switch right after it, over a
 single scrolling `<main>`
 that the six top-level links swap without re-rendering the nav. The routes:
 
@@ -3582,8 +3583,10 @@ that the six top-level links swap without re-rendering the nav. The routes:
   fullscreen player has no room for the nav, and the nav must not boost it.
 - **`/chat`** — the persisted conversation with streamed answers and thumbnail
   citations (§10).
-- **Settings (⚙, in the nav beside the resource bar)** — a modal `<dialog>` served
-  by `/settings/models`: one section per model slot (§4.1), the selectable catalog
+- **Settings (⚙, in the nav beside the resource bar)** — a modal `<dialog>`. It opens
+  with a **Language** section (English / Русский, the current one checked; the same
+  choice as the nav switch, §13.2), then the body served by `/settings/models`: one
+  section per model slot (§4.1), the selectable catalog
   entries as radios with the current one checked, each showing its download size,
   RAM cost (flagged when estimated), and either "on disk" or a live download bar.
   An entry that is **part** on disk says so and offers only the remainder — two
@@ -3601,6 +3604,41 @@ Organize → People → Voices** follows the workflow: bring photos in, browse, 
 reorganize — Organize feeds stage 2. People and their voices are resources of their own,
 so they sit last: People first, because a voice belongs to a person and the faces in
 the photos are named there.
+
+### 13.2 UI language — English or Russian
+
+Every fixed text the app shows exists in **English** (the default) and **Russian**:
+page titles, the nav, headings, buttons, labels, placeholders, hints, tooltips, empty
+states, confirmations, progress lines, the resource bar, the text the page scripts
+build, the HTML fragments and the refusals the server sends, the Organize principle and
+grain names, the date album titles and descriptions ("Март 2024", "5 мар. 2024",
+"2 фотографии"), the facet, dimension and tag names of the library, and the slot titles,
+blurbs and model notes of Settings. Counts take the Russian plural forms (1 фотография,
+2 фотографии, 5 фотографий).
+
+- **One owner setting**, `ui_language` in `app_settings` (§6), beside the film language
+  and the model slots. No stored choice, or an unknown one, reads as English.
+- **Chosen in two places, one setting:** the **EN / RU** switch right after ⚙ in the nav,
+  and the **Language** section of the Settings dialog. Both `POST /settings/language`
+  (`language=en|ru`; an unknown one is a 400 that changes nothing); the answer is 204
+  with `HX-Refresh`, so the page reloads at the SAME URL — query, filters, sort, `ctx`
+  and scroll kept — and no history entry is added (§13.1 is untouched). Text typed and
+  not yet sent is lost on that reload.
+- **Independent of the film language** (§11.1). The UI language never picks the film's
+  language, and the film's Language selector never changes the UI.
+- **The English text is the key.** With English chosen every lookup returns its own
+  text, so the English UI needs no catalog. The Russian texts live in `i18n/ru.json`
+  (server) and `i18n/ru.scripts.json` (sent in the page, as JSON, to the page scripts,
+  which look texts up through `/static/i18n.js`).
+- **Display only for data the app filters on:** tag labels, dimension and facet names
+  are translated where they are shown; forms, links and URLs keep the English values, so
+  a filter URL means the same in both languages.
+- **Not translated:** text a model wrote (photo titles and descriptions, memory titles
+  and descriptions, chat answers, narration — the film has its own language), text the
+  owner typed (names, notes), data (EXIF values, cameras, places, model names), errors a
+  job stored in the database, and the stage-2 plan document: `ivms777-plan.json` and the
+  folder names it gives stay English whatever the UI language (§12), so `ivms777-sync`
+  writes the same folders.
 
 ### 13.1 Navigation model (STRICT — every drill-down obeys this)
 
@@ -3721,7 +3759,7 @@ must replace.
 
 The source uses a **flat layout**: each top-level package (`config`, `db`,
 `storage`, `inference`, `embedding`, `ingest`, `organize`, `search`, `albums`,
-`feed`, `audio`, `chat`, `web`) sits at the repo root — no wrapping package
+`feed`, `audio`, `chat`, `i18n`, `web`) sits at the repo root — no wrapping package
 directory. **The full annotated tree is in
 [`docs/code-layout.md`](code-layout.md).** Three boundaries the architecture leans
 on:

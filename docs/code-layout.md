@@ -89,6 +89,10 @@ chat/                  #                                     (plan 06)
   retrieve.py          # off-topic gate + fusion fallback (via core candidates)
   context.py           # photo ids -> compact grounding block
   history.py           # persisted chat sessions/messages + answer HTML render
+i18n/                  # UI language, English or Russian (design §13.2)
+  __init__.py          # owner setting, translate / translate_plural, UserMessage refusals
+  ru.json              # Russian texts of the server, keyed by the English text
+  ru.scripts.json      # Russian texts of the page scripts, sent in the page as JSON
 web/
   app.py
   deps.py              # AppContext
@@ -98,6 +102,7 @@ web/
   faces_api.py         # /faces/{id} face-group leaf of People + face crops         (plans 27, 28)
   templates/
   static/
+    i18n.js            # t / tn: the page scripts' lookup of the page's Russian catalog
     upload.js          # picker, batching, progress
     hash-worker.js     # Web Worker: SHA-256, one file at a time
     voices.js          # Voices pages: record or upload a take as a 48 kHz mono WAV, poll jobs
