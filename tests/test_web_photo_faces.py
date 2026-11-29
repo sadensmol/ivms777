@@ -460,8 +460,8 @@ def test_attach_gives_a_face_with_no_group_its_own_group(client):
     new_group = _group_of(client, lone)
     assert new_group is not None
     assert new_group != grouped_group
-    assert conn.execute("SELECT owner_id, person_id FROM face_groups WHERE id = ?",
-                        (new_group,)).fetchone() == (OWNER, ann)
+    assert tuple(conn.execute("SELECT owner_id, person_id FROM face_groups WHERE id = ?",
+                              (new_group,)).fetchone()) == (OWNER, ann)
     assert conn.execute("SELECT COUNT(*) FROM faces WHERE group_id = ?",
                         (new_group,)).fetchone()[0] == 1
     assert _group_of(client, other_lone) is None
