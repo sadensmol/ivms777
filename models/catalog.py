@@ -545,7 +545,8 @@ FACE_MODELS: tuple[ModelEntry, ...] = (
         files=("detection/model.onnx", "recognition/model.onnx"),
         size_mb=182, cost_mb=1000, cost_measured=False,
         profiles=_ALL, dim=512,
-        score_floor=0.7, match_threshold=0.5, input_edge=640, min_face_px=32,
+        # Twice Immich's 640: a group-photo face is about 30 px at 640, under min_face_px.
+        score_floor=0.7, match_threshold=0.5, input_edge=1280, min_face_px=32,
         note="Finds the faces of a photo and gives each one a 512-value vector (§4.1, §8.1): "
              "SCRFD-10G detection and ArcFace R50 recognition, ONNX converted to torch. The "
              "InsightFace weights are NON-COMMERCIAL, personal use only. The cost is an ESTIMATE: "

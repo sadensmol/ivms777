@@ -418,7 +418,7 @@ def test_the_face_model_is_one_pinned_buffalo_entry_offered_on_every_profile():
     assert entry.source == catalog.HfSource("immich-app/buffalo_l", revision=_BUFFALO_REV)
     assert entry.dim == 512
     assert (entry.score_floor, entry.match_threshold, entry.input_edge, entry.min_face_px) == (
-        0.7, 0.5, 640, 32)
+        0.7, 0.5, 1280, 32)
     assert entry.cost_measured is False
     assert "NON-COMMERCIAL" in entry.note
     for profile in ("mac", "jetson", "cloud"):
