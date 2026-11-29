@@ -2275,6 +2275,23 @@ whole difference between a film and a slideshow with a soundtrack near it.
    harmless: the matching call's per-photo briefs, the score and the conductor. Written **directly in the target language**, so it is also the translation — the shot lines
    are never the raw `ai_title`, which is object labelling ("Spray Bottle in Hand")
    and reads as such.
+
+   **The story is told in the first person, by someone who lived the moment.** A
+   memory is not a scene to describe: the writer is asked to be one of the people who
+   were there and to tell what happened, what it felt like and why it mattered, with an
+   ending that lands. It was previously told the memory was SOMEONE ELSE'S, to be told
+   back to the person who lived it, and it wrote as an outside viewer — "I tell what I
+   see". Feeling, thought and meaning are free; events, people, places and weather still
+   come only from the facts. **The teller is named only when the user chose a
+   saved voice as the narrator**: the teller is that voice's person (`people.name`, never
+   the voice's own name), and the instruction forbids speaking of them in the third person.
+   Automatic and a chosen preset have an unnamed "I", because Automatic casts its
+   narrator in this same call, after the words. The film records the teller in
+   `decisions["story"]["teller"]` (the name, or null). The "write more" follow-up keeps
+   the same first person and the same teller, and the one-sentence note rewrite keeps
+   the first person. Each photograph line also carries **the people named in it**
+   (`ShotSignal.people`, after the description) — a first-person teller has to know who
+   was with them. A photograph with no named person keeps its bare description.
 4. **Audio** — narration (`POST /speak`) and the score (`POST /music`), both `BATCH`.
    **Narration is MANDATORY and music is not.** A film is a story being told; with no
    voice there is no film, only a slideshow. So a narration that cannot be written in
@@ -2495,7 +2512,7 @@ flowchart TB
     trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
