@@ -8,21 +8,19 @@ bfcache or from htmx's history cache when the owner's language changed meanwhile
 
 import json
 import pathlib
-import shutil
 import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
 
 from db.settings import set_setting
+from tests.test_web_voices import needs_node
 from web.app import create_app
 
 OWNER = 1
 SETTING_KEY = "ui_language"
 FILTERED = "/library?t_setting=beach&sort=year_desc"
 PERSON = "Ann"
-
-needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
 
 @pytest.fixture
