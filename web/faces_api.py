@@ -1,9 +1,10 @@
 """The face-group pages (design §13, §13.1): the leaf `/faces/{id}` under the People grid,
-its actions, and the face crops.
+its actions, and the face crops; and the faces layer of the photo page `/photo/{id}/faces`.
 
-Every action is a `fetch` POST that answers the group leaf it was taken on (faces.js swaps
-its #face-group in place) or a JSON `{"detail": …}` error; none pushes history. Every
-lookup is scoped to the owner: another owner's group or face is 404.
+Every action is a `fetch` POST that answers the page part it was taken on (faces.js swaps
+the group leaf's #face-group, photo-faces.js the photo's #photo-faces and #photo-people in
+place) or a JSON `{"detail": …}` error; none pushes history. Every lookup is scoped to the
+owner: another owner's photo, group or face is 404.
 """
 
 import io
@@ -17,10 +18,14 @@ from PIL import Image, UnidentifiedImageError
 from ingest.people import (
     FaceGroup,
     PersonError,
+    assign_face,
     assign_group,
+    create_person_for_face,
     create_person_for_group,
     group_detail,
     list_people,
+    people_in_photos,
+    photo_faces,
     release_face,
     unassign_group,
 )
@@ -31,6 +36,7 @@ from web.people_api import refuse_person
 GROUP_NOT_FOUND = "This face group does not exist."
 FACE_NOT_FOUND = "This face does not exist."
 PERSON_NOT_FOUND = "This person does not exist."
+PHOTO_NOT_FOUND = "This photo does not exist."
 # The crop shows a little of the head around the detected box, a share of its side.
 CROP_MARGIN = 0.2
 CROP_QUALITY = 85
@@ -139,6 +145,63 @@ def register(
             else None
         )
         return _leaf(request, ctx, left if left is not None else released)
+
+    def _layer(request: Request, ctx: AppContext, photo_id: int) -> HTMLResponse:
+        owner_id = ctx.settings.owner_id
+        return templates.TemplateResponse(
+            request,
+            "_photo_faces.html",
+            {
+                "faces": photo_faces(ctx.conn, owner_id, photo_id),
+                "people": list_people(ctx.conn, owner_id),
+                "photo_id": photo_id,
+                "names": people_in_photos(ctx.conn, owner_id, [photo_id]).get(photo_id, []),
+            },
+        )
+
+    def _check_face(ctx: AppContext, photo_id: int, face_id: int) -> None:
+        faces = photo_faces(ctx.conn, ctx.settings.owner_id, photo_id)
+        if all(face.id != face_id for face in faces):
+            raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
+
+    @app.get("/photo/{photo_id}/faces", response_class=HTMLResponse)
+    def photo_faces_layer(request: Request, photo_id: int) -> HTMLResponse:
+        """The faces layer of the photo page: the show/hide button, one box per face, and
+        the People line."""
+        ctx = context()
+        photo = ctx.conn.execute(
+            "SELECT 1 FROM photos WHERE id = ? AND owner_id = ?",
+            (photo_id, ctx.settings.owner_id),
+        ).fetchone()
+        if photo is None:
+            raise HTTPException(status_code=404, detail=PHOTO_NOT_FOUND)
+        return _layer(request, ctx, photo_id)
+
+    @app.post("/photo/{photo_id}/faces/{face_id}/assign", response_class=HTMLResponse)
+    def photo_face_assign(
+        request: Request, photo_id: int, face_id: int, person_id: int = Form(default=0)
+    ) -> HTMLResponse:
+        """Attach the face's group to the owner's person; answers the faces layer."""
+        ctx = context()
+        _check_face(ctx, photo_id, face_id)
+        if assign_face(ctx.conn, ctx.settings.owner_id, photo_id, face_id, person_id) is None:
+            raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
+        return _layer(request, ctx, photo_id)
+
+    @app.post("/photo/{photo_id}/faces/{face_id}/person", response_class=HTMLResponse)
+    def photo_face_new_person(
+        request: Request, photo_id: int, face_id: int, name: str = Form(default="")
+    ) -> HTMLResponse:
+        """Create a person for the face's group; answers the faces layer."""
+        ctx = context()
+        _check_face(ctx, photo_id, face_id)
+        try:
+            named = create_person_for_face(ctx.conn, ctx.settings.owner_id, photo_id, face_id, name)
+        except PersonError as error:
+            raise refuse_person(error) from error
+        if named is None:
+            raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
+        return _layer(request, ctx, photo_id)
 
     @app.post("/faces/{group_id}/unassign", response_class=HTMLResponse)
     def face_group_unassign(request: Request, group_id: int) -> HTMLResponse:

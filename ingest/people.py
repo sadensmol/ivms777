@@ -58,6 +58,19 @@ class FaceGroup:
     faces: tuple[GroupFace, ...]
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PhotoFace:
+    """One face of a photo: its box (x, y, w, h in 0..1 of the upright image), the size of its
+    group and the person of that group, if any."""
+
+    id: int
+    box: tuple[float, float, float, float]
+    group_id: int | None
+    group_size: int
+    person_id: int | None
+    person_name: str | None
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -369,6 +382,99 @@ def release_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> FaceG
         raise
     conn.execute("COMMIT")
     return group_detail(conn, owner_id, int(new_group))
+
+
+def photo_faces(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> list[PhotoFace]:
+    """The faces of the owner's photo, left to right by box, then by id."""
+    return [
+        PhotoFace(
+            id=row["id"],
+            box=(row["box_x"], row["box_y"], row["box_w"], row["box_h"]),
+            group_id=row["group_id"],
+            group_size=row["group_size"],
+            person_id=row["person_id"],
+            person_name=row["person_name"],
+        )
+        for row in conn.execute(
+            "SELECT f.id, f.box_x, f.box_y, f.box_w, f.box_h, g.id AS group_id,"
+            " g.person_id, pe.name AS person_name,"
+            " (SELECT COUNT(*) FROM faces x WHERE x.group_id = g.id) AS group_size"
+            " FROM faces f JOIN photos p ON p.id = f.photo_id"
+            " LEFT JOIN face_groups g ON g.id = f.group_id AND g.owner_id = p.owner_id"
+            " LEFT JOIN people pe ON pe.id = g.person_id"
+            " WHERE p.id = ? AND p.owner_id = ? ORDER BY f.box_x, f.id",
+            (photo_id, owner_id),
+        )
+    ]
+
+
+def _face_group_on_photo(
+    conn: sqlite3.Connection, owner_id: int, photo_id: int, face_id: int
+) -> sqlite3.Row | None:
+    """The face's row (`group_id`) when the face is on the owner's photo, else None."""
+    row: sqlite3.Row | None = conn.execute(
+        "SELECT f.group_id FROM faces f JOIN photos p ON p.id = f.photo_id"
+        " WHERE f.id = ? AND f.photo_id = ? AND p.owner_id = ?",
+        (face_id, photo_id, owner_id),
+    ).fetchone()
+    return row
+
+
+def _own_group(conn: sqlite3.Connection, owner_id: int, face_id: int, group_id: int | None) -> int:
+    """The face's group; a face with no group gets a new group of its own first."""
+    if group_id is not None:
+        return group_id
+    new_group = int(
+        conn.execute(
+            "INSERT INTO face_groups(owner_id, person_id, created_at) VALUES (?, NULL, ?)",
+            (owner_id, _now()),
+        ).lastrowid
+        or 0
+    )
+    conn.execute("UPDATE faces SET group_id = ? WHERE id = ?", (new_group, face_id))
+    return new_group
+
+
+def assign_face(
+    conn: sqlite3.Connection, owner_id: int, photo_id: int, face_id: int, person_id: int
+) -> PhotoFace | None:
+    """Attach the group of the photo's face to the owner's person; a face with no group gets
+    a group of its own first. None when the photo, the face or the person is missing."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        face = _face_group_on_photo(conn, owner_id, photo_id, face_id)
+        if face is None or not _person_exists(conn, owner_id, person_id):
+            conn.execute("ROLLBACK")
+            return None
+        group_id = _own_group(conn, owner_id, face_id, face["group_id"])
+        _set_person(conn, owner_id, group_id, person_id)
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    return next((f for f in photo_faces(conn, owner_id, photo_id) if f.id == face_id), None)
+
+
+def create_person_for_face(
+    conn: sqlite3.Connection, owner_id: int, photo_id: int, face_id: int, name: str
+) -> PhotoFace | None:
+    """Create a person named `name` (never a voice) and attach the group of the photo's face to
+    them. A bad or taken name raises `PersonError`, and nothing is written. None when the photo
+    or the face is missing."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        face = _face_group_on_photo(conn, owner_id, photo_id, face_id)
+        if face is None:
+            conn.execute("ROLLBACK")
+            return None
+        person_id = insert_person(conn, owner_id, name)
+        group_id = _own_group(conn, owner_id, face_id, face["group_id"])
+        _set_person(conn, owner_id, group_id, person_id)
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    return next((f for f in photo_faces(conn, owner_id, photo_id) if f.id == face_id), None)
 
 
 def unassign_group(conn: sqlite3.Connection, owner_id: int, group_id: int) -> FaceGroup | None:

@@ -124,7 +124,22 @@ and Esc/backdrop/× just closes it.
   one, a **People** line, and a "similar photos" strip. The People line names the
   people recognised in the photo (its faces whose group is attached to a person, design
   §6; the person's name in `people`, never a voice's), each name once, owner-scoped, as **plain text** — a link to a person would open a
-  leaf from a leaf (design §13.1). With no named person the line is absent. The photo itself and everything above render on
+  leaf from a leaf (design §13.1). With no named person the line is absent. Over the
+  image sits the **faces layer**, fetched after first paint from `GET /photo/{id}/faces`
+  (design §13): a **Faces (N)** button at the image's top-left corner shows and hides a
+  rectangle per face (absent when the photo has no face). The choice is stored in the
+  browser under `ivms777.facesLayer` and applies to the next photo and after a reload;
+  the boxes are shown by default, and a browser that refuses storage still toggles
+  them. A known face carries its person's name under the box, as plain text. An
+  unknown face carries **Add to person**: it opens a small form at the box with "This
+  is" (a select of the owner's people, by name, and **Attach**; absent when the owner
+  has no person) and **New person** (a name with the New person rules and **Create**).
+  When the face's group holds more than one face the form adds "This names all N faces
+  of this group.", because naming a face names its whole group. A refusal (an empty,
+  too long or taken name) shows its reason in the form and writes nothing. Attach and
+  Create post to `/photo/{id}/faces/{face_id}/assign` and `/person` and swap the layer
+  and the People line in place, with no history entry. Esc closes an open form before
+  it closes the photo, and ← / → do not page while a field of the form has focus. The photo itself and everything above render on
   first paint; the similar strip is the one expensive part (a full-library scan), so
   it loads **asynchronously** — the page ships a placeholder that fires
   `GET /photo/{id}/similar` on load and swaps in the finished strip (§9.2) — so opening

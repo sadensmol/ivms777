@@ -1284,7 +1284,9 @@ The library is one SQLite file. **The full DDL — every table and index, the
   `group_id` is `ON DELETE SET NULL`. Both ids use `AUTOINCREMENT`, so a stale page
   never acts on a new group or face. A face group with no face is deleted by the
   folder-deletion drain (§3.2c). No file is stored for a face: a crop is cut from the
-  detail thumbnail when a page asks for it (§13).
+  detail thumbnail when a page asks for it (§13). Naming a face on the photo page's
+  faces layer (§13) attaches that face's whole group to the person; a face with no
+  group first gets a group of its own.
 - **`data_dir/voices`** — the saved-voice files: example WAVs, conditioning blobs,
   voice model files and test WAVs, content-addressed (`storage/keys.py`). It is a store of its own, apart from the film
   audio in `data_dir/audio`, so the film's orphan-audio prune never sees it.
@@ -3469,7 +3471,22 @@ that the six top-level links swap without re-rendering the nav. The routes:
   the people recognised in it (§6: the person's name in `people`, never a voice's),
   each once, as plain text, never a link (a link to a person would open a leaf from a
   leaf, §13.1) — and an async "similar" strip with
-  why-it-matched reasons (§9). All drill-down navigation obeys §13.1.
+  why-it-matched reasons (§9). Over the image sits the **faces layer**, loaded after
+  first paint from `GET /photo/{id}/faces` like the similar strip: a **Faces (N)**
+  button (N = the faces of the photo; no button for a photo with no face) shows and
+  hides one rectangle per face, placed by the face box (§6) as percentages of the image.
+  The choice is kept in the browser (local storage), so it holds on the next photo and
+  after a reload; with no stored choice the boxes are shown. A face whose group is
+  attached to a person shows the person's name as plain text, never a link (§13.1). A
+  face with no person shows **Add to person**, which opens a form in place: a select
+  of the owner's people with **Attach**, and a **New person** name with **Create** (the
+  person name rules of `/people`; a refusal shows its reason and writes nothing).
+  Naming a face names its whole face group (§6), the same action as on `/faces/{id}`;
+  the form says "This names all N faces of this group." when the group holds more than
+  one face. Each action is a POST to `/photo/{id}/faces/{face_id}/assign` or `/person`,
+  answered with the layer and the People line, swapped in place. It works on every
+  photo leaf, whatever its `ctx` (library, album, memory, similar, chat). All
+  drill-down navigation obeys §13.1.
 - **`/organize`** — a principle dropdown (date grain / camera / place / memories) over
   album cards; memories has the background Rebuild control; the last-opened view is
   remembered. An **Organize files…** button turns the current principle into a
@@ -3656,7 +3673,9 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    another top-level grid, like a nav link, never a leaf-to-leaf move. Back from there
    returns to the person page. The voice page names its person as
    plain text, with no link to the person page, and the photo page's People line holds
-   no link either.
+   no link either. **The photo leaf's faces layer** (§13) is leaf state too: showing
+   or hiding it, opening an Add to person form, Attach and Create push no history and
+   leave the URL as it is; a name on a face is plain text, never a link.
 
 2. **The leaf records its grid in a `ctx` URL parameter** — never guessed:
    - `ctx=library` (plus `q`/`f_`/`n_`/`t_`/`sort`/`date_*`) → the library grid.
@@ -3723,7 +3742,10 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    an unsaved take asks first. The person leaf and the face-group leaf close the same
    way: × and Esc run `history.back()` when the page carries `data-from-grid` (same
    origin, path `/people`), else `location.replace("/people")`. They hold no level of
-   their own. Deleting a person closes the person leaf the same way.
+   their own. Deleting a person closes the person leaf the same way. The photo leaf
+   holds one level of its own: an open Add to person form of the faces layer (§13).
+   Esc closes the form first and only then closes the photo; while a field of the form
+   has focus, ← and → type in the field and never page.
 
 5. **Prev/next move only *within* the current layer's order** (owner-scoped),
    carrying `ctx` forward — never leaking into a sibling album/memory or the wider
