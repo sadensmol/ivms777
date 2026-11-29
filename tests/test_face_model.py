@@ -14,8 +14,11 @@ import pytest
 from PIL import Image
 
 from embedding.face_model import FaceModel
+from models.catalog import FACE_MODELS
 
 REVISION = "d09715916a0778919a770c343533641e250b8699"
+# The detector square: an image of this size reaches the fake detector at scale 1.
+EDGE = FACE_MODELS[0].input_edge
 STRIDES = (8, 16, 32)
 ANCHORS = 2
 RAW_VECTOR = [3.0, 4.0] + [0.0] * 510
@@ -100,7 +103,7 @@ class _Recognizer:
         return _tensor(np.tile(np.asarray(RAW_VECTOR, np.float32), (shape[0], 1)))
 
 
-def _png(width: int = 640, height: int = 640) -> bytes:
+def _png(width: int = EDGE, height: int = EDGE) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (width, height), "gray").save(buffer, format="PNG")
     return buffer.getvalue()
@@ -119,7 +122,7 @@ def test_detect_answers_the_box_in_0_1_the_score_and_the_normalised_vector():
     assert result["revision"] == REVISION
     assert len(result["faces"]) == 1
     face = result["faces"][0]
-    assert face["box"] == pytest.approx([240 / 640, 144 / 640, 160 / 640, 160 / 640], abs=0.01)
+    assert face["box"] == pytest.approx([240 / EDGE, 144 / EDGE, 160 / EDGE, 160 / EDGE], abs=0.01)
     assert face["score"] == pytest.approx(0.9, abs=0.001)
     assert len(face["vector"]) == 512
     assert face["vector"][:2] == pytest.approx([0.6, 0.8], abs=1e-4)
@@ -130,10 +133,10 @@ def test_detect_answers_the_box_in_0_1_the_score_and_the_normalised_vector():
 def test_the_box_is_a_fraction_of_a_landscape_image_on_each_axis():
     child, _, _ = _child([_face((320, 160), 80, 0.95)])
 
-    faces = child.detect(_png(640, 320))["faces"]
+    faces = child.detect(_png(EDGE, EDGE // 2))["faces"]
 
     assert len(faces) == 1
-    assert faces[0]["box"] == pytest.approx([280 / 640, 120 / 320, 80 / 640, 80 / 320], abs=0.01)
+    assert faces[0]["box"] == pytest.approx([280 / EDGE, 120 / (EDGE // 2), 80 / EDGE, 80 / (EDGE // 2)], abs=0.01)
 
 
 def test_faces_under_the_score_floor_or_the_minimum_size_are_dropped():

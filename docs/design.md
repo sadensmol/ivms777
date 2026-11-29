@@ -537,8 +537,11 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
 - **Its use is declared, not chosen at the call site** (CLAUDE.md § "A model's own
   metadata is DECLARED"): `score_floor` 0.7 (a lower detection score is dropped),
   `match_threshold` 0.5 (the lowest cosine similarity that joins a face to a group,
-  §8), `input_edge` 640 (the long edge the worker shrinks a photo to before it sends
-  it) and `min_face_px` 32 (a smaller face side is dropped). The floor and the
+  §8), `input_edge` 1280 (the long edge the worker shrinks a photo to before it sends
+  it, and the side of the square the detector reads) and `min_face_px` 32 (a smaller
+  face side, in px of the image sent, is dropped). The edge is twice Immich's: a face
+  in a group photo is about 30 px at half that size, under the minimum, so it was never
+  found. The floor and the
   threshold are Immich's public defaults for this model, not tuned on this library;
   `config.py` lets an env value override the threshold and the minimum group size of
   "Faces to name" (2, §13).
@@ -1663,7 +1666,7 @@ no catalog choice. The rules:
 - **A hot reload ends it**, like any child.
 - **Its cost is an estimate.** `cost_mb` 1000 with `cost_measured=False`: 182 MiB of
   ONNX files plus an unmeasured allowance for the torch runtime and the activations of
-  a 640 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
+  a 1280 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
   overrides it.
 
 **Residency is a claim about the world, not a note to self.** gemma lives in a

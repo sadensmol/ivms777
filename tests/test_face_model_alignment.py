@@ -13,11 +13,12 @@ import pytest
 from PIL import Image, ImageDraw
 
 from embedding.face_model import FaceModel
+from models.catalog import FACE_MODELS
 
 REVISION = "d09715916a0778919a770c343533641e250b8699"
 STRIDES = (8, 16, 32)
 ANCHORS = 2
-EDGE = 640
+EDGE = FACE_MODELS[0].input_edge
 STRIDE = 32
 SIDE = 160
 # The ArcFace reference points of a 112x112 face (InsightFace `arcface_dst`), written out
