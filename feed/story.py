@@ -262,6 +262,9 @@ def write_story(
        the score plan. It never rewrites a word: the story is already written. Each
        sentence's photograph is then asked for again, on its own (`match_photographs`).
 
+    The story is told in the first person. `teller` names who tells it — the person of
+    the saved voice the user chose as narrator; "" keeps the "I" unnamed.
+
     Between the two, the story is checked and repaired against what was asked for — the
     film's language, its length, and every one of the viewer's notes.
 
@@ -270,7 +273,8 @@ def write_story(
     low, high = narration_words(len(edit.shots), _note_count(notes))
     known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos or [], 1)]
                       + ([facts] if facts else []))
-    prose = _tell(client, model, title, description, known, notes, language, low, high)
+    prose = _tell(client, model, title, description, known, notes, language, low, high,
+                  teller)
     if prose and not _is_in_language(prose, language):
         # Composing in a second language is hard for a small model; TRANSLATING text it
         # can already see is much easier, so the fallback is a translation pass rather
@@ -290,8 +294,8 @@ def write_story(
     told = [text for text in
             (_BRACKET.sub(" ", part).strip()
              for part in sentences(prose, at_least=count)) if text]
-    told = _long_enough(client, model, told, title, known, language, low)
-    told = _enough_passages(client, model, told, title, known, language, count)
+    told = _long_enough(client, model, told, title, known, language, low, teller)
+    told = _enough_passages(client, model, told, title, known, language, count, teller)
     told = _with_uncovered(client, model, told, notes, language)
     told = _in_place(told, notes)
     return _dress(client, model, told, title, description, edit, shots, language,
@@ -422,38 +426,60 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
 # prose, with no photographs to number; the pictures are matched to it afterwards.
 _TELL_PROMPT = {
     "ru": ("Ты пишешь короткий рассказ, который прозвучит закадровым голосом в фильме "
-           "из фотографий одного дня. Это ЧУЖОЕ воспоминание — ты рассказываешь его "
-           "человеку, который его прожил.\n\n"
+           "из фотографий одного дня. Ты — один из тех, кто прожил этот день, и "
+           "рассказываешь его от первого лица («я», «мы»): что происходило, что ты "
+           "чувствовал и почему этот момент был важен.\n\n"
+           "{teller}"
            "ЧТО ЭТО ЗА ДЕНЬ: {title}. {description}\n\n"
            "ЧТО НА ФОТОГРАФИЯХ, по порядку дня. Это ФАКТЫ — рассказ строится на них; "
-           "не добавляй того, чего здесь нет (погоды, людей, событий):\n{known}\n\n"
+           "не добавляй того, чего здесь нет (погоды, людей, событий). После описания "
+           "могут стоять имена людей на снимке — это те, кто был рядом с тобой:\n"
+           "{known}\n\n"
            "{notes}"
-           "Напиши {low}-{high} слов по-русски. ЭТО РАССКАЗ, А НЕ ПОДПИСИ К ФОТО: "
-           "у него есть начало, середина и КОНЕЦ — последнее предложение закрывает "
-           "историю. Не описывай кадры («девушка смотрит в камеру», «обе смотрели в "
-           "объектив») — рассказывай, ЧТО ПРОИСХОДИЛО, что чувствовали и чем всё "
-           "закончилось. НЕ ПЕРЕЧИСЛЯЙ МЕТКИ: «свет был тусклым», «ветер дул "
-           "снаружи», «атмосфера была хаотичной» — это не рассказ, а опись. Пусть "
-           "погода и свет чувствуются в том, что происходит с людьми. Короткие "
-           "предложения, живой язык, это читают вслух. "
+           "Напиши {low}-{high} слов по-русски, от первого лица. ЭТО РАССКАЗ, А НЕ "
+           "ПОДПИСИ К ФОТО: у него есть начало, середина и КОНЕЦ — последнее "
+           "предложение закрывает историю. Не описывай кадры («девушка смотрит в "
+           "камеру», «обе смотрели в объектив») и не говори «я вижу»: ты был там, а не "
+           "смотрел со стороны. Рассказывай, ЧТО ПРОИСХОДИЛО, что ты чувствовал, что "
+           "это значило и чем всё закончилось. НЕ ПЕРЕЧИСЛЯЙ МЕТКИ: «свет был "
+           "тусклым», «ветер дул снаружи», «атмосфера была хаотичной» — это не "
+           "рассказ, а опись. Пусть погода и свет чувствуются в том, что происходит с "
+           "людьми. Чувства, мысли и смысл — твои; события, люди, места и погода — "
+           "только из фактов выше. Пусть это будет живо и ярко: короткие предложения, "
+           "живой язык, это читают вслух. "
            'Верни JSON: {{"story": "..."}}'),
     "en": ("You are writing a short story to be read aloud over a film made of one "
-           "day's photographs. It is SOMEONE ELSE'S memory — you are telling it back "
-           "to the person who lived it.\n\n"
+           "day's photographs. You are one of the people who lived this day, and you "
+           "tell it in the first person ('I', 'we'): what happened, what you felt, and "
+           "why the moment mattered.\n\n"
+           "{teller}"
            "WHAT THE DAY WAS: {title}. {description}\n\n"
            "WHAT THE PHOTOGRAPHS SHOW, in the order of the day. These are the FACTS the "
            "story is built on; add nothing that is not here (no weather, people or "
-           "events):\n{known}\n\n"
+           "events). A line may end with the names of the people in that photograph — "
+           "they are the ones who were there with you:\n{known}\n\n"
            "{notes}"
-           "Write {low}-{high} words in English. THIS IS A STORY, NOT PHOTO CAPTIONS: "
-           "it has a beginning, a middle and an END — the last sentence closes it. "
-           "Never describe the frames ('a woman looks at the camera', 'both looked "
-           "into the lens'); tell WHAT HAPPENED, what it felt like, and how it ended. "
-           "NEVER RECITE THE LABELS — 'the light was dim', 'the wind was outside', "
-           "'the mood was chaotic' is an inventory, not a story. Let the weather and "
-           "the light be felt in what happens to the people. "
-           "Short sentences, plain words, it is read aloud. Return JSON: "
+           "Write {low}-{high} words in English, in the first person. THIS IS A STORY, "
+           "NOT PHOTO CAPTIONS: it has a beginning, a middle and an END — the last "
+           "sentence closes it. Never describe the frames ('a woman looks at the "
+           "camera', 'both looked into the lens') and never say 'I see': you were "
+           "there, not watching. Tell WHAT HAPPENED, what it felt like, what it meant, "
+           "and how it ended. NEVER RECITE THE LABELS — 'the light was dim', 'the wind "
+           "was outside', 'the mood was chaotic' is an inventory, not a story. Let the "
+           "weather and the light be felt in what happens to the people. Your "
+           "feelings, thoughts and what it meant are yours to tell; events, people, "
+           "places and weather come only from the facts above. Make it vivid and "
+           "alive. Short sentences, plain words, it is read aloud. Return JSON: "
            '{{"story": "..."}}'),
+}
+# THE TELLER, when the user chose a saved voice: its person tells the story (§11.1).
+# Without it the "I" stays unnamed, so this line is absent rather than empty.
+_TELLER = {
+    "ru": ("РАССКАЗЧИК: ты — {name}. Рассказывай как {name}, от первого лица. Никогда "
+           "не говори о {name} в третьем лице — ни по имени, ни «он» или «она».\n\n"),
+    "en": ("THE TELLER: you are {name}. Tell it as {name}, in the first person. Never "
+           "speak of {name} in the third person — not by name, not as 'he' or "
+           "'she'.\n\n"),
 }
 _TELL_NOTES = {
     "ru": ("ЧТО РАССКАЗАЛ САМ ЧЕЛОВЕК. Это правда о том дне, важнее всех меток выше, "
@@ -469,12 +495,14 @@ _TELL_NOTES = {
 
 
 def _tell(client, model: str, title: str, description: str, known: str, notes: str,
-          language: str, low: int, high: int) -> str:
+          language: str, low: int, high: int, teller: str) -> str:
     """The story. One call, one job, no bookkeeping. "" when it could not be written."""
     template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
     note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)
                   if notes.strip() else "")
-    prompt = template.format(title=title, description=description,
+    teller_block = (_TELLER.get(language, _TELLER[DEFAULT]).format(name=teller)
+                    if teller else "")
+    prompt = template.format(title=title, description=description, teller=teller_block,
                              known=known or "-", notes=note_block, low=low, high=high)
     try:
         payload = _loads(client.text_complete(
@@ -544,14 +572,20 @@ _EXPAND_PROMPT = {
            "({title}):\n\n{story}\n\nЧТО ЕЩЁ ИЗВЕСТНО ПРО ЭТОТ ДЕНЬ:\n{digest}\n\n"
            "Рассказ обрывается слишком рано. Допиши ещё {count} предложения, которые "
            "ПРОДОЛЖАЮТ и ЗАКАНЧИВАЮТ эту историю — что было дальше и чем всё "
-           "кончилось. Не повторяй уже сказанное и не описывай фотографии. Пиши "
-           'по-русски, живым языком. Верни JSON: {{"story": "..."}}'),
+           "кончилось. Не повторяй уже сказанное и не описывай фотографии. {voice} "
+           'Пиши по-русски, живым языком. Верни JSON: {{"story": "..."}}'),
     "en": ("Here is the narration of a film about this day ({title}):\n\n{story}\n\n"
            "WHAT ELSE IS KNOWN ABOUT THE DAY:\n{digest}\n\n"
            "The story stops too early. Write {count} more sentences that CARRY IT ON "
            "and END it — what happened next and how it finished. Do not repeat what is "
-           "already said and do not describe photographs. Write in English. Return "
-           'JSON: {{"story": "..."}}'),
+           "already said and do not describe photographs. {voice} Write in English. "
+           'Return JSON: {{"story": "..."}}'),
+}
+# The follow-up keeps the story's own voice, so its second half does not turn into an
+# outside viewer (§11.1). The second part names the teller, when there is one.
+_EXPAND_VOICE = {
+    "ru": ("Продолжай от первого лица, тем же голосом.", " Ты — {name}."),
+    "en": ("Carry on in the first person, in the same voice.", " You are {name}."),
 }
 _STORY_SCHEMA_TEXT: dict = {
     "type": "object", "properties": {"story": {"type": "string"}}, "required": ["story"],
@@ -562,7 +596,7 @@ SHORT_ENOUGH_TO_EXTEND = 0.8
 
 
 def _long_enough(client, model: str, told: list[str], title: str, digest: str,
-                 language: str, low: int) -> list[str]:
+                 language: str, low: int, teller: str) -> list[str]:
     """A film that stops talking twenty seconds in is a clip, not a short film.
 
     The narration decides the runtime (§11.1), so a story far short of its own word band
@@ -573,11 +607,11 @@ def _long_enough(client, model: str, told: list[str], title: str, digest: str,
         return told
     logger.info("the story is %d words against a floor of %d; asking for more",
                 words, low)
-    return _expand(client, model, told, title, digest, language, low)
+    return _expand(client, model, told, title, digest, language, low, teller=teller)
 
 
 def _enough_passages(client, model: str, told: list[str], title: str, digest: str,
-                     language: str, photos: int) -> list[str]:
+                     language: str, photos: int, teller: str) -> list[str]:
     """A photograph needs a passage to be shown, so a story with fewer sentences than the
     memory has photographs is asked for the missing ones (§11.1). A longer story is the
     price of giving every picture its chance, and it is paid."""
@@ -586,19 +620,22 @@ def _enough_passages(client, model: str, told: list[str], title: str, digest: st
     logger.info("the story has %d passages for %d photographs; asking for more",
                 len(told), photos)
     return _expand(client, model, told, title, digest, language, 0,
-                   count=photos - len(told))
+                   count=photos - len(told), teller=teller)
 
 
 def _expand(client, model: str, told: list[str], title: str, digest: str,
-            language: str, wanted: int, count: int | None = None) -> list[str]:
+            language: str, wanted: int, count: int | None = None,
+            teller: str = "") -> list[str]:
     """One follow-up call for more story. Returns what it had if it cannot be had.
 
     `count` is how many sentences to ask for; without it, enough to reach `wanted`
     words."""
     template = _EXPAND_PROMPT.get(language, _EXPAND_PROMPT[DEFAULT])
     words = sum(len(text.split()) for text in told)
+    voice, named = _EXPAND_VOICE.get(language, _EXPAND_VOICE[DEFAULT])
     prompt = template.format(story=" ".join(told), title=title, digest=digest or "-",
-                             count=count or max(2, min(6, (wanted - words) // 20)))
+                             count=count or max(2, min(6, (wanted - words) // 20)),
+                             voice=voice + (named.format(name=teller) if teller else ""))
     try:
         payload = _loads(client.text_complete(
             model, [{"role": "user", "content": prompt}],
@@ -658,7 +695,7 @@ _WEAVE_PROMPT = {
            "SENTENCE: {passage}\n\n"
            "WHAT THE PERSON SAID ABOUT THIS MOMENT: {note}\n\n"
            "Rewrite the sentence so that it tells this. Write in English, one or two "
-           "short sentences, in the voice of someone remembering it. Return JSON: "
+           "short sentences, in the first person, as someone who was there. Return JSON: "
            '{{"text": "..."}}'),
 }
 _WEAVE_SCHEMA: dict = {
@@ -1206,7 +1243,8 @@ def _assemble(
     return (
         header
         + "You are writing the narration for a short film made from one person's own "
-        "photographs. It is their memory; you are telling it back to them.\n\n"
+        "photographs. It is their memory, told in the first person by someone who was "
+        "there.\n\n"
         f"Memory: {title}\n"
         f"What they said about it: {description}\n"
         f"Runtime: about {minutes} minute(s), {len(edit.shots)} shots.\n\n"
