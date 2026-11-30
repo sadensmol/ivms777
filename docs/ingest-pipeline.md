@@ -44,9 +44,11 @@ the column existed backfills the same way — no re-caption needed.
    handler opens the original upright (EXIF rotation applied, RGB), shrinks its long
    edge to the face entry's `input_edge` (1280, design §4.1), and calls the `models`
    service's `POST /faces/detect` (design §5.1) through
-   `ModelsClient.detect_faces`. In one transaction it deletes that photo's faces and
-   inserts the new ones (box in 0..1, score, vector, `model` = `<key>@<revision>`),
-   then puts each new face into a group: the owner's group whose mean face vector has
+   `ModelsClient.detect_faces`. In one transaction it replaces that photo's faces
+   (box in 0..1, score, vector, `model` = `<key>@<revision>`): an old face whose box
+   overlaps a new one by an intersection over union of 0.5 or more is kept and updated
+   in place, with its group and pin; the other old faces are deleted. It puts each
+   face found for the first time into a group: the owner's group whose mean face vector has
    the highest cosine similarity with it, when that similarity reaches
    `match_threshold` (0.5, env-overridable in `config.py`); else a new `face_groups`
    row. A pinned face never moves. A face that joins a group attached to a person (a
@@ -159,8 +161,8 @@ The `/upload` UI puts a **Reprocess** button on **every stage row** — `thumbna
 `embed`, `taxonomy`, `caption`, `caption_embed`, `faces` — and each re-runs **only that one stage**
 (`from=to=stage`). So re-tagging after a `vocab.yaml` change never rebuilds
 thumbnails, and re-embedding never re-captions; each stage is re-run in isolation.
-A Reprocess of `faces` replaces every photo's faces, so the "Not this person" fixes of
-those photos are lost (design §8).
+A Reprocess of `faces` scans every photo again; a face found again keeps its group,
+person and "Not this person" pin, and only a face no longer found is lost (design §8).
 The `caption` button is styled as a destructive action and confirms first ("can take
 hours"), since it alone re-runs the slow vision model. The endpoint still accepts any
 range, so a multi-stage re-run — `from=embed to=taxonomy` for a new embedding model —
@@ -179,7 +181,9 @@ safe to trigger at any time. **Self-healing backfills** run automatically each
 drain: they queue `thumbnail` for a photo still without one, `embed` for one missing
 a vector, `taxonomy` for an embedded-but-untagged photo, `caption` for a
 thumbnailed-but-uncaptioned one, `caption_embed` for a captioned photo with no
-caption vector, and `faces` for a photo with no `faces` job (`backfill_faces`) — so a library predating a stage, or a photo whose
+caption vector, and `faces` for a photo with no `faces` job (`backfill_faces`), or
+whose `photos.faces_scan` stamp differs from the declared face detection settings
+(design §4.1; queued once, attempts reset) — so a library predating a stage, or a photo whose
 thumbnail once failed, heals with no manual action. A photo that genuinely can't be
 thumbnailed is skipped by the later stages rather than crashing them.
 
