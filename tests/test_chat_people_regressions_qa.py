@@ -62,6 +62,28 @@ def test_primed_search_for_a_person_with_no_photo_grounds_on_no_photos_matched(c
     assert "[photo:" not in block
 
 
+class UnreachableEmbedder(FakeEmbedder):
+    """The image model is down: every text embedding fails, as the models client does."""
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        raise ConnectionError("models service unreachable")
+
+
+def test_failed_image_search_for_a_person_grounds_on_their_photos_not_on_no_match(conn):
+    for photo_id in (1, 2, 3):
+        _photo(conn, photo_id)
+    _person(conn, "Anna", [1, 2])
+    client = FakeInferenceClient(responses=[ANSWER])
+
+    block, grounded = agentic_gather(
+        conn, UnreachableEmbedder(), client, "fake", OWNER, "where is Anna",
+        prime=True, prime_as_evidence=True)
+
+    assert grounded
+    assert NO_MATCH not in block
+    assert {int(pid) for pid in re.findall(r"\[photo:(\d+)\]", block)} == {1, 2}
+
+
 def test_router_none_with_guardrails_on_and_direct_answers_off_grounds_on_the_person(
     settings, monkeypatch,
 ):
