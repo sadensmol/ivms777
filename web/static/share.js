@@ -8,6 +8,23 @@
 (() => {
   const body = document.body;
 
+  // The film player's text lookup, from the page's catalog (design §13.2). The shared
+  // page does not load i18n.js: its language check fetches an owner route.
+  if (typeof globalThis.t !== 'function') {
+    let catalog = {};
+    try {
+      const node = document.getElementById('i18n-catalog');
+      if (node) { catalog = JSON.parse(node.textContent) || {}; }
+    } catch (_) {
+      catalog = {};
+    }
+    globalThis.t = (text, params = {}) => {
+      const found = catalog[text];
+      return (typeof found === 'string' ? found : text).replace(/\{(\w+)\}/g, (whole, name) =>
+        (Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : whole));
+    };
+  }
+
   const grid = body.dataset.grid;
   if (grid) {
     // Marked at mount and kept in the DOM, so a bfcache restore keeps it too.

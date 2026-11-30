@@ -193,12 +193,33 @@ def link_photo_ids(conn: sqlite3.Connection, link: ShareLink) -> list[int]:
 
 
 def names_people(conn: sqlite3.Connection, owner_id: int, texts: Iterable[str]) -> bool:
-    """Whether any text names one of the owner's people: a whole word, case-blind."""
-    names = [row["name"] for row in conn.execute(
+    """Whether any text names one of the owner's people, case-blind: the name, or its stem
+    with a case or possessive ending ("Маша" → "Маши", "Машей"; "Anna" → "Anna's"). Any
+    other letters after the name make another word ("Ann" is not in "Annual")."""
+    names = [row["name"].strip() for row in conn.execute(
         "SELECT name FROM people WHERE owner_id = ?", (owner_id,))]
-    if not names:
+    stems = {_stem(name) for name in names if name}
+    if not stems:
         return False
     pattern = re.compile(
-        "|".join(rf"(?<!\w){re.escape(name)}(?!\w)" for name in names), re.IGNORECASE
+        "|".join(rf"(?<!\w){re.escape(stem)}{_ENDING}(?!\w)" for stem in stems), re.IGNORECASE
     )
     return any(pattern.search(text) for text in texts)
+
+
+# The endings a name takes in running text: Russian case endings, a final vowel the stem
+# dropped, and the English plural or possessive. Longest first, so one alternation wins.
+_ENDINGS = (
+    "ами", "ями", "ого", "его", "ому", "ему", "ой", "ей", "ою", "ею", "ом", "ем", "ам", "ям",
+    "ах", "ях", "ов", "ев", "ий", "а", "я", "ы", "и", "е", "у", "ю", "о", "ь",
+    "es", "a", "e", "i", "o", "s", "y",
+)
+_ENDING = f"(?:{'|'.join(_ENDINGS)})?(?:['’]s)?"
+_FINAL_VOWELS = "аяоеиыуюйьaeiouy"
+
+
+def _stem(name: str) -> str:
+    """The name without the final vowel its inflected forms replace."""
+    if len(name) > 2 and name[-1].lower() in _FINAL_VOWELS:
+        return name[:-1]
+    return name

@@ -288,7 +288,11 @@ exactly its own pages and nothing else of the app.
   they are not coordinates (§11). With **Show people's names** off, a title or
   description that names one of the owner's people becomes "Shared memory" / "Shared
   album", and a film whose words name one is not offered: spoken words cannot be
-  edited. The pages read in the owner's UI language (§13.2). Every `/s/` answer sends
+  edited. A name counts in any case or possessive form ("Маша" → "Маши", "Машей";
+  "Anna's"), case-blind; other letters after it make another word ("Ann" is not in
+  "Annual"). A diminutive ("Машенька") is not caught. The shared pages load no script
+  that calls an owner route: the player's text lookup comes with `share.js`, not
+  `i18n.js`. The pages read in the owner's UI language (§13.2). Every `/s/` answer sends
   `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`.
 - **Limits.** Anyone who has the URL can view until it expires or is revoked; there is
   no password and no view count. A deploy behind a password **proxy** must let `/s/`

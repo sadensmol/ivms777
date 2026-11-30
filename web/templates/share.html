@@ -14,8 +14,9 @@
     <link rel="stylesheet" href="/static/share.css?v={{ static_v('share.css') }}">
     {% if language %}
       <link rel="stylesheet" href="/static/feed.css?v={{ static_v('feed.css') }}">
+      {# The player's Russian texts (design §13.2). Not `i18n.js`: its language check
+         fetches an owner route, and a shared page fetches nothing outside the link. #}
       <script id="i18n-catalog" type="application/json">{{ ui_script_catalog | tojson }}</script>
-      <script src="/static/i18n.js?v={{ static_v('i18n.js') }}"></script>
     {% endif %}
   </head>
   <body class="share-body"
@@ -55,8 +56,11 @@
         {% endif %}
         <audio id="narration" src="/s/{{ token }}/audio/narration?lang={{ language }}" preload="auto"></audio>
       </section>
+    {% endif %}
+    {# Before the player: share.js gives it the `t()` lookup it calls. #}
+    <script src="/static/share.js?v={{ static_v('share.js') }}" defer></script>
+    {% if language %}
       <script src="/static/feed-gl.js?v={{ static_v('feed-gl.js') }}" defer></script>
     {% endif %}
-    <script src="/static/share.js?v={{ static_v('share.js') }}" defer></script>
   </body>
 </html>
