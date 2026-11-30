@@ -3,9 +3,13 @@
 The owner makes the link from an Organize card, lists and revokes it on `/shares`, and a
 viewer opens `/s/<token>` with no account. Time comes from `app.state.clock`."""
 
+import json
 import re
+import shutil
+import subprocess
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import pytest
@@ -92,8 +96,17 @@ def memory_key(client, group_id: int) -> str:
     return key
 
 
-def add_film(client, group_id: int, language: str, words: str, *, ready: bool = True) -> None:
-    """A stored film of one memory in one language, with its narration WAV."""
+def add_film(
+    client,
+    group_id: int,
+    language: str,
+    words: str,
+    *,
+    ready: bool = True,
+    decisions: dict | None = None,
+) -> None:
+    """A stored film of one memory in one language, with its narration WAV and the record
+    of what its build decided."""
     ctx = client.app.state.context
     narration_key = f"n-{group_id}-{language}.wav" if ready else None
     if narration_key is not None:
@@ -134,7 +147,7 @@ def add_film(client, group_id: int, language: str, words: str, *, ready: bool = 
             narration_key=narration_key,
             status="ready" if ready else "failed",
             error=None if ready else "no voice",
-            decisions={},
+            decisions=decisions or {},
         ),
     )
 
@@ -335,6 +348,37 @@ def test_every_organize_card_offers_a_share_form_with_names_off(client):
     names = re.search(r"<input\b[^>]*name=\"show_names\"[^>]*>", form)
     assert names is not None
     assert "checked" not in names.group(0)
+
+
+def _hidden_fields(form: str) -> dict[str, str]:
+    fields = {}
+    for tag in re.findall(r"<input\b[^>]*type=\"hidden\"[^>]*>", form):
+        name = re.search(r"\bname=\"([^\"]*)\"", tag)
+        value = re.search(r"\bvalue=\"([^\"]*)\"", tag)
+        if name is not None:
+            fields[name.group(1)] = value.group(1) if value is not None else ""
+    return fields
+
+
+def test_a_card_whose_memory_moved_since_the_page_was_shown_is_refused(client):
+    for photo_id in (6, 7, 8):
+        add_photo_with_previews(client, photo_id)
+    _, key = lake_memory(client)
+    card = _hidden_fields(share_form(client.get("/organize?by=memories").text, key))
+    add_memories(
+        client,
+        [
+            Memory(OTHER_TITLE, "Roses", [4, 5, 6, 7, 8], "sig2"),
+            Memory(LAKE_TITLE, LAKE_DESCRIPTION, [1, 2, 3], "sig2"),
+        ],
+    )
+
+    response = client.post("/shares", data={**card, "expires_on": ""})
+
+    assert card["key"] == key
+    assert response.status_code == 409
+    assert response.json()["detail"].strip()
+    assert link_count(client) == 0
 
 
 # AC2 — a memory link shows the memory, its films and only its photos.
@@ -664,3 +708,137 @@ def test_the_first_shared_photo_has_no_previous_photo_outside_the_link(client):
     assert re.search(r"\b1\s*/\s*3\b", visible_text(response.text))
     assert linked_photo_ids(response.text, token) <= {1, 2, 3}
     assert f'href="/s/{token}/photo/1' in response.text
+
+
+SHARE_SCRIPT = Path(__file__).resolve().parent.parent / "web" / "static" / "share.js"
+LEAF_HARNESS = """
+const fs = require('fs');
+const vm = require('vm');
+const input = JSON.parse(process.argv[process.argv.length - 1]);
+const calls = [];
+const listeners = {};
+const link = (href) => ({ href, addEventListener: (type, fn) => { listeners[href] = fn; } });
+const links = input.links.map(link);
+const page = new URL(input.url);
+const body = { dataset: { grid: input.grid } };
+const document = {
+  body, referrer: input.referrer,
+  getElementById: () => null,
+  querySelector: (selector) => selector === '.share-close'
+    ? link('close') : links.find((one) => one.href === input.next) || null,
+  querySelectorAll: () => links,
+  addEventListener: (type, fn) => { listeners[type] = fn; },
+};
+const location = {
+  href: page.href, origin: page.origin, pathname: page.pathname, search: page.search,
+  hash: page.hash, replace: (to) => calls.push(['replace', to]),
+};
+const history = {
+  state: null, back: () => calls.push(['back']),
+  replaceState: (state, title, to) => calls.push(['replaceState', to]),
+};
+const context = { document, location, history, URL, JSON, globalThis: {} };
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(input.script, 'utf8'), context);
+if (input.action === 'next') { listeners[input.next]({ preventDefault() {} }); }
+else { listeners.keydown({ key: 'Escape', preventDefault() {} }); }
+console.log(JSON.stringify(calls));
+"""
+FULL_URL_POLICIES = {
+    "same-origin",
+    "unsafe-url",
+    "no-referrer-when-downgrade",
+    "origin-when-cross-origin",
+    "strict-origin-when-cross-origin",
+}
+
+
+def _referrer_sent_from(response, page_url: str) -> str:
+    """The referrer a browser sends on a same-origin link from this page, by its policy."""
+    meta = re.search(r"<meta\b[^>]*name=\"referrer\"[^>]*content=\"([^\"]*)\"", response.text)
+    policy = (meta.group(1) if meta else response.headers.get("referrer-policy", "")).strip()
+    policy = policy or "strict-origin-when-cross-origin"
+    if policy in FULL_URL_POLICIES:
+        return page_url
+    if policy in ("origin", "strict-origin"):
+        return "http://testserver/"
+    return ""
+
+
+def _run_leaf_script(leaf, *, url: str, referrer: str, action: str) -> list[list[str]]:
+    """Run share.js on the leaf page under node and press Esc (or next); the calls it made."""
+    node = shutil.which("node")
+    assert node is not None, "node is needed to run share.js"
+    grid = re.search(r"\bdata-grid=\"([^\"]*)\"", leaf.text)
+    assert grid is not None, "the leaf names no grid"
+    links = [
+        f"http://testserver{href}"
+        for href in re.findall(
+            r"<a\b[^>]*class=\"share-(?:prev|next)\"[^>]*href=\"([^\"]*)\"", leaf.text
+        )
+    ]
+    next_link = re.search(r"<a\b[^>]*class=\"share-next\"[^>]*href=\"([^\"]*)\"", leaf.text)
+    harness_input = {
+        "script": str(SHARE_SCRIPT),
+        "url": url,
+        "referrer": referrer,
+        "grid": grid.group(1),
+        "links": links,
+        "action": action,
+        "next": f"http://testserver{next_link.group(1)}" if next_link else "",
+    }
+    result = subprocess.run(
+        [node, "-e", LEAF_HARNESS, json.dumps(harness_input)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _leaf_from_the_grid(client) -> tuple[str, object]:
+    for photo_id in (1, 2, 3):
+        add_photo_with_previews(client, photo_id)
+    add_memories(client, [Memory(LAKE_TITLE, "", [1, 2, 3], "sig")])
+    token = share(client, "memories", "memory-0")
+    grid = client.get(f"/s/{token}")
+    assert grid.status_code == 200
+    return token, grid
+
+
+def test_closing_a_photo_opened_from_the_shared_grid_goes_back_in_history(client):
+    token, grid = _leaf_from_the_grid(client)
+    grid_url = f"http://testserver/s/{token}"
+    leaf_url = f"http://testserver/s/{token}/photo/1"
+    leaf = client.get(f"/s/{token}/photo/1")
+
+    calls = _run_leaf_script(
+        leaf, url=leaf_url, referrer=_referrer_sent_from(grid, grid_url), action="close"
+    )
+
+    assert calls == [["back"]]
+
+
+def test_closing_after_next_still_goes_back_to_the_shared_grid(client):
+    token, grid = _leaf_from_the_grid(client)
+    first_url = f"http://testserver/s/{token}/photo/1"
+    first = client.get(f"/s/{token}/photo/1")
+    moves = _run_leaf_script(
+        first,
+        url=first_url,
+        referrer=_referrer_sent_from(grid, f"http://testserver/s/{token}"),
+        action="next",
+    )
+    assert moves and moves[-1][0] == "replace"
+    second_url = moves[-1][1]
+    second = client.get(urlsplit(second_url).path)
+
+    calls = _run_leaf_script(
+        second, url=second_url, referrer=_referrer_sent_from(first, first_url), action="close"
+    )
+
+    assert urlsplit(second_url).path == f"/s/{token}/photo/2"
+    assert calls[-1] == ["back"]
+    assert ["replace", f"http://testserver/s/{token}"] not in calls

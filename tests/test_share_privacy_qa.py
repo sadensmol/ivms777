@@ -10,7 +10,7 @@ from PIL import Image
 from albums.memory_store import Memory
 from ingest.receive import receive
 from ingest.worker import drain, thumbnail_handler
-from tests.factories import add_person, add_upload
+from tests.factories import add_face, add_face_group, add_person, add_upload
 from tests.fixtures import sha
 from tests.i18n_qa.support import visible_text
 from tests.test_share_links_qa import (
@@ -241,4 +241,82 @@ def test_with_names_off_the_exact_name_is_hidden_whatever_its_last_letter(client
     assert response.status_code == 200
     assert name not in response.text
     assert NEUTRAL_TITLE in visible_text(response.text)
+    assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
+
+
+def _named_face(client, photo_id: int, name: str) -> None:
+    """A face on `photo_id` attached to the person `name`."""
+    conn = client.app.state.context.conn
+    group = add_face_group(conn, person_id=add_person(conn, name=name))
+    add_face(conn, photo_id=photo_id, group_id=group, vector=(1.0, 0.0))
+
+
+def test_with_names_off_a_memory_with_a_named_face_withholds_its_title_and_film(client):
+    token = _memory_link(client, PLAIN_TITLE, "A calm day", "Anna laughs in the water.")
+    _named_face(client, 1, "Anna Smith")
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert PLAIN_TITLE not in response.text
+    assert NEUTRAL_TITLE in visible_text(response.text)
+    assert "timeline.json" not in response.text
+    assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
+    assert client.get(f"/s/{token}/audio/narration?lang=en").status_code == 404
+
+
+def test_with_names_off_a_film_that_spells_a_linked_name_in_latin_is_not_offered(client):
+    token = _memory_link(client, PLAIN_TITLE, "A calm day", "Masha and I swam at noon.")
+    _named_face(client, 2, "Маша")
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert "Masha" not in response.text
+    assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("person", "title"),
+    [
+        pytest.param("Маша", "Машин день рождения", id="possessive"),
+        pytest.param("Anna Smith", "Anna at the lake", id="first-name-part"),
+        pytest.param("Мария Иванова", "Мария смеётся", id="cyrillic-name-part"),
+    ],
+)
+def test_with_names_off_a_name_form_with_no_linked_face_is_hidden(client, person, title):
+    add_person(client.app.state.context.conn, name=person)
+    token = _memory_link(client, title, "", PLAIN_WORDS)
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert title not in response.text
+    assert NEUTRAL_TITLE in visible_text(response.text)
+
+
+@pytest.mark.parametrize(
+    "decisions",
+    [
+        pytest.param({"story": {"teller": PERSON}}, id="teller"),
+        pytest.param({"cast": {"offered": ["af_heart", "Grandma's voice"]}}, id="offered-voice"),
+    ],
+)
+def test_with_names_off_a_film_told_or_cast_from_a_saved_voice_is_not_offered(client, decisions):
+    conn = client.app.state.context.conn
+    conn.execute(
+        "INSERT INTO saved_voices(owner_id, name, created_at, person_id) VALUES (?, ?, ?, ?)",
+        (OWNER, "Grandma's voice", NOW.isoformat(), add_person(conn, name=PERSON)),
+    )
+    for photo_id in (1, 2):
+        add_photo_with_previews(client, photo_id)
+    (group_id,) = add_memories(client, [Memory(PLAIN_TITLE, "", [1, 2], "sig")])
+    add_film(client, group_id, "en", "I swam at noon.", decisions=decisions)
+    token = share(client, "memories", "memory-0")
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert PLAIN_TITLE in response.text
+    assert "timeline.json" not in response.text
     assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
