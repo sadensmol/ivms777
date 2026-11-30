@@ -140,6 +140,7 @@ from search.tags import parse_tag_filters, tag_sidebar, tag_where
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.people_api import register as register_people_api
+from web.share_api import register as register_share_api
 from web.translation import (
     StalePageLanguage,
     facet_value,
@@ -432,6 +433,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
+    register_share_api(app, context, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
         # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.

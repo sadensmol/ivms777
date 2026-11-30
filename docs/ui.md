@@ -780,6 +780,22 @@ and Esc/backdrop/× just closes it.
   card** below the reply; opening a photo from it pages **within the memory**
   (`ctx=chat-memory:<key>`) and closes back to the conversation (§10, §13.1).
 
+- `/shares` — the owner's **Shared links** (design §3.2, §13), opened from **Shared links**
+  in the Organize head. One row per active link: the target title, the kind (memory or
+  album), the expiry (never, or the last valid date, `YYYY-MM-DD`), the link URL in a
+  read-only field, and **Revoke** (`hx-post="/shares/<id>/revoke"`, answered with the
+  rows in place). Every Organize card has a closed **Share…** block — expiry date, **Show
+  people's names** (unchecked), **Create link** — an htmx POST to `/shares` with the
+  album's `fingerprint` (title + photo ids), that shows the linked title and the new URL,
+  or the refusal's reason (409 when the album changed since the page loaded), under the
+  form.
+- `/s/<token>` — the viewer's shared page, with no app shell (`share.html`, `share.css`):
+  title, description, for a memory link a **▶ Play film** button (and one link per other
+  ready language) that opens the film player over the page, then the photo grid.
+  `/s/<token>/photo/<id>` is the leaf: the link title and `N / M`, the detail preview,
+  ‹ / › (`location.replace`) and × (`history.back()`, fallback `/s/<token>`), Esc closes
+  (`share.js`). No nav, no notes, no narration panel, no download.
+
 ## Nav order
 
 The nav order is **Upload → Library → Chat → Organize → People → Voices**: bring photos in,
