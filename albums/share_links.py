@@ -1,11 +1,22 @@
-"""Private share links to one memory or one album (design §3.2)."""
+"""Private share links to one memory or one album (design §3.2, §6).
 
+A memory link follows the stored memory and goes with it; an album link is a snapshot of
+the album's title, description and photos. A link is active while it exists and its
+expiry, when set, is still ahead.
+"""
+
+import json
+import re
+import secrets
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 
 from albums.base import Album
+
+TOKEN_BYTES = 32
+_STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -19,6 +30,14 @@ class ShareLink:
     show_names: bool
     created_at: str
     expires_at: str | None
+
+    @property
+    def last_day(self) -> date | None:
+        """The last date the link works on (UTC), or None when it never expires."""
+        if self.expires_at is None:
+            return None
+        expires = datetime.strptime(self.expires_at, _STAMP).replace(tzinfo=UTC)
+        return (expires - timedelta(days=1)).date()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -39,37 +58,147 @@ class ShareExpiryInPast(ShareError):
     pass
 
 
-_NO_LINK = ShareLink(id=0, token="", kind="", group_id=None, title="", description="",
-                     show_names=False, created_at="", expires_at=None)
+_SELECT = (
+    "SELECT l.id, l.token, l.kind, l.group_id, l.show_names, l.created_at, l.expires_at,"
+    " CASE WHEN l.kind = 'memory' THEN g.name ELSE l.title END AS title,"
+    " CASE WHEN l.kind = 'memory' THEN COALESCE(g.description, '') ELSE l.description END"
+    " AS description"
+    " FROM share_links l LEFT JOIN groups g ON g.id = l.group_id"
+)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime(_STAMP)
+
+
+def _expires_at(expires_on: date | None, now: datetime) -> str | None:
+    if expires_on is None:
+        return None
+    if expires_on < now.astimezone(UTC).date():
+        raise ShareExpiryInPast(expires_on.isoformat())
+    return _stamp(datetime.combine(expires_on + timedelta(days=1), time(), tzinfo=UTC))
+
+
+def _to_link(row: sqlite3.Row) -> ShareLink:
+    return ShareLink(
+        id=int(row["id"]),
+        token=row["token"],
+        kind=row["kind"],
+        group_id=row["group_id"],
+        title=row["title"] or "",
+        description=row["description"] or "",
+        show_names=bool(row["show_names"]),
+        created_at=row["created_at"],
+        expires_at=row["expires_at"],
+    )
+
+
+def _insert(
+    conn: sqlite3.Connection, owner_id: int, kind: str, group_id: int | None, texts: tuple[str, str],
+    options: LinkOptions, now: datetime,
+) -> int:
+    cursor = conn.execute(
+        "INSERT INTO share_links(owner_id, token, kind, group_id, title, description,"
+        " show_names, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (owner_id, secrets.token_urlsafe(TOKEN_BYTES), kind, group_id, *texts,
+         int(options.show_names), _stamp(now), _expires_at(options.expires_on, now)),
+    )
+    return int(cursor.lastrowid)
+
+
+def _by_id(conn: sqlite3.Connection, link_id: int) -> ShareLink:
+    return _to_link(conn.execute(f"{_SELECT} WHERE l.id = ?", (link_id,)).fetchone())
 
 
 def create_memory_link(
     conn: sqlite3.Connection, owner_id: int, group_id: int, options: LinkOptions, now: datetime
 ) -> ShareLink:
-    return _NO_LINK
+    """A link to the owner's memory `group_id`. Raises ShareTargetNotFound when it is not
+    one, ShareExpiryInPast for an expiry before today (UTC)."""
+    found = conn.execute(
+        "SELECT 1 FROM groups WHERE id = ? AND owner_id = ? AND kind = 'memory'",
+        (group_id, owner_id),
+    ).fetchone()
+    if found is None:
+        raise ShareTargetNotFound(str(group_id))
+    return _by_id(conn, _insert(conn, owner_id, "memory", group_id, ("", ""), options, now))
 
 
 def create_album_link(
     conn: sqlite3.Connection, owner_id: int, album: Album, options: LinkOptions, now: datetime
 ) -> ShareLink:
-    return _NO_LINK
+    """A link to a snapshot of `album`: its title, description and photos as they are now."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        link_id = _insert(conn, owner_id, "album", None, (album.title, album.description),
+                          options, now)
+        conn.execute(
+            "INSERT INTO share_link_photos(link_id, photo_id, rank)"
+            " SELECT ?, p.id, j.key FROM json_each(?) j JOIN photos p ON p.id = j.value"
+            " WHERE p.owner_id = ?",
+            (link_id, json.dumps(album.photo_ids), owner_id),
+        )
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return _by_id(conn, link_id)
 
 
 def active_link(conn: sqlite3.Connection, token: str, now: datetime) -> ShareLink | None:
-    return None
+    """The link of `token`, or None when it is unknown, revoked or expired."""
+    row = conn.execute(
+        f"{_SELECT} WHERE l.token = ? AND (l.expires_at IS NULL OR l.expires_at > ?)",
+        (token, _stamp(now)),
+    ).fetchone()
+    return _to_link(row) if row is not None else None
 
 
 def list_active_links(conn: sqlite3.Connection, owner_id: int, now: datetime) -> list[ShareLink]:
-    return []
+    """The owner's active links, newest first."""
+    return [
+        _to_link(row)
+        for row in conn.execute(
+            f"{_SELECT} WHERE l.owner_id = ? AND (l.expires_at IS NULL OR l.expires_at > ?)"
+            " ORDER BY l.id DESC",
+            (owner_id, _stamp(now)),
+        )
+    ]
 
 
 def revoke_link(conn: sqlite3.Connection, owner_id: int, link_id: int) -> bool:
-    return False
+    """Delete the owner's link; False when there is none."""
+    cursor = conn.execute(
+        "DELETE FROM share_links WHERE id = ? AND owner_id = ?", (link_id, owner_id)
+    )
+    return cursor.rowcount > 0
 
 
 def link_photo_ids(conn: sqlite3.Connection, link: ShareLink) -> list[int]:
-    return []
+    """The link's photos in order: a memory's photos now, or an album's snapshot less any
+    photo deleted since."""
+    if link.kind == "memory":
+        query = (
+            "SELECT gp.photo_id FROM group_photos gp JOIN photos p ON p.id = gp.photo_id"
+            " WHERE gp.group_id = ? ORDER BY gp.rank"
+        )
+        target = link.group_id
+    else:
+        query = (
+            "SELECT sp.photo_id FROM share_link_photos sp JOIN photos p ON p.id = sp.photo_id"
+            " WHERE sp.link_id = ? ORDER BY sp.rank"
+        )
+        target = link.id
+    return [int(row["photo_id"]) for row in conn.execute(query, (target,))]
 
 
 def names_people(conn: sqlite3.Connection, owner_id: int, texts: Iterable[str]) -> bool:
-    return False
+    """Whether any text names one of the owner's people: a whole word, case-blind."""
+    names = [row["name"] for row in conn.execute(
+        "SELECT name FROM people WHERE owner_id = ?", (owner_id,))]
+    if not names:
+        return False
+    pattern = re.compile(
+        "|".join(rf"(?<!\w){re.escape(name)}(?!\w)" for name in names), re.IGNORECASE
+    )
+    return any(pattern.search(text) for text in texts)

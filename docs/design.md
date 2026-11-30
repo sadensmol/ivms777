@@ -254,6 +254,47 @@ v02 adds accounts, signup, and quotas on top of this. Because upload is already
 the only ingest path and every row is already owner-scoped, that is an additive
 change: no data migration, no rewrite of every query.
 
+**Private share links.** The one way to show part of the library to someone who has
+no access to the app is a **share link**: a secret, read-only URL `/s/<token>` to ONE
+memory or ONE album. The viewer needs no account. A link is not a login: it grants
+exactly its own pages and nothing else of the app.
+
+- **Made by the owner** from the **Share…** block of an Organize card (§13): an optional
+  expiry date and one option, **Show people's names** (off by default). The server works
+  out the target from the principle, grain and album key itself; it never takes photo
+  ids from the browser.
+- **The token** is 32 bytes from the OS random source (`secrets.token_urlsafe(32)`), 43
+  URL-safe characters, unique per link. It is stored as it is, so the owner can copy a
+  link again from `/shares`; whoever can read the database already holds every photo.
+- **A memory link** follows the stored memory (`groups(kind='memory')`): its current
+  title, description, photos and every film that is ready, one choice per language.
+  **Retell** changes the memory in place, so the link shows the retold memory. A full
+  **Rebuild memories** deletes the memories, and their links go with them
+  (`ON DELETE CASCADE`; memory ids can be reused).
+- **An album link** (by date, camera or place) is a **snapshot**: the album's title,
+  description and photo list at the moment the link was made. These albums are
+  computed on each view and their keys are list positions, so a live link could drift
+  to another album. A photo uploaded later never joins the link; a photo deleted from
+  the library drops out of it.
+- **Expiry and revoke.** An expiry is a date: the link works through the end of that
+  day in UTC; a date in the past is refused. **Revoke** on `/shares` deletes the link.
+  After expiry or revoke — and for any unknown token, or a photo outside the link —
+  every `/s/<token>` route answers the same 404 "not found" and sends no photo.
+  `/shares` lists only active links.
+- **What a viewer sees.** The title, the description, the films and the photos — the
+  derived JPEG previews only, which carry no EXIF. Never a source path, GPS
+  coordinates, EXIF, a caption, faces, notes or any owner control, and no link or
+  fetch outside `/s/<token>` and `/static/`. Place names in album titles are shown;
+  they are not coordinates (§11). With **Show people's names** off, a title or
+  description that names one of the owner's people becomes "Shared memory" / "Shared
+  album", and a film whose words name one is not offered: spoken words cannot be
+  edited. The pages read in the owner's UI language (§13.2). Every `/s/` answer sends
+  `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`.
+- **Limits.** Anyone who has the URL can view until it expires or is revoked; there is
+  no password and no view count. A deploy behind a password **proxy** must let `/s/`
+  and `/static/` through, or a viewer cannot open the link. Expiry is in UTC, not the
+  owner's zone. Links are owner-scoped, like every other row.
+
 ### 3.2b Getting photos in — upload
 
 Photos arrive by browser upload. There is no host bind mount, no server-side
@@ -1321,6 +1362,15 @@ that nothing removes. Ids are never reused, so an old intent never meets a new v
 Test WAVs follow the same rules: written behind a cleanup row, removed only by the drain.
 A voice model and a voice test leave with their voice. A deleted take never removes the
 stored voice model.
+
+- **`share_links` / `share_link_photos`** — the private share links (§3.2). A
+  `share_links` row is one link of one owner: `token` (unique), `kind` (`memory` or
+  `album`), `group_id` = the memory of a memory link (`ON DELETE CASCADE`, NULL for an
+  album), `title` and `description` = the album's snapshot (empty for a memory, which
+  is read live), `show_names`, `created_at` and `expires_at` (UTC, the instant after
+  the last valid day; NULL = never). Revoke deletes the row. `share_link_photos` holds
+  an album link's photos in order (`rank`); both ids cascade, so a photo deleted from
+  the library drops out of the link. Ids use `AUTOINCREMENT`.
 
 `tags` is a shared vocabulary with no `owner_id`; every user-scoped query filters on
 `owner_id`.
@@ -3634,6 +3684,20 @@ that the six top-level links swap without re-rendering the nav. The routes:
   the background job runs; otherwise it plays. It is a **leaf** under the memory
   grid (§13.1), and it is the one page that does not use the app shell — a
   fullscreen player has no room for the nav, and the nav must not boost it.
+- **`/shares`** — the owner's **Shared links** (§3.2), reached from **Shared links** in
+  the Organize head: one row per active link with its target title, its kind (memory or
+  album), its expiry (never, or the last valid date) and its URL, with **Revoke** — a
+  POST answered in place with the rows, no history entry. Each Organize card (not a
+  chat card) carries a closed **Share…** block: an expiry date, **Show people's names**
+  (unchecked) and **Create link**, an htmx POST to `/shares` answered in place with the
+  new URL; a refusal (a date in the past or not a date, 400; an unknown album, 404)
+  shows its reason there and writes nothing.
+- **`/s/<token>`** — the viewer's shared page (§3.2), with no app shell and no account:
+  the title, the description, for a memory link the film of the chosen ready language
+  (`?lang=`, the others offered as links) behind a **▶ Play film** button that opens it
+  over the page, and the grid of the link's photos. **`/s/<token>/photo/<id>`** shows one
+  of them. Images come from `/s/<token>/img/<id>`, the film from
+  `/s/<token>/timeline.json` and `/s/<token>/audio/<kind>`, each only for this link.
 - **`/chat`** — the persisted conversation with streamed answers and thumbnail
   citations (§10).
 - **Settings (⚙, in the nav beside the resource bar)** — a modal `<dialog>`. It opens
@@ -3744,6 +3808,14 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    no link either. **The photo leaf's faces layer** (§13) is leaf state too: showing
    or hiding it, opening an Add to person form, Attach and Create push no history and
    leave the URL as it is; a name on a face is plain text, never a link.
+
+   **A shared page (`/s/<token>`, §3.2) is a grid of its own**, outside the app: the
+   link's photos. `/s/<token>/photo/<id>` is its one leaf: a photo is a plain link (the
+   one push); the leaf shows the link's title and `N / M` first, prev/next move within
+   the link's photos only, with `location.replace`, and close/Esc runs `history.back()`
+   with `/s/<token>` as the fallback link. It needs no `ctx`: the token is the grid. The
+   film on the shared page is page state (an overlay), never a history entry; Esc stops
+   the playback first, then closes the overlay.
 
 2. **The leaf records its grid in a `ctx` URL parameter** — never guessed:
    - `ctx=library` (plus `q`/`f_`/`n_`/`t_`/`sort`/`date_*`) → the library grid.
