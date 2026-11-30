@@ -678,6 +678,8 @@ function runScripts(root) {
     let code = null;
     if (src === null) { code = s.textContent; }
     else if (new URL(src, startHref).pathname === '/static/photo-faces.js') { code = DATA.facesJs; }
+    // The UI-language lookup the page loads before its scripts (design §13.2).
+    else if (new URL(src, startHref).pathname === '/static/i18n.js') { code = DATA.i18nJs; }
     if (code === null) { continue; }
     document.currentScript = s;
     try { (0, eval)(code); } catch (e) { note(e); }
@@ -833,6 +835,7 @@ def _run(client, photo: int, steps: list, *, storage: dict[str, str] | None) -> 
     data = {
         "path": path, "page": page.text, "fragments": fragments,
         "facesJs": FACES_JS.read_text(encoding="utf-8"),
+        "i18nJs": (FACES_JS.parent / "i18n.js").read_text(encoding="utf-8"),
         "storage": storage, "steps": steps,
     }
     done = subprocess.run(["node", "-e", HARNESS], input=json.dumps(data),

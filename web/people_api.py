@@ -14,6 +14,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from i18n import UserMessage, get_ui_language, translate
 from ingest.people import (
     PersonError,
     PersonHasVoices,
@@ -31,18 +32,19 @@ from ingest.people import (
 )
 from models.catalog import cloning_languages
 from web.deps import AppContext
+from web.translation import translation_context
 from web.voices_api import NOT_AVAILABLE
 
-PERSON_NOT_FOUND = "This person does not exist."
+PERSON_NOT_FOUND = UserMessage("This person does not exist.")
 
 
 def refuse_person(error: PersonError) -> HTTPException:
     """A person error as the HTTP answer that carries its reason: 404 missing, 409 taken
     or still owning a voice, 400 for a bad name."""
     if isinstance(error, PersonNotFound):
-        return HTTPException(status_code=404, detail=str(error))
+        return HTTPException(status_code=404, detail=error)
     status = 409 if isinstance(error, PersonNameTaken | PersonHasVoices) else 400
-    return HTTPException(status_code=status, detail=str(error))
+    return HTTPException(status_code=status, detail=error)
 
 
 def newest_shot_first(conn: sqlite3.Connection, photo_ids: list[int]) -> list[int]:
@@ -74,7 +76,7 @@ def register(
                 "person": person,
                 "voices": person_voices(ctx.conn, owner_id, person_id),
                 "voice_copy": bool(cloning_languages(ctx.settings.profile)),
-                "not_available": NOT_AVAILABLE,
+                "not_available": translate(get_ui_language(ctx.conn, owner_id), NOT_AVAILABLE),
                 "groups": person_groups(ctx.conn, owner_id, person_id),
                 "photo_ids": newest_shot_first(
                     ctx.conn, person_photos(ctx.conn, owner_id, person_id)
@@ -108,6 +110,7 @@ def register(
         return HTMLResponse(
             templates.get_template("_people_cards.html").render(
                 {"people": list_people(ctx.conn, owner_id)}
+                | translation_context(get_ui_language(ctx.conn, owner_id))
             )
         )
 

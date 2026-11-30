@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ voice.name }} — Voices — ivms777{% endblock %}
+{% block title %}{{ voice.name }} — {{ t("Voices") }} — ivms777{% endblock %}
 {% block content %}
 {# One voice: the LEAF of the Voices grid (design §13.1). ×, the "Voices" link and Esc go
    up one level — history.back() when the page was opened from the grid
@@ -20,26 +20,26 @@
   <div id="voice-recorder" class="voice-recorder" hidden>
     {% for code, texts in kit.items() %}
       {% for text in texts %}
-        <p class="recorder-instruction" data-lang="{{ code }}" data-prompt-id="{{ text.id }}" hidden>{{ styles[text.style][0] }} — {{ styles[text.style][1] }}</p>
+        <p class="recorder-instruction" data-lang="{{ code }}" data-prompt-id="{{ text.id }}" hidden>{{ t(styles[text.style][0], context="kit style") }} — {{ t(styles[text.style][1], context="kit style") }}</p>
         <p class="recorder-prompt" data-lang="{{ code }}" data-prompt-id="{{ text.id }}" hidden>{{ text.text }}</p>
       {% endfor %}
     {% endfor %}
-    <p class="recorder-hint muted" hidden>Read it, or say anything else: the app hears what you say.</p>
+    <p class="recorder-hint muted" hidden>{{ t("Read it, or say anything else: the app hears what you say.") }}</p>
     <div class="recorder-prepare" hidden>
-      <button type="button" class="recorder-next">Different text</button>
-      <button type="button" class="recorder-start">Start recording</button>
+      <button type="button" class="recorder-next">{{ t("Different text") }}</button>
+      <button type="button" class="recorder-start">{{ t("Start recording") }}</button>
     </div>
     <p class="recorder-status muted"></p>
     <div class="recorder-live" hidden>
       <span class="recorder-timer">0:00</span>
-      <button type="button" class="recorder-pause" disabled>Pause</button>
-      <button type="button" class="recorder-stop">Stop</button>
+      <button type="button" class="recorder-pause" disabled>{{ t("Pause") }}</button>
+      <button type="button" class="recorder-stop">{{ t("Stop") }}</button>
     </div>
     <div class="recorder-take" hidden>
       <audio class="recorder-preview" controls></audio>
-      <button type="button" class="recorder-save">Save</button>
-      <button type="button" class="recorder-again">Record again</button>
-      <button type="button" class="recorder-discard">Discard</button>
+      <button type="button" class="recorder-save">{{ t("Save") }}</button>
+      <button type="button" class="recorder-again">{{ t("Record again") }}</button>
+      <button type="button" class="recorder-discard">{{ t("Discard") }}</button>
     </div>
   </div>
 
@@ -49,11 +49,11 @@
      <template class="test-compare">. #}
   {% if not voice.deleting %}
   <div id="voice-preview" class="voice-preview" data-tab-part="test"{% if tab != 'test' %} hidden{% endif %}>
-    <textarea class="preview-custom" maxlength="{{ custom_max }}" rows="3" aria-label="Test text"
-              placeholder="Type what «{{ voice.name }}» should say" hidden></textarea>
+    <textarea class="preview-custom" maxlength="{{ custom_max }}" rows="3" aria-label="{{ t("Test text") }}"
+              placeholder="{{ t("Type what «{name}» should say", name=voice.name) }}" hidden></textarea>
     <p class="preview-count muted" hidden></p>
     <div class="preview-actions">
-      <button type="button" class="preview-generate">Generate</button>
+      <button type="button" class="preview-generate">{{ t("Generate") }}</button>
       <span class="preview-through muted"></span>
     </div>
     {% include "_voice_preview.html" %}

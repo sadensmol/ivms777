@@ -5,6 +5,8 @@ from dataclasses import replace
 from embedding.base import Embedder
 from embedding.store import all_caption_vectors, knn, read_caption_vector, read_vector, read_vectors
 from embedding.vectors import l2_normalize
+from i18n import DEFAULT as DEFAULT_LANGUAGE
+from i18n import translate
 from search.moment import gap, read_moment
 from search.scoring import (
     caption_contribution,
@@ -251,6 +253,7 @@ def similarity_breakdown(
     caption_min: float | None = None,
     use_captions: bool = True,
     loose: bool = False,
+    language: str = DEFAULT_LANGUAGE,
 ) -> list[dict]:
     """Full facet-by-facet explanation of why `current` is similar to `origin`
     (§9, §13). One row per facet that ACTUALLY SCORED — a shared tag, the caption
@@ -304,7 +307,8 @@ def similarity_breakdown(
         if contrib is None:
             continue  # below this dimension's gate — it drove nothing, so show nothing
         rows.append({
-            "param": f"{dim}: {label}", "origin": f"{round(os_score * 100)}%",
+            "param": f"{dim}: {label}", "tag": (dim, label),
+            "origin": f"{round(os_score * 100)}%",
             "current": f"{round(cur_score * 100)}%", "match": round(agreement * 100),
             "contrib": contrib["evidence"],
         })
@@ -345,8 +349,8 @@ def similarity_breakdown(
         if contrib is not None:
             rows.append({
                 "param": "same time & place", "match": contrib["pct"],
-                "origin": _format_gap_time(hours),
-                "current": _format_gap_place(metres),
+                "origin": _format_gap_time(hours, language),
+                "current": _format_gap_place(metres, language),
                 "contrib": contrib["evidence"],
             })
 
@@ -359,20 +363,20 @@ def similarity_breakdown(
     return rows
 
 
-def _format_gap_time(hours: float) -> str:
+def _format_gap_time(hours: float, language: str) -> str:
     """The time gap, said the way a person would read it."""
     minutes = hours * 60
     if minutes < 90:
-        return f"{round(minutes)} min apart"
+        return translate(language, "{n} min apart", n=round(minutes))
     if hours < 36:
-        return f"{round(hours)} h apart"
-    return f"{round(hours / 24)} days apart"
+        return translate(language, "{n} h apart", n=round(hours))
+    return translate(language, "{n} days apart", n=round(hours / 24))
 
 
-def _format_gap_place(metres: float | None) -> str:
+def _format_gap_place(metres: float | None, language: str) -> str:
     """The distance gap, or an honest "no GPS" when either photo lacks coordinates."""
     if metres is None:
-        return "no GPS"
+        return translate(language, "no GPS")
     if metres < 1000:
-        return f"{round(metres)} m apart"
-    return f"{metres / 1000:.1f} km apart"
+        return translate(language, "{n} m apart", n=round(metres))
+    return translate(language, "{n} km apart", n=f"{metres / 1000:.1f}")

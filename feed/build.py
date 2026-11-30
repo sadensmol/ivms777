@@ -68,6 +68,7 @@ from feed.voice import (
     resolve_saved,
     voice_label,
 )
+from i18n import UserMessage
 from models.catalog import cloning_entry_for
 from storage.base import Storage
 from storage.keys import content_key
@@ -470,7 +471,7 @@ def build_presentation(
                 found = film_take(conn, owner_id, voice.id, language)
                 if found.problem is not None:
                     _fail(conn, group_id, language, signature, edit,
-                          _cannot_narrate(voice.name, found.problem, language), decisions)
+                          str(_cannot_narrate(voice.name, found.problem, language)), decisions)
                 try:
                     references[name] = reference_for(conn, voices, found.take)
                 except Exception as exc:  # a file the drain removed meanwhile, or unreadable
@@ -672,31 +673,34 @@ def _saved_cast(
     found = film_take(conn, owner_id, voice.id, language)
     if found.problem is not None:
         _fail(conn, group_id, language, signature, edit,
-              _cannot_narrate(voice.name, found.problem, language), decisions)
+              str(_cannot_narrate(voice.name, found.problem, language)), decisions)
     cast = castable_takes(conn, owner_id, language)
     if not any(candidate.id == voice.id for candidate, _ in cast):
         # A delete landed between the two reads: say what it is now.
         found = film_take(conn, owner_id, voice.id, language)
         if found.problem is not None:
             _fail(conn, group_id, language, signature, edit,
-                  _cannot_narrate(voice.name, found.problem, language), decisions)
+                  str(_cannot_narrate(voice.name, found.problem, language)), decisions)
         cast.append((voice, found.take))
     return cast
 
 
-def _cannot_narrate(name: str, problem: str, language: str) -> str:
+def _cannot_narrate(name: str, problem: str, language: str) -> UserMessage:
     """Why the saved voice `name` cannot narrate a `language` film, as `film_take`'s
-    problem names it (§11.1)."""
-    language_name = language_names.get(language, language)
+    problem names it (§11.1). A stored failure keeps its English text (`str()`)."""
+    film = language_names.get(language, language)
     if problem == "language":
-        return f"«{name}» has no {language_name} take yet. Record one under Voices, or choose another narrator."
+        return UserMessage("«{name}» has no {language} take yet. Record one under Voices, or "
+                           "choose another narrator.", name=name, language=film)
     if problem == "waiting":
-        return (f"The words of «{name}»'s {language_name} takes are not heard yet. Open «{name}» "
-                "under Voices and let it hear them, or choose another narrator.")
+        return UserMessage("The words of «{name}»'s {language} takes are not heard yet. Open "
+                           "«{name}» under Voices and let it hear them, or choose another "
+                           "narrator.", name=name, language=film)
     if problem == "unusable":
-        return (f"No {language_name} take of «{name}» has usable words. Record a take where you "
-                "speak, or choose another narrator.")
-    return f"The saved voice «{name}» is being deleted. Choose another narrator."
+        return UserMessage("No {language} take of «{name}» has usable words. Record a take where "
+                           "you speak, or choose another narrator.", name=name, language=film)
+    return UserMessage("The saved voice «{name}» is being deleted. Choose another narrator.",
+                       name=name)
 
 
 def _deleted_voice(conn: sqlite3.Connection, owner_id: int, used: dict) -> str | None:

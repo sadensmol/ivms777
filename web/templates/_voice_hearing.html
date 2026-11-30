@@ -7,14 +7,14 @@
 <div id="voice-hearing-job" class="voice-hearing-job" data-state="{{ hearing.state }}" data-run="{{ hearing.run }}"
      data-voice-id="{{ hearing.voice_id or '' }}"{% if page_voice is defined and hearing.voice_id != page_voice %} hidden{% endif %}>
   {% if hearing.state == 'running' %}
-    <p class="hearing-step">{{ hearing.stage }} · {{ hearing.percent }}%</p>
+    <p class="hearing-step">{{ t(hearing.stage, context="job stage") }} · {{ hearing.percent }}%</p>
     <div class="preview-bar"><span style="width: {{ hearing.percent }}%"></span></div>
-    <button type="button" class="voice-hearing-cancel">Cancel</button>
+    <button type="button" class="voice-hearing-cancel">{{ t("Cancel") }}</button>
   {% elif hearing.state == 'queued' %}
-    <p class="hearing-step">waiting to hear the words, after another voice</p>
-    <button type="button" class="voice-hearing-cancel">Cancel</button>
+    <p class="hearing-step">{{ t("waiting to hear the words, after another voice") }}</p>
+    <button type="button" class="voice-hearing-cancel">{{ t("Cancel") }}</button>
   {% elif hearing.state == 'failed' %}
     <p class="hearing-error">{{ hearing.error }}</p>
-    <button type="button" class="voice-hearing-dismiss">Close</button>
+    <button type="button" class="voice-hearing-dismiss">{{ t("Close") }}</button>
   {% endif %}
 </div>

@@ -65,7 +65,7 @@
     } catch (_) {
       // Not JSON: the status line says enough.
     }
-    return `The server answered ${response.status}.`;
+    return t('The server answered {status}.', { status: response.status });
   }
 
   function swapById(html, id) {
@@ -110,7 +110,7 @@
         cache: 'no-store',
       });
     } catch (_) {
-      showError('The server did not answer. Try again.');
+      showError(t('The server did not answer. Try again.'));
       return;
     }
     if (!response.ok) {
@@ -120,7 +120,7 @@
     try {
       await afterAction(form, response);
     } catch (_) {
-      showError('The server did not answer. Try again.');
+      showError(t('The server did not answer. Try again.'));
     }
   });
 

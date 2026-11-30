@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
+from i18n import UserMessage
+
 if TYPE_CHECKING:
     from feed.saved_voices import SavedVoice
 
@@ -18,8 +20,8 @@ DEFAULT_MIN_FACES = 2
 NAME_MAX = 80
 
 
-class PersonError(ValueError):
-    """A message shown to the user as it is."""
+class PersonError(UserMessage):
+    """A refusal shown to the user, in the UI language (design §13.2)."""
 
 
 class PersonNameTaken(PersonError):
@@ -126,7 +128,7 @@ def _clean_name(name: str) -> str:
     if not clean:
         raise PersonError("Give the person a name.")
     if len(clean) > NAME_MAX:
-        raise PersonError(f"A person's name can have at most {NAME_MAX} characters.")
+        raise PersonError("A person's name can have at most {limit} characters.", limit=NAME_MAX)
     return clean
 
 
@@ -138,7 +140,7 @@ def _check_name_free(
     folded = name.casefold()
     for row in conn.execute("SELECT id, name FROM people WHERE owner_id = ?", (owner_id,)):
         if row["id"] != own_id and row["name"].casefold() == folded:
-            raise PersonNameTaken(f"A person named «{row['name']}» already exists.")
+            raise PersonNameTaken("A person named «{name}» already exists.", name=row["name"])
 
 
 def _person_exists(conn: sqlite3.Connection, owner_id: int, person_id: int) -> bool:
@@ -210,7 +212,8 @@ def delete_person(conn: sqlite3.Connection, owner_id: int, person_id: int) -> No
         ).fetchone()
         if voice is not None:
             raise PersonHasVoices(
-                f"This person still has the voice «{voice['name']}». Move or delete it first."
+                "This person still has the voice «{name}». Move or delete it first.",
+                name=voice["name"],
             )
         conn.execute("DELETE FROM people WHERE id = ? AND owner_id = ?", (person_id, owner_id))
     except BaseException:

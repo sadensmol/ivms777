@@ -1,25 +1,25 @@
 {% extends "base.html" %}
-{% block title %}Chat — ivms777{% endblock %}
+{% block title %}{{ t("Chat") }} — ivms777{% endblock %}
 {% block content %}
 <div class="chat">
   <div class="chat-head">
     <div>
-      <h1>Chat</h1>
+      <h1>{{ t("Chat") }}</h1>
       <div class="chat-model" id="chat-model" data-model="{{ model }}">
-        model: <strong>{{ model }}</strong><span id="chat-tps"></span>
+        {{ t("model:") }} <strong>{{ model }}</strong><span id="chat-tps"></span>
       </div>
     </div>
     <div class="chat-controls">
       <form id="chat-prefs" method="post" action="/chat/prefs" class="chat-toggles">
-        <label title="Answer counts, memories, and periods straight from the database (fast). Off = the model answers them agentically with count tools.">
-          <input type="checkbox" name="direct_answers" {% if prefs.direct_answers %}checked{% endif %}> Direct answers
+        <label title="{{ t("Answer counts, memories, and periods straight from the database (fast). Off = the model answers them agentically with count tools.") }}">
+          <input type="checkbox" name="direct_answers" {% if prefs.direct_answers %}checked{% endif %}> {{ t("Direct answers") }}
         </label>
-        <label title="Restrict chat to your photos and this app; off-topic questions are declined.">
-          <input type="checkbox" name="guardrails" {% if prefs.guardrails %}checked{% endif %}> Guardrails
+        <label title="{{ t("Restrict chat to your photos and this app; off-topic questions are declined.") }}">
+          <input type="checkbox" name="guardrails" {% if prefs.guardrails %}checked{% endif %}> {{ t("Guardrails") }}
         </label>
       </form>
       <form method="post" action="/chat/new">
-        <button type="submit" class="new-session">New session</button>
+        <button type="submit" class="new-session">{{ t("New session") }}</button>
       </form>
     </div>
   </div>
@@ -32,7 +32,7 @@
       <div class="msg assistant">
         {# The wait goes ABOVE the answer — it happened before it. The message's own
            timestamp stays BELOW, like every other message's. #}
-        {% if m.took %}<div class="msg-meta msg-think">thought for {{ m.took }}</div>{% endif %}
+        {% if m.took %}<div class="msg-meta msg-think">{{ t("thought for {took}", took=m.took) }}</div>{% endif %}
         <div class="bubble">{{ m.answer_html|safe }}</div>
         {% if m.memory_html %}<div class="msg-memory">{{ m.memory_html|safe }}</div>{% endif %}
         {% if m.at %}<div class="msg-meta">{{ m.at }}</div>{% endif %}
@@ -41,8 +41,8 @@
   </div>
   <form id="chat-form" class="chat-input" onsubmit="return askLibrary(event)">
     <textarea id="chat-q" name="q" rows="4" autocomplete="off"
-              placeholder="Ask about your photos — “what lens did I use most in Italy?”  (Shift+Enter for a new line)"></textarea>
-    <button id="chat-send" type="submit">Ask</button>
+              placeholder="{{ t("Ask about your photos — “what lens did I use most in Italy?”  (Shift+Enter for a new line)") }}"></textarea>
+    <button id="chat-send" type="submit">{{ t("Ask") }}</button>
   </form>
 </div>
 <script src="/static/chat.js?v={{ static_v('chat.js') }}"></script>

@@ -1,6 +1,8 @@
 import sqlite3
 
 from albums.base import Album
+from i18n import DEFAULT as DEFAULT_LANGUAGE
+from i18n import translate, translate_plural
 
 
 class ByCameraOrganizer:
@@ -8,7 +10,8 @@ class ByCameraOrganizer:
     label = "By camera / device"
 
     def organize(
-        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None
+        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None,
+        *, language: str = DEFAULT_LANGUAGE,
     ) -> list[Album]:
         rows = conn.execute(
             "SELECT id, camera FROM photos"
@@ -19,14 +22,16 @@ class ByCameraOrganizer:
 
         groups: dict[str, list[int]] = {}
         for row in rows:
-            camera = row["camera"] or "Unknown camera"
+            camera = row["camera"] or translate(language, "Unknown camera")
             groups.setdefault(camera, []).append(row["id"])
 
         albums = [
             Album(
                 key=f"cam-{index}",
                 title=camera,
-                description=f"{len(ids)} photos taken with {camera}.",
+                description=translate_plural(language, "{count} photos taken with {camera}.",
+                                             "{count} photos taken with {camera}.", len(ids),
+                                             camera=camera),
                 photo_ids=ids,
                 cover_id=ids[0],
                 meta={"kind": "camera"},

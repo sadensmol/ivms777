@@ -105,30 +105,31 @@ def preview_text(voice: SavedVoice, language: str, kind: str, text_id: str, cust
         if take is None:
             raise VoiceError("Unknown take.")
         if take.words_state == "waiting":
-            raise VoiceError(f"The words of take #{take.id} are not heard yet.")
+            raise VoiceError("The words of take #{id} are not heard yet.", id=take.id)
         if take.words_state == "unusable":
-            raise VoiceError(f"Take #{take.id} has no words to speak: {take.transcript_error}.")
+            raise VoiceError("Take #{id} has no words to speak: {reason}.", id=take.id,
+                             reason=take.transcript_error)
         return PreviewText("take", None, take.id, take.transcript)
     if kind == "custom":
         text = custom.strip()
         if not text:
             raise VoiceError("Type a text to test.")
         if len(text) > CUSTOM_TEXT_MAX:
-            raise VoiceError(f"A test text can have at most {CUSTOM_TEXT_MAX} characters.")
+            raise VoiceError("A test text can have at most {limit} characters.", limit=CUSTOM_TEXT_MAX)
         return PreviewText("custom", None, None, text)
     raise VoiceError("Unknown kind of test text.")
 
 
-def _cannot_test(problem: str, language: str) -> str:
+def _cannot_test(problem: str, language: str) -> PreviewFailed:
     """Why the voice cannot be tested in `language`, as `film_take`'s problem names it."""
-    language_name = language_names.get(language, language)
+    name = language_names.get(language, language)
     if problem == "language":
-        return f"Record a {language_name} take first."
+        return PreviewFailed("Record a {language} take first.", language=name)
     if problem == "waiting":
-        return f"The words of the {language_name} takes are not heard yet."
+        return PreviewFailed("The words of the {language} takes are not heard yet.", language=name)
     if problem == "unusable":
-        return f"No {language_name} take has usable words."
-    return "This voice is being deleted."
+        return PreviewFailed("No {language} take has usable words.", language=name)
+    return PreviewFailed("This voice is being deleted.")
 
 
 def run_preview(
@@ -175,7 +176,7 @@ def run_preview(
         found = film_take(conn, owner_id, job.voice_id, job.language)
         voice = get_voice(conn, owner_id, job.voice_id)
         if found.problem is not None or voice is None:
-            raise PreviewFailed(_cannot_test(found.problem or "deleting", job.language))
+            raise _cannot_test(found.problem or "deleting", job.language)
         prompt = found.take
         try:
             reference = reference_for(conn, voices, prompt)
@@ -200,7 +201,7 @@ def run_preview(
             elapsed = time.monotonic() - started
 
     if ((reply.get("conditioning") or {}).get(speaker) or {}).get("state") not in ("built", "restored"):
-        raise PreviewFailed(f"The models service did not speak «{voice.name}» from its take.")
+        raise PreviewFailed("The models service did not speak «{name}» from its take.", name=voice.name)
 
     def before_embedding(stage: str, done: float) -> None:
         report(stage, MEASURE_FROM + (MEASURE_TO - MEASURE_FROM) * done)

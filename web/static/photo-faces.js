@@ -103,7 +103,7 @@
     } catch (_) {
       // Not JSON: the status line says enough.
     }
-    return `The server answered ${response.status}.`;
+    return t('The server answered {status}.', { status: response.status });
   }
 
   function showError(form, text) {
@@ -137,7 +137,7 @@
         cache: 'no-store',
       });
     } catch (_) {
-      showError(form, 'The server did not answer. Try again.');
+      showError(form, t('The server did not answer. Try again.'));
       return;
     }
     if (!response.ok) {

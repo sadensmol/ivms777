@@ -48,10 +48,22 @@ model; this file is the per-route detail. Section references point into
   it alone knows. When it is unreachable those degrade to "no model info" and every
   other field is unaffected.
 
-## Settings popup (⚙) — model slots
+## Language switch (EN / RU)
 
-A **⚙ button sits in the nav, immediately after the resource bar**, on every page.
-It opens a modal `<dialog>` whose body is fetched from `GET /settings/models` — an
+Right after ⚙ sit two small buttons, **EN** and **RU**; the current language is
+marked (`aria-pressed="true"`). Pressing the other one posts `language` to
+`POST /settings/language`, which stores the owner's UI language and answers 204 with
+`HX-Refresh`, so the page reloads at the same URL with no history entry (design §13.2).
+A page still showing the old language — another tab, or a page restored on Back — moves
+to the new one at its next nav click or on its restore; a poll never reloads it, and a
+page that is uploading stays as it is (design §13.2).
+
+## Settings popup (⚙) — language and model slots
+
+A **⚙ button ("Settings") sits in the nav, immediately after the resource bar**, on
+every page. It opens a modal `<dialog>`: first a **Language** section — English /
+Русский radios, the current one checked, posting to the same `POST /settings/language`
+as the switch — then the model body fetched from `GET /settings/models` — an
 overlay, not a route: no URL change, no history entry, so design §13.1 is untouched
 and Esc/backdrop/× just closes it.
 

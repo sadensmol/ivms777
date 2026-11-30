@@ -322,6 +322,15 @@ img.cite { height: 40px; width: 40px; object-fit: cover; border-radius: 4px;
   padding: 0 0.15rem; line-height: 1; }
 .settings-open:hover { color: #fff; }
 
+/* The UI language switch right after ⚙ (§13.2): the current language is lit. */
+.lang-switch { display: inline-flex; gap: 0.1rem; }
+.lang-option { background: none; border: 0; color: #666; font-size: 11px; cursor: pointer;
+  padding: 0 0.15rem; letter-spacing: 0.03em; }
+.lang-option:hover { color: #fff; }
+.lang-option[aria-pressed="true"] { color: #ddd; font-weight: 600; }
+.settings-language { margin-bottom: 1.25rem; }
+.language-choice { display: flex; gap: 1.25rem; font-size: 14px; }
+
 .settings-dialog { width: min(46rem, 92vw); max-height: 82vh; overflow-y: auto; padding: 1.5rem;
   border: 1px solid #303030; border-radius: 10px; background: #1c1c1c; color: #ddd; }
 .settings-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }

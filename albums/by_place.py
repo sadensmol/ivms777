@@ -1,6 +1,8 @@
 import sqlite3
 
 from albums.base import Album
+from i18n import DEFAULT as DEFAULT_LANGUAGE
+from i18n import translate_plural
 from ingest.geocode import Place, reverse_many
 
 # Round GPS to ~1 km. Used by the Memories seeder (plan 07) to split an event by
@@ -17,7 +19,8 @@ class ByPlaceOrganizer:
     label = "By place"
 
     def organize(
-        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None
+        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None,
+        *, language: str = DEFAULT_LANGUAGE,
     ) -> list[Album]:
         rows = conn.execute(
             "SELECT id, gps_lat, gps_lon FROM photos"
@@ -49,7 +52,8 @@ class ByPlaceOrganizer:
                 Album(
                     key=f"place-{index}",
                     title=place.city or label,
-                    description=f"{count} photo{'s' if count != 1 else ''} in {label}.",
+                    description=translate_plural(language, "{count} photo in {place}.",
+                                                 "{count} photos in {place}.", count, place=label),
                     photo_ids=ids,
                     cover_id=ids[0],
                     meta={"kind": "place"},

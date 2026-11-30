@@ -1322,7 +1322,7 @@
     showPanel(true);
   };
   const toggle = () => {
-    if (!ready) { if (!unplayable) { playLabel.textContent = 'Loading…'; } return; }
+    if (!ready) { if (!unplayable) { playLabel.textContent = globalThis.t('Loading…'); } return; }
     if (playing) { pause(); } else { play(); }
   };
 
@@ -1540,24 +1540,24 @@
     recorder = null;                   // never started: it was still warming up
     preparing = false;
     body.classList.remove('is-exporting');
-    setDownloadLabel('↓ Download');
+    setDownloadLabel(globalThis.t('↓ Download'));
   };
 
   const startExport = async () => {
-    if (!ready) { if (!unplayable) { playLabel.textContent = 'Loading…'; } return; }
+    if (!ready) { if (!unplayable) { playLabel.textContent = globalThis.t('Loading…'); } return; }
     // A click WHILE IT WARMS UP means "never mind" — the recorder exists but has not
     // started, so `stopExport` would have nothing to stop and the film would begin
     // recording a moment later anyway.
     if (preparing) {
       recorder = null;
       body.classList.remove('is-exporting');
-      setDownloadLabel('↓ Download');
+      setDownloadLabel(globalThis.t('↓ Download'));
       return;
     }
     if (recorder) { stopExport(); return; }
     const type = exportType();
     if (!type) {
-      setDownloadLabel('This browser cannot record video');
+      setDownloadLabel(globalThis.t('This browser cannot record video'));
       return;
     }
     buildMix();
@@ -1565,7 +1565,7 @@
     // No WebAudio at all means no way to mux the sound; a silent film is not worth
     // downloading, so say so rather than handing over a mute file.
     if (!mix) {
-      setDownloadLabel('Sound is unavailable — cannot export');
+      setDownloadLabel(globalThis.t('Sound is unavailable — cannot export'));
       return;
     }
     for (const track of mix.tap().stream.getAudioTracks()) { stream.addTrack(track); }
@@ -1581,7 +1581,7 @@
       recorder = null;
       discard = false;
       body.classList.remove('is-exporting');
-      setDownloadLabel('↓ Download');
+      setDownloadLabel(globalThis.t('↓ Download'));
       // A CANCELLED recording produces no file. Half a film in the downloads folder is
       // not a smaller version of the thing that was asked for; it is litter.
       if (keep && chunks.length) { saveFile(new Blob(chunks, { type }), type); }
@@ -1591,7 +1591,7 @@
     // The wait is VISIBLE: a button that says nothing for ten seconds is
     // indistinguishable from a broken one.
     preparing = true;
-    setDownloadLabel('Preparing…');
+    setDownloadLabel(globalThis.t('Preparing…'));
     try {
       await Promise.all([audioReady(music), audioReady(narration), picturesReady()]);
     } finally {
@@ -1605,8 +1605,8 @@
     const finish = () => {
       if (!recorder) return;
       if (clock() >= edit.seconds) { pause(); stopExport(); return; }
-      setDownloadLabel(
-        `Recording ${Math.round(100 * clock() / Math.max(edit.seconds, 0.001))}% — click to stop`);
+      setDownloadLabel(globalThis.t('Recording {percent}% — click to stop',
+        { percent: Math.round(100 * clock() / Math.max(edit.seconds, 0.001)) }));
       requestAnimationFrame(finish);
     };
     requestAnimationFrame(finish);

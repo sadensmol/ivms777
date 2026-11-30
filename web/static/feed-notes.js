@@ -22,6 +22,7 @@
   const lang = body.dataset.lang;
   const panel = document.getElementById('notes-panel');
   if (!panel) return;
+  const STARTING = () => t('starting', { context: 'job stage' });
 
   const noteList = document.getElementById('notes-list');
   const noteForm = document.getElementById('note-form');
@@ -189,13 +190,13 @@
     when.className = 'feed-note-at';
     when.textContent = note.stamp;
     if (hasPlayer) {
-      when.title = 'Jump here';
+      when.title = t('Jump here');
       when.addEventListener('click', () => window.feedNotes.seek(note.at));
     } else {
       // No film yet, so nothing to jump to; the stamp is still worth showing,
       // because it says where this note will land once there is one.
       when.disabled = true;
-      when.title = 'Where this lands once the film is made';
+      when.title = t('Where this lands once the film is made');
     }
     const field = document.createElement('textarea');
     field.rows = 1;
@@ -208,7 +209,7 @@
     remove.type = 'button';
     remove.className = 'feed-note-remove';
     remove.textContent = '×';
-    remove.title = 'Delete';
+    remove.title = t('Delete');
     remove.addEventListener('click', () => saveNote(note, ''));
     row.append(when, field, remove);
     return { kind: 'note', el: row, field, saved: note.text };
@@ -225,18 +226,18 @@
       when.disabled = true;
     } else if (!hasPlayer) {
       when.disabled = true;
-      when.title = 'Where this lands once the film is made';
+      when.title = t('Where this lands once the film is made');
     } else if (!narration.seekable) {
       // A draft of an earlier film: its times are that film's, not this one's.
       when.disabled = true;
-      when.title = 'From the film these words were taken from';
+      when.title = t('From the film these words were taken from');
     } else {
-      when.title = 'Jump here';
+      when.title = t('Jump here');
       when.addEventListener('click', () => window.feedNotes.seek(passage.start));
     }
     const tag = document.createElement('span');
     tag.className = 'feed-note-tag';
-    tag.textContent = 'narration';
+    tag.textContent = t('narration');
     const field = document.createElement('textarea');
     field.rows = 1;
     field.value = passage.text;
@@ -250,7 +251,7 @@
     remove.type = 'button';
     remove.className = 'feed-note-remove';
     remove.textContent = '×';
-    remove.title = 'Delete';
+    remove.title = t('Delete');
     remove.disabled = rowsLocked();
     remove.addEventListener('click', () => removePassage(passage.n));
     row.append(when, tag, field, remove);
@@ -570,8 +571,8 @@
   const showConversation = () => {
     rephraseLog.replaceChildren(...turns.flatMap((turn) => {
       const answer = turn.error || turn.reply;
-      return [transcriptLine('you:', turn.request),
-        ...(answer ? [transcriptLine('AI:', answer)] : [])];
+      return [transcriptLine(t('you:'), turn.request),
+        ...(answer ? [transcriptLine(t('AI:'), answer)] : [])];
     }));
     rephraseSummary.textContent = proposal ? proposal.summary : '';
     rephraseChanges.replaceChildren(...(proposal ? proposal.changes : []).map(changeRow));
@@ -617,7 +618,11 @@
       proposal = result.changes.length ? { ...result, outdated: state.outdated } : null;
       endTurn({ reply: result.reply || result.summary });
     } else {
-      if (state) { rephraseStage.textContent = `${state.stage} · ${state.percent}% (estimate)`; }
+      if (state) {
+        const stage = t(state.stage, { context: 'job stage' });
+        rephraseStage.textContent = t('{stage} · {percent}% (estimate)',
+          { stage, percent: state.percent });
+      }
       setTimeout(() => { if (mine === ticket) { poll(mine); } }, POLL_MS);
     }
   };
@@ -670,7 +675,8 @@
       turns.push({ request, reply: null, error: null });
       rephraseText.value = '';
       fitToText(rephraseText);
-      rephraseStage.textContent = 'starting · 0% (estimate)';
+      rephraseStage.textContent = t('{stage} · {percent}% (estimate)',
+      { stage: STARTING(), percent: 0 });
       rememberRephrase();
       showTurn();
       poll(mine);
@@ -800,7 +806,8 @@
   showState();
   if (job && !rephrase.hidden) {
     rephrasePhase = 'running';
-    rephraseStage.textContent = 'starting · 0% (estimate)';
+    rephraseStage.textContent = t('{stage} · {percent}% (estimate)',
+      { stage: STARTING(), percent: 0 });
     showRephrase();
     ticket += 1;
     poll(ticket);

@@ -59,7 +59,9 @@ picker.addEventListener('change', () => {
   // Reset the input so picking the very same folder again still fires 'change'.
   picker.value = '';
   const total = selectedByPath.size;
-  say(`${total} photos selected${added ? '' : ' (folder already added)'} — pick more folders or start`);
+  say(t(added ? '{count} photos selected — pick more folders or start'
+    : '{count} photos selected (folder already added) — pick more folders or start',
+  { count: total }));
   startButton.disabled = total === 0;
   clearButton.disabled = total === 0;
 });
@@ -68,7 +70,7 @@ clearButton.addEventListener('click', () => {
   selectedByPath.clear();
   failures.replaceChildren();
   setProgress(0, 1);
-  say('selection cleared');
+  say(t('selection cleared'));
   startButton.disabled = true;
   clearButton.disabled = true;
 });
@@ -96,7 +98,7 @@ function hashAll(entries) {
       }
       done += 1;
       setProgress(done, entries.length);
-      say(`hashing ${done} / ${entries.length}`);
+      say(t('hashing {done} / {total}', { done, total: entries.length }));
     };
     worker.postMessage({ files: entries });
   });
@@ -157,7 +159,7 @@ async function run() {
   });
 
   const total = queue.length;
-  say(`${total} of ${pairs.length} need uploading`);
+  say(t('{count} of {total} need uploading', { count: total, total: pairs.length }));
   let done = 0;
   setProgress(0, total);
 
@@ -167,21 +169,24 @@ async function run() {
       await sendOne(uploadId, pair.entry, pair.hash);
       done += 1;
       setProgress(done, total);
-      say(`uploading ${done} / ${total}`);
+      say(t('uploading {done} / {total}', { done, total }));
     }
   }
   await Promise.all(Array.from({ length: CONCURRENCY }, drain));
 
   const summary = await postJSON('/api/upload/finish', { upload_id: uploadId });
-  say(`done — ${summary.sent} uploaded, ${summary.offered} seen, ${summary.failed} failed`);
+  say(t('done — {sent} uploaded, {seen} seen, {failed} failed',
+    { sent: summary.sent, seen: summary.offered, failed: summary.failed }));
   selectedByPath.clear();
   if (window.htmx) htmx.trigger('#progress', 'refresh');
 }
 
 startButton.addEventListener('click', () => {
+  // A language switch in another tab must not reload this page while it sends (§13.2).
+  globalThis.pageWork?.begin('upload');
   run().catch((error) => {
-    say(`upload failed: ${error.message}`);
+    say(t('upload failed: {reason}', { reason: error.message }));
     startButton.disabled = false;
     clearButton.disabled = selectedByPath.size === 0;
-  });
+  }).finally(() => globalThis.pageWork?.end('upload'));
 });
