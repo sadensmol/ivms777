@@ -210,3 +210,35 @@ def test_with_names_off_a_film_with_an_inflected_name_is_not_offered(client):
     assert "timeline.json" not in response.text
     assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
     assert client.get(f"/s/{token}/audio/narration?lang=en").status_code == 404
+
+
+def test_with_names_off_a_case_form_that_drops_a_vowel_of_the_name_is_hidden(client):
+    add_person(client.app.state.context.conn, name="Павел")
+    token = _memory_link(client, "День рождения Павла", "", "Мы гуляли с Павлом у озера.")
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert "Павл" not in response.text
+    assert NEUTRAL_TITLE in visible_text(response.text)
+    assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("Андрей", id="andrei"),
+        pytest.param("Дмитрий", id="dmitrii"),
+        pytest.param("Lulu", id="lulu"),
+    ],
+)
+def test_with_names_off_the_exact_name_is_hidden_whatever_its_last_letter(client, name):
+    add_person(client.app.state.context.conn, name=name)
+    token = _memory_link(client, f"{name} at the lake", "", f"{name} swims.")
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert name not in response.text
+    assert NEUTRAL_TITLE in visible_text(response.text)
+    assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
