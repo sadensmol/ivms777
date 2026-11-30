@@ -193,33 +193,51 @@ def link_photo_ids(conn: sqlite3.Connection, link: ShareLink) -> list[int]:
 
 
 def names_people(conn: sqlite3.Connection, owner_id: int, texts: Iterable[str]) -> bool:
-    """Whether any text names one of the owner's people, case-blind: the name, or its stem
-    with a case or possessive ending ("Маша" → "Маши", "Машей"; "Anna" → "Anna's"). Any
-    other letters after the name make another word ("Ann" is not in "Annual")."""
-    names = [row["name"].strip() for row in conn.execute(
-        "SELECT name FROM people WHERE owner_id = ?", (owner_id,))]
-    stems = {_stem(name) for name in names if name}
-    if not stems:
+    """Whether any text names one of the owner's people, case-blind and with "ё" read as
+    "е". Fails closed: the exact name always counts, and so do its case and possessive
+    forms ("Маша" → "Маши"; "Андрей" → "Андрея"; "Павел" → "Павла"; "Лев" → "Льва";
+    "Пётр" → "Петра"; "Anna's"). Other letters after the name make another word ("Ann" is
+    not in "Annual")."""
+    forms = [
+        form
+        for row in conn.execute("SELECT name FROM people WHERE owner_id = ?", (owner_id,))
+        if row["name"].strip()
+        for form in _name_forms(_fold(row["name"].strip()))
+    ]
+    if not forms:
         return False
-    pattern = re.compile(
-        "|".join(rf"(?<!\w){re.escape(stem)}{_ENDING}(?!\w)" for stem in stems), re.IGNORECASE
-    )
-    return any(pattern.search(text) for text in texts)
+    pattern = re.compile(rf"(?<!\w)(?:{'|'.join(forms)})(?!\w)", re.IGNORECASE)
+    return any(pattern.search(_fold(text)) for text in texts)
 
 
-# The endings a name takes in running text: Russian case endings, a final vowel the stem
-# dropped, and the English plural or possessive. Longest first, so one alternation wins.
-_ENDINGS = (
-    "ами", "ями", "ого", "его", "ому", "ему", "ой", "ей", "ою", "ею", "ом", "ем", "ам", "ям",
-    "ах", "ях", "ов", "ев", "ий", "а", "я", "ы", "и", "е", "у", "ю", "о", "ь",
-    "es", "a", "e", "i", "o", "s", "y",
-)
-_ENDING = f"(?:{'|'.join(_ENDINGS)})?(?:['’]s)?"
+# A name's last letter that its case forms replace. Each one is also an ending below, so a
+# stem plus that letter is the exact name again.
 _FINAL_VOWELS = "аяоеиыуюйьaeiouy"
+# The endings a name takes in running text: Russian case endings, every letter a stem drops,
+# and the English plural. Longest first, so one alternation wins.
+_ENDINGS = tuple(sorted(
+    {"ами", "ями", "ого", "его", "ому", "ему", "ой", "ей", "ою", "ею", "ом", "ем", "ам", "ям",
+     "ах", "ях", "ов", "ев", "ий", "es", "s", *_FINAL_VOWELS},
+    key=lambda ending: (-len(ending), ending),
+))
+_ENDING = f"(?:{'|'.join(_ENDINGS)})?(?:['’]s)?"
+# The vowel that drops before a name's last consonant in its case forms ("Павел" → "Павла").
+_FLEETING_VOWELS = "ео"
 
 
-def _stem(name: str) -> str:
-    """The name without the final vowel its inflected forms replace."""
+def _fold(text: str) -> str:
+    return text.replace("ё", "е").replace("Ё", "Е")
+
+
+def _name_forms(name: str) -> list[str]:
+    """The regex alternatives that match `name` in running text: the name itself, its stem
+    without a final vowel, and its stem without a fleeting vowel ("Лев" → "Льв"), each with
+    an optional ending."""
+    forms = [f"{re.escape(name)}{_ENDING}"]
     if len(name) > 2 and name[-1].lower() in _FINAL_VOWELS:
-        return name[:-1]
-    return name
+        forms.append(f"{re.escape(name[:-1])}{_ENDING}")
+    last = name[-1]
+    if len(name) > 2 and name[-2].lower() in _FLEETING_VOWELS and last.isalpha() \
+            and last.lower() not in _FINAL_VOWELS:
+        forms.append(f"{re.escape(name[:-2])}ь?{re.escape(last)}{_ENDING}")
+    return forms

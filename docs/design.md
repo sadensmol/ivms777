@@ -288,9 +288,11 @@ exactly its own pages and nothing else of the app.
   they are not coordinates (§11). With **Show people's names** off, a title or
   description that names one of the owner's people becomes "Shared memory" / "Shared
   album", and a film whose words name one is not offered: spoken words cannot be
-  edited. A name counts in any case or possessive form ("Маша" → "Маши", "Машей";
-  "Anna's"), case-blind; other letters after it make another word ("Ann" is not in
-  "Annual"). A diminutive ("Машенька") is not caught. The shared pages load no script
+  edited. The match fails closed: the exact name always counts, case-blind and with
+  "ё" read as "е", and so do its case and possessive forms — a final vowel replaced
+  ("Маша" → "Маши", "Андрей" → "Андрея"), a fleeting vowel dropped ("Павел" → "Павла",
+  "Лев" → "Льва"), "Пётр" → "Петра", "Anna's". Other letters after it make another word
+  ("Ann" is not in "Annual"). A diminutive ("Машенька") is not caught. The shared pages load no script
   that calls an owner route: the player's text lookup comes with `share.js`, not
   `i18n.js`. The pages read in the owner's UI language (§13.2). Every `/s/` answer sends
   `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`.
