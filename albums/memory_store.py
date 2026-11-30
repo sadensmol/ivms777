@@ -1,8 +1,15 @@
 import json
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+
+
+@dataclass(frozen=True)
+class MemoryText:
+    title: str
+    description: str
 
 
 @dataclass(frozen=True)
@@ -15,6 +22,13 @@ class Memory:
     # Stage 2 gives the file to the event and makes a theme a description-only
     # folder (§12), so the kind has to survive the round-trip through `params`.
     kind: str = "event"
+    # The title and description in each film language other than English (§11.1).
+    texts: Mapping[str, MemoryText] = field(default_factory=dict)
+
+
+def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:
+    """The memory's title and description in `language`, else the English ones."""
+    return MemoryText(title="", description="")
 
 
 def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:

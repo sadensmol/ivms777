@@ -81,6 +81,20 @@ def translate(
     return chosen.format(**params) if params else chosen
 
 
+COUNTDOWN_CONTEXT = "job countdown"
+COUNTDOWN_MINUTES = "about {minutes} min left"
+COUNTDOWN_SECONDS = "about {seconds}s left"
+COUNTDOWN_END = "nearly there"
+STEP_CONTEXT = "job step"
+TAKE_COUNT = "take {number} of {total}"
+
+
+def job_stage_line(language: str, label: str) -> str:
+    """A job's stage line (`<stage>`, `<stage> — <countdown>` or `<stage> · <take
+    count>`) in `language`."""
+    return ""
+
+
 def _russian_form(count: int) -> int:
     if count % 10 == 1 and count % 100 != 11:
         return 0

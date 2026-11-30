@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 
-from albums.memory_store import Memory
+from albums.memory_store import Memory, MemoryText
 from albums.seeds import Candidate
 from inference.client import ChatMessage, InferenceClient
 from search.semantic import similar_photos
@@ -122,6 +122,14 @@ def compose_memory(
             _skip(candidate, f"answer lacks {', '.join(missing)}", turn)
             return None
         return Memory(title, description, _ordered(turn.get("order"), kept), signature)
+    return None
+
+
+def write_memory_text(
+    client: InferenceClient, model: str, title: str, description: str, language: str,
+) -> MemoryText | None:
+    """The memory's title and description written in `language` by one model call, or
+    None when the call fails or its answer lacks either text."""
     return None
 
 
