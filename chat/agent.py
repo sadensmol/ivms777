@@ -770,8 +770,9 @@ def agentic_gather(
     # every message, so a general question would be answered as if photos mattered.
     primed: list[int] | None = None
     if prime:
+        named = people_in_text(conn, owner_id, question)
         try:
-            if people_in_text(conn, owner_id, question).person_ids:
+            if named.person_ids:
                 # A person's photos carry no image-match strength to show (§10).
                 primed = search_library(conn, embedder, owner_id, question, k=10)
             else:
@@ -779,7 +780,8 @@ def agentic_gather(
                 primed = [pid for pid, _ in scored]
                 strengths.update(dict(scored))
         except Exception:  # noqa: BLE001 — priming is an optimisation, never a requirement
-            primed = []
+            # A failed image search is not "no photos": a person's photos need no model.
+            primed = photos_of_people(conn, owner_id, named.person_ids)[:10]
         if prime_as_evidence and primed:
             # The question SAID "show me photos of X", so the retrieved photos are
             # the answer — they must not wait for the model to ask for them. Asked
@@ -794,7 +796,7 @@ def agentic_gather(
                     seen.add(pid)
                     photo_ids.append(pid)
             primed = None
-        elif prime_as_evidence and people_in_text(conn, owner_id, question).person_ids:
+        elif prime_as_evidence and named.person_ids:
             facts.append("No photos matched.")
             primed = None
     try:
