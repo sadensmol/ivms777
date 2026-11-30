@@ -276,6 +276,6 @@ def test_the_stack_tile_and_the_stack_photo_page_in_russian(client, conn):
     assert len(stack_tiles) == 1
     assert has_cyrillic(stack_tiles[0]["stack_title"] or "")
     _collage(body)
-    collection = body[body.index('class="photo-collection"'):]
+    collection = body[body.index('<div class="photo-collection"'):]
     collection = collection[:collection.index("</div>")]
     assert _LATIN_WORD.findall(visible_text(collection)) == [], collection
