@@ -117,6 +117,16 @@ and Esc/backdrop/× just closes it.
   swapping only the grid via HTMX so the sidebar and its scroll position stay put; a
   single **Clear all filters** button at the top resets them. Top bar has the search
   box and parsed-filter chips.
+  - **People** opens the sidebar (design §9, §13): a checkbox per person of the owner
+    who is in at least one photo (`<input name="person" value="<id>">`), the person's
+    name and the number of their photos, the most first; absent when no named person is
+    in a photo. Checked people are ANDed: the grid shows only photos that hold all of
+    them. Each shows a chip "Person: <name>" (Russian "Человек: <name>"); its × drops
+    only that person. `person` is kept like every filter param, so the next page, the
+    photo leaf's prev/next and close stay within it.
+  - A search that names a person of the owner (any case, whole words) becomes the
+    person filter: names and photo words only → no `q` and no planner call; other
+    words → the planner reads only those words (design §9.1).
 - `/photo/{id}` — a full-screen view of one photo, always shown **inside the
   collection it was opened from** (the library with its filters/search/sort, an
   Organize album, or a memory). `‹`/`›` buttons and the ← / → arrow keys page to the
