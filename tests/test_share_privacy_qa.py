@@ -186,3 +186,27 @@ def test_with_names_on_the_named_title_and_film_are_shown(client):
     assert timeline.status_code == 200
     assert timeline.json()["narration"] == NAMED_WORDS
     assert client.get(f"/s/{token}/audio/narration?lang=en").status_code == 200
+
+
+def test_with_names_off_an_inflected_name_in_the_title_is_hidden(client):
+    add_person(client.app.state.context.conn, name="Маша")
+    token = _memory_link(client, "День рождения Маши", "Мы гуляли с Машей", PLAIN_WORDS)
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert "Маш" not in response.text
+    assert NEUTRAL_TITLE in visible_text(response.text)
+
+
+def test_with_names_off_a_film_with_an_inflected_name_is_not_offered(client):
+    add_person(client.app.state.context.conn, name="Маша")
+    token = _memory_link(client, PLAIN_TITLE, "A calm day", "Мы гуляли с Машей у озера.")
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert PLAIN_TITLE in response.text
+    assert "timeline.json" not in response.text
+    assert client.get(f"/s/{token}/timeline.json?lang=en").status_code == 404
+    assert client.get(f"/s/{token}/audio/narration?lang=en").status_code == 404

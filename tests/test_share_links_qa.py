@@ -466,6 +466,20 @@ def test_the_shared_pages_reference_nothing_outside_the_link_and_static(client):
         assert outside_the_link(references, path, token) == [], path
 
 
+def test_the_scripts_of_the_shared_pages_fetch_nothing_outside_the_link_and_static(client):
+    lake, key = lake_memory(client)
+    add_film(client, lake, "en", EN_WORDS)
+    token = share(client, "memories", key)
+
+    for path in (f"/s/{token}", f"/s/{token}/photo/2"):
+        response = client.get(path)
+        fetched = re.findall(
+            r"fetch\(\s*[\"'`](/[^\"'`]*)[\"'`]", page_scripts(client, response.text)
+        )
+        assert response.status_code == 200, path
+        assert outside_the_link(fetched, path, token) == [], path
+
+
 # AC5 — a token is random, URL-safe, at least 43 characters, and unique.
 
 
