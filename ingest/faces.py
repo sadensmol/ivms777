@@ -19,6 +19,7 @@ from PIL import Image, ImageOps
 from inference.models_client import DetectedFace, ModelsClient
 from ingest.jobs import defer, enqueue
 from ingest.worker import Preempted, StageHandler
+from models.catalog import ModelEntry
 from storage.base import Storage
 
 # Vectors are stored as float32, so a similarity computed from them carries float32
@@ -39,7 +40,12 @@ class FaceStageParams:
     input_edge: int
 
 
-def backfill_faces(conn: sqlite3.Connection) -> int:
+def face_scan(entry: ModelEntry) -> str:
+    """The stamp of the face detection settings `entry` declares (§4.1)."""
+    return ""
+
+
+def backfill_faces(conn: sqlite3.Connection, scan: str | None) -> int:
     """Queue a `faces` job for every photo that has none. Returns the number queued."""
     rows = conn.execute(
         "SELECT p.id FROM photos p WHERE NOT EXISTS"

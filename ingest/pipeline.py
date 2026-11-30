@@ -140,7 +140,7 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
     # groups them. A models-service outage (connect error or timeout, a 503) returns the
     # claimed job to pending with no attempt counted and stops the stage until the next
     # pass, never failing it; a 500 or a read timeout fails only that photo's job.
-    backfill_faces(conn)
+    backfill_faces(conn, None)
     if not stage_counts(conn, "faces")["pending"]:
         return
     face_model = face_model_for(settings.profile)

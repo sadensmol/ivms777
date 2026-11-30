@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS photos (
   ai_description  TEXT,               -- AI-written description (caption stage)
   caption_vec     BLOB,               -- text embedding of the caption (§9 similar)
   embedding_model TEXT,
+  faces_scan      TEXT,               -- the face detection settings its faces were found with
   exif_json       TEXT,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
