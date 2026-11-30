@@ -3547,7 +3547,10 @@ that the six top-level links swap without re-rendering the nav. The routes:
   page, newest cover first, each a card with all its photos, cover first and marked
   **Cover**. Each other photo has **Make cover**; each photo has **Remove from stack**.
   Both are POSTs answered with the card in place (no history entry); a stack left with
-  one photo says so. A thumbnail opens the photo leaf with `ctx=stack:<id>`. The
+  one photo says so. An action names its photo and acts on the stack that holds the
+  photo now, so a card shown before a stacking run renumbered the stacks still works
+  and answers with the photo's current stack. A photo in no stack of the owner answers
+  404 with the "no longer a stack" card, swapped in place like any other answer. A thumbnail opens the photo leaf with `ctx=stack:<id>`. The
   stacking job line sits on top: while a run goes, its stage, a bar with the
   percentage and **Cancel**, polled every 1.5 s; else the state and **Find stacks
   again**. The same job line sits on `/upload`, under the stage progress.

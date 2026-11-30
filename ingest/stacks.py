@@ -363,13 +363,18 @@ def prune_small_stacks(conn: sqlite3.Connection, owner_id: int) -> None:
     )
 
 
-def _stack_of(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> Stack:
+def stack_of_photo(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> Stack | None:
+    """The owner's stack that holds the photo now, whatever id an older page knew it by."""
     row = conn.execute(
         "SELECT sp.stack_id FROM stack_photos sp JOIN stacks s ON s.id = sp.stack_id"
         " WHERE sp.photo_id = ? AND s.owner_id = ?",
         (photo_id, owner_id),
     ).fetchone()
-    stack = get_stack(conn, owner_id, row["stack_id"]) if row is not None else None
+    return get_stack(conn, owner_id, row["stack_id"]) if row is not None else None
+
+
+def _stack_of(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> Stack:
+    stack = stack_of_photo(conn, owner_id, photo_id)
     if stack is None:
         raise StackNotFound("This photo is in no stack.")
     return stack

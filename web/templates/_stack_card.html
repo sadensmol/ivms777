@@ -1,7 +1,9 @@
 {# One near-duplicate stack on the review page (§6.3, §13): its photos, cover first.
-   Make cover and Remove from stack answer with this card, swapped in place. #}
+   Make cover and Remove from stack answer with this card, swapped in place; a 404 carries
+   the "no longer a stack" card, so it is swapped in too. #}
 {% if stack %}
-<section class="stack-card" id="stack-{{ stack.stack_id }}">
+<section class="stack-card" id="stack-{{ stack.stack_id }}"
+         hx-on::before-swap="if (event.detail.xhr.status === 404) { event.detail.shouldSwap = true; event.detail.isError = false; }">
   <h3>{{ tn("{count} photo", "{count} photos", stack.photo_ids|length) }}</h3>
   <div class="stack-photos">
     {% for pid in stack.photo_ids %}

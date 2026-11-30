@@ -2,13 +2,17 @@
 stacking job line.
 
 Every action is an htmx POST answered with the stack card or the job line in place; none
-pushes history. Every lookup is scoped to the owner: another owner's stack is 404.
+pushes history. A card action names a photo, and it acts on the stack that holds the photo
+NOW: a stacking run replaces the stacks and their ids, so the id an open page knows can be
+gone. A photo in no stack of the owner answers 404 with the "no longer a stack" card, which
+the card swaps in.
 """
 
+import sqlite3
 import threading
 from collections.abc import Callable
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
@@ -23,11 +27,12 @@ from ingest.stacks import (
     request_cancel,
     request_run,
     run_stacking,
+    stack_of_photo,
     stacking_due,
 )
 from web.deps import AppContext
 
-NOT_IN_STACK = "This photo is in no stack."
+StackAction = Callable[[sqlite3.Connection, int, int], None]
 
 
 def register(
@@ -42,19 +47,28 @@ def register(
             {"stack_job": job_status(ctx.conn, ctx.settings.owner_id)},
         )
 
-    def _card(request: Request, stack_id: int) -> HTMLResponse:
+    def _card(request: Request, stack_id: int, status_code: int = 200) -> HTMLResponse:
         ctx = context()
         return templates.TemplateResponse(
             request, "_stack_card.html",
             {"stack": get_stack(ctx.conn, ctx.settings.owner_id, stack_id),
              "stack_id": stack_id},
+            status_code=status_code,
         )
 
-    def _member_of(stack_id: int, photo_id: int) -> None:
+    def _act(request: Request, stack_id: int, photo_id: int, action: StackAction) -> HTMLResponse:
+        # `stack_id` is only the card the page shows; a run may have renumbered it.
         ctx = context()
-        stack = get_stack(ctx.conn, ctx.settings.owner_id, stack_id)
-        if stack is None or photo_id not in stack.photo_ids:
-            raise HTTPException(status_code=404, detail=StackNotFound(NOT_IN_STACK))
+        owner_id = ctx.settings.owner_id
+        stack = stack_of_photo(ctx.conn, owner_id, photo_id)
+        if stack is None:
+            return _card(request, stack_id, status_code=404)
+        try:
+            action(ctx.conn, owner_id, photo_id)
+        except StackNotFound:
+            # A run replaced the stacks between the lookup and the action.
+            return _card(request, stack_id, status_code=404)
+        return _card(request, stack.stack_id)
 
     @app.get("/stacks", response_class=HTMLResponse)
     def stacks_page(request: Request) -> HTMLResponse:
@@ -95,14 +109,8 @@ def register(
 
     @app.post("/stacks/{stack_id}/cover", response_class=HTMLResponse)
     def stacks_cover(request: Request, stack_id: int, photo_id: int = Form(...)) -> HTMLResponse:
-        _member_of(stack_id, photo_id)
-        ctx = context()
-        choose_cover(ctx.conn, ctx.settings.owner_id, photo_id)
-        return _card(request, stack_id)
+        return _act(request, stack_id, photo_id, choose_cover)
 
     @app.post("/stacks/{stack_id}/remove", response_class=HTMLResponse)
     def stacks_remove(request: Request, stack_id: int, photo_id: int = Form(...)) -> HTMLResponse:
-        _member_of(stack_id, photo_id)
-        ctx = context()
-        remove_from_stack(ctx.conn, ctx.settings.owner_id, photo_id)
-        return _card(request, stack_id)
+        return _act(request, stack_id, photo_id, remove_from_stack)
