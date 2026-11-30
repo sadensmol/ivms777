@@ -545,6 +545,12 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   threshold are Immich's public defaults for this model, not tuned on this library;
   `config.py` lets an env value override the threshold and the minimum group size of
   "Faces to name" (2, §13).
+- **A change of the declared use scans each photo again, by itself.** The worker names
+  the detection settings in one stamp, `<key>@<revision>/<input_edge>/<score_floor>/<min_face_px>`
+  (`ingest/faces.py:face_scan`), and stores it on `photos.faces_scan` (§6). A photo
+  whose stamp differs from the declared one, or that has none, gets its `faces` job
+  queued again once (§8). So a photo scanned before a change (the smaller edge used
+  before 1280) gets the change, with no Reprocess click.
 - It is **no slot and no user choice**: `SLOTS`, `DEFAULTS`, `CATALOG` and the settings
   popup do not list it. `catalog.face_model_for(profile)` names the entry offered on a
   profile, else `None`.
@@ -1280,6 +1286,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   upright image (`box_x`, `box_y`, `box_w`, `box_h`), the detector `score`, the
   L2-normalised float32 `vector`, `model` = `<key>@<revision>`, and `pinned` = the
   owner moved it by hand ("Not this person"), so grouping never moves it again.
+  `photos.faces_scan` is the stamp of the detection settings the photo's faces were
+  found with (§4.1); NULL = scanned before the stamp existed. A new scan of a photo
+  keeps each old face it finds again (box overlap, intersection over union, of 0.5 or
+  more; each old face at most once): that row keeps its id, `group_id` and `pinned`
+  and takes the new box, score, vector and `model`. An old face the scan does not find
+  is deleted; a face found for the first time is inserted and grouped (§8).
   `photo_id` is `ON DELETE CASCADE` (a deleted photo takes its faces with it) and
   `group_id` is `ON DELETE SET NULL`. Both ids use `AUTOINCREMENT`, so a stale page
   never acts on a new group or face. A face group with no face is deleted by the
@@ -1440,8 +1452,12 @@ The design decisions that matter:
   error or connect timeout, or a 503 (no face model, or its weights absent) — leaves
   the job pending with no attempt counted, stops the stage for this pass, and never
   fails the pass. A 500 or a read timeout can belong to one photo, so it fails that
-  job like any error (up to 3 attempts): one poison photo never stops later photos. A re-run replaces the photo's faces, so a
-  "Not this person" fix on that photo is lost; Reprocess is a manual action.
+  job like any error (up to 3 attempts): one poison photo never stops later photos. A
+  re-run keeps each face it finds again with its group, its person and its "Not this
+  person" pin (§6); only a face it no longer finds is lost. The backfill also queues
+  again, once, every photo whose `photos.faces_scan` stamp differs from the declared
+  detection settings (§4.1), with its attempts reset, and sets the stamp when it
+  queues the job; with no face model on the profile it only queues missing jobs.
 - **Grouping is nearest group by mean vector, one threshold.** Each new face joins
   the owner's group whose mean face vector has the highest cosine similarity with it,
   when that similarity reaches the entry's `match_threshold` (0.5, §4.1); else it

@@ -27,7 +27,13 @@ from ingest.caption import (
     caption_handler,
 )
 from ingest.embed import backfill_embeds, embed_handler, relabel_legacy_embeds
-from ingest.faces import FacesDeferred, FaceStageParams, backfill_faces, faces_handler
+from ingest.faces import (
+    FacesDeferred,
+    FaceStageParams,
+    backfill_faces,
+    face_scan,
+    faces_handler,
+)
 from ingest.facets import backfill_place_facets
 from ingest.folders import process_folder_deletions
 from ingest.jobs import stage_counts
@@ -140,10 +146,10 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
     # groups them. A models-service outage (connect error or timeout, a 503) returns the
     # claimed job to pending with no attempt counted and stops the stage until the next
     # pass, never failing it; a 500 or a read timeout fails only that photo's job.
-    backfill_faces(conn)
+    face_model = face_model_for(settings.profile)
+    backfill_faces(conn, face_scan(face_model) if face_model is not None else None)
     if not stage_counts(conn, "faces")["pending"]:
         return
-    face_model = face_model_for(settings.profile)
     if face_model is None or face_model.input_edge is None:
         logger.info("faces deferred: profile %s offers no face model", settings.profile)
         return

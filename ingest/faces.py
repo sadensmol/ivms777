@@ -17,14 +17,17 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from inference.models_client import DetectedFace, ModelsClient
-from ingest.jobs import defer, enqueue
+from ingest.jobs import defer, enqueue, reprocess_one
 from ingest.worker import Preempted, StageHandler
+from models.catalog import ModelEntry
 from storage.base import Storage
 
 # Vectors are stored as float32, so a similarity computed from them carries float32
 # rounding: a face exactly at the threshold must not fall just under it.
 _SIMILARITY_TOLERANCE = 1e-6
 _VECTOR_DTYPE = "<f4"
+# The box overlap (intersection over union) at which a new face is an old face found again.
+_FOUND_AGAIN_IOU = 0.5
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -39,15 +42,31 @@ class FaceStageParams:
     input_edge: int
 
 
-def backfill_faces(conn: sqlite3.Connection) -> int:
-    """Queue a `faces` job for every photo that has none. Returns the number queued."""
-    rows = conn.execute(
+def face_scan(entry: ModelEntry) -> str:
+    """The stamp of the face detection settings `entry` declares (§4.1)."""
+    return (f"{entry.key}@{entry.source.revision}/{entry.input_edge}/{entry.score_floor}"
+            f"/{entry.min_face_px}")
+
+
+def backfill_faces(conn: sqlite3.Connection, scan: str | None) -> int:
+    """Queue a `faces` job for every photo that has none, and queue again, once, every
+    photo whose `faces_scan` stamp is not `scan`; each queued photo gets the stamp. With
+    no `scan` (no face model) only missing jobs are queued. Returns the number queued."""
+    missing = [row["id"] for row in conn.execute(
         "SELECT p.id FROM photos p WHERE NOT EXISTS"
         " (SELECT 1 FROM jobs j WHERE j.photo_id = p.id AND j.stage = 'faces')"
-    ).fetchall()
-    for row in rows:
-        enqueue(conn, row["id"], "faces")
-    return len(rows)
+    )]
+    for photo_id in missing:
+        enqueue(conn, photo_id, "faces")
+    if scan is None:
+        return len(missing)
+    stale = [row["id"] for row in conn.execute(
+        "SELECT id FROM photos WHERE faces_scan IS NOT ?", (scan,)
+    )]
+    for photo_id in stale:
+        reprocess_one(conn, photo_id, "faces")
+        conn.execute("UPDATE photos SET faces_scan = ? WHERE id = ?", (scan, photo_id))
+    return len({*missing, *stale})
 
 
 def nearest_group(
@@ -133,8 +152,21 @@ def _store_faces(
     now = datetime.now(UTC).isoformat()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute("DELETE FROM faces WHERE photo_id = ?", (photo_id,))
+        old = {row["id"]: tuple(row)[1:] for row in conn.execute(
+            "SELECT id, box_x, box_y, box_w, box_h FROM faces WHERE photo_id = ?", (photo_id,)
+        )}
         for face in faces:
+            found_again = _found_again(face.box, old)
+            if found_again is not None:
+                del old[found_again]
+                conn.execute(
+                    "UPDATE faces SET box_x = ?, box_y = ?, box_w = ?, box_h = ?, score = ?,"
+                    " vector = ?, model = ? WHERE id = ?",
+                    (*face.box, face.score,
+                     np.asarray(face.vector, dtype=_VECTOR_DTYPE).tobytes(), face.model,
+                     found_again),
+                )
+                continue
             face_id = int(
                 conn.execute(
                     "INSERT INTO faces(photo_id, box_x, box_y, box_w, box_h, score, vector, model,"
@@ -150,10 +182,29 @@ def _store_faces(
                 ).lastrowid
             )
             assign_to_group(conn, face_id, threshold)
+        conn.executemany("DELETE FROM faces WHERE id = ?", [(face_id,) for face_id in old])
     except BaseException:
         conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
+
+
+def _found_again(
+    box: Sequence[float], old: dict[int, tuple[float, float, float, float]]
+) -> int | None:
+    """The id of the old face whose box overlaps `box` most, at an intersection over
+    union of `_FOUND_AGAIN_IOU` or more; None when none does."""
+    x, y, w, h = box
+    best_id: int | None = None
+    best_overlap = _FOUND_AGAIN_IOU
+    for face_id, (old_x, old_y, old_w, old_h) in old.items():
+        width = max(0.0, min(x + w, old_x + old_w) - max(x, old_x))
+        height = max(0.0, min(y + h, old_y + old_h) - max(y, old_y))
+        common = width * height
+        union = w * h + old_w * old_h - common
+        if union > 0 and common / union >= best_overlap:
+            best_id, best_overlap = face_id, common / union
+    return best_id
 
 
 class FacesDeferred(Preempted):
