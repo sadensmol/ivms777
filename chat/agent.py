@@ -794,6 +794,9 @@ def agentic_gather(
                     seen.add(pid)
                     photo_ids.append(pid)
             primed = None
+        elif prime_as_evidence and people_in_text(conn, owner_id, question).person_ids:
+            facts.append("No photos matched.")
+            primed = None
     try:
         for round_no in range(max_rounds):
             turn = _agentic_turn(client, model, messages, force=round_no == max_rounds - 1)
@@ -809,6 +812,8 @@ def agentic_gather(
                     if pid not in seen:
                         seen.add(pid)
                         photo_ids.append(pid)
+                if not ids and people_in_text(conn, owner_id, question).person_ids:
+                    facts.append("No photos matched.")
                 result = _summarise(conn, owner_id, ids)
             else:
                 result = _run_agentic_tool(
@@ -855,6 +860,10 @@ def _run_agentic_tool(
             if pid not in seen:
                 seen.add(pid)
                 photo_ids.append(pid)
+        # A named person with no photo is an answer, not a miss (§10 *Chat by person*).
+        if (not ids and isinstance(query, str) and "No photos matched." not in facts
+                and people_in_text(conn, owner_id, query).person_ids):
+            facts.append("No photos matched.")
         return _summarise(conn, owner_id, ids)
     if action == "count_photos":
         query = (turn.get("query") or "").strip()

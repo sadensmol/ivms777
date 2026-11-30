@@ -2294,10 +2294,14 @@ def create_app(settings: Settings) -> FastAPI:
                     # model: guardrails guarantees it by policy, and "find/show me
                     # photos of X" says it outright. Both license waking SigLIP
                     # first; a general question still never loads it.
+                    # A question naming a person asks for that person's photos too
+                    # (§10 *Chat by person*), whatever the model then decides.
+                    asks_photos = (is_photo_show(q)
+                                   or bool(people_in_text(ctx.conn, owner_id, q).person_ids))
                     block, grounded = agentic_gather(
                         ctx.conn, embedder, client, model, owner_id, q,
-                        prime=prefs.guardrails or is_photo_show(q),
-                        prime_as_evidence=is_photo_show(q),
+                        prime=prefs.guardrails or asks_photos,
+                        prime_as_evidence=asks_photos,
                     )
                     messages = (
                         agentic_answer_messages(q, block) if grounded

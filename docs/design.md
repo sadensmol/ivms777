@@ -2106,7 +2106,9 @@ it means nothing to the image model.
 - **Who is in it.** Each photo block of the grounding names the people recognised in it
   (`people: Anna, Bob`), so the answer can say who is in a photo.
 - **On-topic.** A question that names a person of the owner is about the library: a
-  router `none` becomes the person photo search, and guardrails never refuse it.
+  router `none` becomes the person photo search, and guardrails never refuse it. With
+  direct answers off, the fully-agentic loop gets the person's photos up front as
+  evidence (`prime_as_evidence`), whatever the model then decides.
 
 **Query text is lower-cased before SigLIP** (`search_photos`). Its text tower is
 trained on lower-case web captions and is case-sensitive in a way that misleads:
@@ -2141,7 +2143,7 @@ flowchart TB
     route -->|search_memories| mem["Memory search by name/theme (memories_for_show) · pure SQL"]
     route -->|"none & names a person"| lib
     route -->|none| gen["General answer from the model's own knowledge<br/>SigLIP NEVER LOADED — no swap at all<br/>chat is NOT photo-limited · no search"]
-    agentic["Fully-agentic loop (direct OFF)<br/>prime=guardrails: pool retrieved up front ONLY under guardrails<br/>STEP 1 — about the user's OWN photos/memories? no → answer, NO tool, NO SigLIP<br/>yes → model calls REAL tools: count_photos · list_memories · count_periods · search<br/>count_photos / search on a person's name → that person's photos<br/>search is the only SigLIP op, so it is last-resort: only to SHOW photos"] --> ground
+    agentic["Fully-agentic loop (direct OFF)<br/>prime=guardrails: pool retrieved up front ONLY under guardrails<br/>STEP 1 — about the user's OWN photos/memories? no → answer, NO tool, NO SigLIP<br/>yes → model calls REAL tools: count_photos · list_memories · count_periods · search<br/>count_photos / search on a person's name → that person's photos<br/>a question naming a person: their photos primed as evidence up front<br/>search is the only SigLIP op, so it is last-resort: only to SHOW photos"] --> ground
     lib --> ground["Answer grounded ONLY on results/facts<br/>id·date·caption·tags·EXIF·people · cite [photo:id]<br/>strict: never invent · honest-empty when none match"]
     mem --> ground
     ground --> ans["Stream SSE · temp 0 · cites render as thumbnails"]
