@@ -25,25 +25,34 @@
     };
   }
 
+  const FROM_GRID = '#from-grid';
   const grid = body.dataset.grid;
   if (grid) {
-    // Marked at mount and kept in the DOM, so a bfcache restore keeps it too.
+    // Opened from the grid: the same-origin referrer is the grid, or prev/next carried
+    // the mark here as `#from-grid` (their referrer is the previous photo). Marked at mount
+    // and kept in the DOM, so a bfcache restore keeps it; the hash is removed in place.
     if (body.dataset.fromGrid === undefined) {
-      let fromGrid = false;
+      let fromGrid = location.hash === FROM_GRID;
       try {
         const origin = new URL(document.referrer);
-        fromGrid = origin.origin === location.origin && origin.pathname === grid;
+        fromGrid = fromGrid || (origin.origin === location.origin && origin.pathname === grid);
       } catch (_) {
-        fromGrid = false;
+        // No referrer: the leaf was opened cold, unless the hash says otherwise.
       }
       body.dataset.fromGrid = fromGrid ? '1' : '';
+      if (location.hash === FROM_GRID) {
+        history.replaceState(history.state, '', location.pathname + location.search);
+      }
     }
     const close = () => {
       if (body.dataset.fromGrid) { history.back(); } else { location.replace(grid); }
     };
+    const move = (link) => {
+      location.replace(link.href + (body.dataset.fromGrid ? FROM_GRID : ''));
+    };
     const page = (selector) => {
       const link = document.querySelector(selector);
-      if (link) { location.replace(link.href); }
+      if (link) { move(link); }
     };
     document.querySelector('.share-close').addEventListener('click', (event) => {
       event.preventDefault();
@@ -52,7 +61,7 @@
     for (const link of document.querySelectorAll('.share-prev, .share-next')) {
       link.addEventListener('click', (event) => {
         event.preventDefault();
-        location.replace(link.href);
+        move(link);
       });
     }
     document.addEventListener('keydown', (event) => {

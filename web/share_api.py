@@ -28,6 +28,8 @@ from albums.share_links import (
     link_photo_ids,
     list_active_links,
     names_people,
+    people_linked_to_film,
+    people_linked_to_photos,
     revoke_link,
 )
 from feed.language import DISPLAY as FILM_LANGUAGE_DISPLAY
@@ -39,7 +41,7 @@ from web.deps import AppContext
 
 VIEWER_HEADERS = {
     "Cache-Control": "no-store",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "X-Robots-Tag": "noindex",
 }
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -47,6 +49,8 @@ NOT_A_DATE = UserMessage("The expiry is not a date. Choose a day, or leave it em
 PAST_DATE = UserMessage("The expiry is in the past. Choose today or a later day.")
 NO_ALBUM = UserMessage("This album does not exist any more. Reload the page.")
 NO_LINK = UserMessage("This link does not exist any more.")
+ALBUM_CHANGED = UserMessage(
+    "This album changed since the page was loaded. Reload the page and share it again.")
 
 
 def _expiry(text: str) -> date | None:
@@ -110,15 +114,26 @@ def register(
         by: str = Form(...),
         key: str = Form(...),
         grain: str = Form(""),
+        fingerprint: str = Form(""),
         expires_on: str = Form(""),
         show_names: str = Form(""),
     ) -> HTMLResponse:
+        """Link the album of `key` under `by`/`grain`. The card also sends the `fingerprint`
+        of the album it showed; when the album the key names now differs (the list moved:
+        an upload, a rebuild, a retelling), the answer is 409 and nothing is written."""
         ctx = context()
         owner_id = ctx.settings.owner_id
         options = LinkOptions(expires_on=_expiry(expires_on), show_names=show_names == "1")
         organizer = ORGANIZERS.get(by)
         if organizer is None:
             raise HTTPException(status_code=404, detail=NO_ALBUM)
+        albums = organizer.organize(ctx.conn, owner_id, grain or None,
+                                    language=get_ui_language(ctx.conn, owner_id))
+        album = next((found for found in albums if found.key == key), None)
+        if album is None:
+            raise HTTPException(status_code=404, detail=NO_ALBUM)
+        if fingerprint and fingerprint != album.fingerprint:
+            raise HTTPException(status_code=409, detail=ALBUM_CHANGED)
         try:
             if organizer.name == MemoriesOrganizer.name:
                 group_id = group_id_for_album_key(ctx.conn, owner_id, key)
@@ -126,18 +141,14 @@ def register(
                     raise HTTPException(status_code=404, detail=NO_ALBUM)
                 link = create_memory_link(ctx.conn, owner_id, group_id, options, now())
             else:
-                albums = organizer.organize(ctx.conn, owner_id, grain or None,
-                                            language=get_ui_language(ctx.conn, owner_id))
-                album = next((found for found in albums if found.key == key), None)
-                if album is None:
-                    raise HTTPException(status_code=404, detail=NO_ALBUM)
                 link = create_album_link(ctx.conn, owner_id, album, options, now())
         except ShareExpiryInPast as error:
             raise HTTPException(status_code=400, detail=PAST_DATE) from error
         except ShareTargetNotFound as error:
             raise HTTPException(status_code=404, detail=NO_ALBUM) from error
         return templates.TemplateResponse(
-            request, "_share_created.html", {"url": link_url(request, link)}
+            request, "_share_created.html",
+            {"url": link_url(request, link), "title": link.title},
         )
 
     @app.get("/shares", response_class=HTMLResponse)
@@ -167,8 +178,26 @@ def register(
         return ids
 
     def hides_names(link: ShareLink, texts: list[str]) -> bool:
+        """With names off: whether these texts may name a person. First by person ids — a
+        memory with a named face on any of its photos — then, for text no id is linked to,
+        by the names themselves (design §3.2)."""
+        if link.show_names:
+            return False
         ctx = context()
-        return not link.show_names and names_people(ctx.conn, ctx.settings.owner_id, texts)
+        owner_id = ctx.settings.owner_id
+        if link.kind == "memory" and people_linked_to_photos(ctx.conn, owner_id,
+                                                             photo_ids(link)):
+            return True
+        return names_people(ctx.conn, owner_id, texts)
+
+    def film_hides_names(link: ShareLink, film: Presentation) -> bool:
+        if link.show_names:
+            return False
+        ctx = context()
+        return (people_linked_to_film(ctx.conn, ctx.settings.owner_id, film.timeline,
+                                      film.decisions)
+                or hides_names(link, [link.title, link.description,
+                                      *_film_words(film.timeline)]))
 
     def films(link: ShareLink) -> dict[str, Presentation]:
         """The ready films a viewer of a memory link may play, by language."""
@@ -178,8 +207,7 @@ def register(
         for language in FILM_LANGUAGES:
             film = read_presentation(context().conn, link.group_id, language)
             if (film is None or film.status != "ready" or film.narration_key is None
-                    or hides_names(link, [link.title, link.description,
-                                          *_film_words(film.timeline)])):
+                    or film_hides_names(link, film)):
                 continue
             found[language] = film
         return found

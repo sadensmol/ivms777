@@ -8,7 +8,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex">
-    <meta name="referrer" content="no-referrer">
+    <meta name="referrer" content="same-origin">
     {% set heading = title if title is not none else (t("Shared memory") if kind == "memory" else t("Shared album")) %}
     <title>{{ heading }}</title>
     <link rel="stylesheet" href="/static/share.css?v={{ static_v('share.css') }}">

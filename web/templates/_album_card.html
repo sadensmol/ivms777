@@ -28,6 +28,7 @@
           <input type="hidden" name="by" value="{{ share_by }}">
           <input type="hidden" name="grain" value="{{ share_grain }}">
           <input type="hidden" name="key" value="{{ album.key }}">
+          <input type="hidden" name="fingerprint" value="{{ album.fingerprint }}">
           <label>{{ t("Expires on (empty: never)") }} <input type="date" name="expires_on"></label>
           <label><input type="checkbox" name="show_names" value="1"> {{ t("Show people's names") }}</label>
           <button type="submit">{{ t("Create link") }}</button>

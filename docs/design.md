@@ -262,7 +262,11 @@ exactly its own pages and nothing else of the app.
 - **Made by the owner** from the **Share…** block of an Organize card (§13): an optional
   expiry date and one option, **Show people's names** (off by default). The server works
   out the target from the principle, grain and album key itself; it never takes photo
-  ids from the browser.
+  ids from the browser. Album keys are list positions that move (an upload, a rebuild,
+  a retelling), so the card also sends the **fingerprint** of what it showed — the
+  album's title and photo ids in order — and Share answers 409 "This album changed…"
+  and writes nothing when the album the key names now differs. The answer names the
+  linked title beside the URL.
 - **The token** is 32 bytes from the OS random source (`secrets.token_urlsafe(32)`), 43
   URL-safe characters, unique per link. It is stored as it is, so the owner can copy a
   link again from `/shares`; whoever can read the database already holds every photo.
@@ -282,20 +286,35 @@ exactly its own pages and nothing else of the app.
   every `/s/<token>` route answers the same 404 "not found" and sends no photo.
   `/shares` lists only active links.
 - **What a viewer sees.** The title, the description, the films and the photos — the
-  derived JPEG previews only, which carry no EXIF. Never a source path, GPS
-  coordinates, EXIF, a caption, faces, notes or any owner control, and no link or
-  fetch outside `/s/<token>` and `/static/`. Place names in album titles are shown;
-  they are not coordinates (§11). With **Show people's names** off, a title or
-  description that names one of the owner's people becomes "Shared memory" / "Shared
-  album", and a film whose words name one is not offered: spoken words cannot be
-  edited. The match fails closed: the exact name always counts, case-blind and with
-  "ё" read as "е", and so do its case and possessive forms — a final vowel replaced
-  ("Маша" → "Маши", "Андрей" → "Андрея"), a fleeting vowel dropped ("Павел" → "Павла",
-  "Лев" → "Льва"), "Пётр" → "Петра", "Anna's". Other letters after it make another word
-  ("Ann" is not in "Annual"). A diminutive ("Машенька") is not caught. The shared pages load no script
-  that calls an owner route: the player's text lookup comes with `share.js`, not
-  `i18n.js`. The pages read in the owner's UI language (§13.2). Every `/s/` answer sends
-  `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`.
+  derived JPEG previews only, whose bytes carry no EXIF. Never a source path, GPS
+  coordinates, a caption, faces, notes or any owner control, and no link or fetch
+  outside `/s/<token>` and `/static/`. Album texts keep what Organize shows: a place
+  name (not coordinates, §11) and a camera name (a camera album's title, a date album's
+  "mostly X-T5").
+- **People's names.** With **Show people's names** off, a person is kept out in two
+  layers, both failing closed (over-hiding is accepted):
+  1. **By person id.** A memory with a face attached to a person on any of its photos
+     shows "Shared memory" and no description, and offers no film. A film is also
+     withheld when its build could have given the story pass a person's name: a named
+     face on one of its shots, a saved voice that tells or speaks it, or a saved voice
+     offered to its cast. Ids survive a rename, a nickname or another spelling.
+  2. **By name**, for text no id is linked to (an album's snapshot, a memory typed with a
+     name but no named face, a film's words): a title or description that names one of
+     the owner's people becomes "Shared memory" / "Shared album", and a film whose words
+     name one is not offered — spoken words cannot be edited. The exact stored name and
+     each part of it ("Anna Smith" → "Anna", "Smith"; brackets and hyphens split too)
+     count, case-blind and with "ё" read as "е", with their case and possessive forms: a
+     final vowel replaced ("Маша" → "Маши", "Андрей" → "Андрея"), a fleeting vowel
+     dropped ("Павел" → "Павла", "Лев" → "Льва"), "Пётр" → "Петра", a possessive
+     adjective ("Машин", "Сашиной", "Ивановой"), "Anna's". Other letters after it make
+     another word ("Ann" is not in "Annual"). Limit: in text no id covers, a diminutive
+     ("Машенька") or another spelling ("Masha" for "Маша") is not caught.
+- **Pages and headers.** The shared pages load no script that calls an owner route: the
+  player's text lookup comes with `share.js`, not `i18n.js`. The pages read in the
+  owner's UI language (§13.2). Every `/s/` answer sends `Cache-Control: no-store`,
+  `Referrer-Policy: same-origin` and `X-Robots-Tag: noindex`: the token never goes to
+  another site, and the photo leaf can still tell that it was opened from its grid, so
+  close runs `history.back()` (§13.1).
 - **Limits.** Anyone who has the URL can view until it expires or is revoked; there is
   no password and no view count. A deploy behind a password **proxy** must let `/s/`
   and `/static/` through, or a viewer cannot open the link. Expiry is in UTC, not the
@@ -3695,9 +3714,10 @@ that the six top-level links swap without re-rendering the nav. The routes:
   album), its expiry (never, or the last valid date) and its URL, with **Revoke** — a
   POST answered in place with the rows, no history entry. Each Organize card (not a
   chat card) carries a closed **Share…** block: an expiry date, **Show people's names**
-  (unchecked) and **Create link**, an htmx POST to `/shares` answered in place with the
-  new URL; a refusal (a date in the past or not a date, 400; an unknown album, 404)
-  shows its reason there and writes nothing.
+  (unchecked) and **Create link**, an htmx POST to `/shares` with the card's album
+  fingerprint, answered in place with the linked title and the new URL; a refusal (a
+  date in the past or not a date, 400; an unknown album, 404; an album that changed
+  since the page loaded, 409) shows its reason there and writes nothing.
 - **`/s/<token>`** — the viewer's shared page (§3.2), with no app shell and no account:
   the title, the description, for a memory link the film of the chosen ready language
   (`?lang=`, the others offered as links) behind a **▶ Play film** button that opens it

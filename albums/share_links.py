@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
 from albums.base import Album
+from ingest.people import people_in_photos
 
 TOKEN_BYTES = 32
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
@@ -192,17 +193,47 @@ def link_photo_ids(conn: sqlite3.Connection, link: ShareLink) -> list[int]:
     return [int(row["photo_id"]) for row in conn.execute(query, (target,))]
 
 
+def people_linked_to_photos(
+    conn: sqlite3.Connection, owner_id: int, photo_ids: Iterable[int]
+) -> bool:
+    """Whether a face on any of these photos is attached to one of the owner's people."""
+    return bool(people_in_photos(conn, owner_id, list(photo_ids)))
+
+
+def people_linked_to_film(
+    conn: sqlite3.Connection, owner_id: int, timeline: dict, decisions: dict | None
+) -> bool:
+    """Whether the film's build could have given a person's name to its story pass: a
+    named face on one of its shots, a saved voice telling the story or speaking, or a
+    saved voice offered to the cast (a saved voice is a person's own voice). A film with no
+    record of its build answers only by its shots."""
+    shots = [shot.get("photo_id") for shot in timeline.get("shots") or []
+             if isinstance(shot, dict)]
+    if people_linked_to_photos(conn, owner_id, [pid for pid in shots if isinstance(pid, int)]):
+        return True
+    record = decisions or {}
+    if (record.get("story") or {}).get("teller") or (record.get("voice") or {}).get("saved"):
+        return True
+    offered = set((record.get("cast") or {}).get("offered") or [])
+    if not offered:
+        return False
+    saved = {row["name"] for row in conn.execute(
+        "SELECT name FROM saved_voices WHERE owner_id = ?", (owner_id,))}
+    return bool(offered & saved)
+
+
 def names_people(conn: sqlite3.Connection, owner_id: int, texts: Iterable[str]) -> bool:
     """Whether any text names one of the owner's people, case-blind and with "ё" read as
-    "е". Fails closed: the exact name always counts, and so do its case and possessive
-    forms ("Маша" → "Маши"; "Андрей" → "Андрея"; "Павел" → "Павла"; "Лев" → "Льва";
-    "Пётр" → "Петра"; "Anna's"). Other letters after the name make another word ("Ann" is
-    not in "Annual")."""
+    "е" — the second layer, for text no person id is linked to. Fails closed: the exact
+    name and each part of it ("Anna Smith" → "Anna", "Smith") always count, and so do their
+    case and possessive forms ("Маша" → "Маши", "Машин", "Сашиной"; "Андрей" → "Андрея";
+    "Павел" → "Павла"; "Лев" → "Льва"; "Пётр" → "Петра"; "Иван" → "Ивановой"; "Anna's").
+    Other letters after a name make another word ("Ann" is not in "Annual")."""
     forms = [
         form
         for row in conn.execute("SELECT name FROM people WHERE owner_id = ?", (owner_id,))
-        if row["name"].strip()
-        for form in _name_forms(_fold(row["name"].strip()))
+        for name in _name_parts(_fold(row["name"]))
+        for form in _name_forms(name)
     ]
     if not forms:
         return False
@@ -221,21 +252,35 @@ _ENDINGS = tuple(sorted(
     key=lambda ending: (-len(ending), ending),
 ))
 _ENDING = f"(?:{'|'.join(_ENDINGS)})?(?:['’]s)?"
+# A Russian possessive adjective made from a name ("Машин", "Сашиной", "Ивановой").
+_POSSESSIVE = "(?:ин|ын|ов|ев)(?:ого|ому|ыми|ими|ой|ую|ым|ом|ых|ая|ое|ые|а|о|ы|у)?"
 # The vowel that drops before a name's last consonant in its case forms ("Павел" → "Павла").
 _FLEETING_VOWELS = "ео"
+# What separates the parts of a stored name: spaces, hyphens and brackets.
+_NAME_SEPARATORS = re.compile(r"[\s\-‐–—()\[\]{}]+")
+_SHORTEST_PART = 2
 
 
 def _fold(text: str) -> str:
     return text.replace("ё", "е").replace("Ё", "Е")
 
 
+def _name_parts(name: str) -> list[str]:
+    """The whole stored name and each part of it with at least two letters."""
+    whole = name.strip()
+    parts = [part for part in _NAME_SEPARATORS.split(whole)
+             if sum(ch.isalpha() for ch in part) >= _SHORTEST_PART]
+    return list(dict.fromkeys([whole, *parts])) if whole else parts
+
+
 def _name_forms(name: str) -> list[str]:
     """The regex alternatives that match `name` in running text: the name itself, its stem
     without a final vowel, and its stem without a fleeting vowel ("Лев" → "Льв"), each with
-    an optional ending."""
-    forms = [f"{re.escape(name)}{_ENDING}"]
+    an optional case ending, and the name or stem as a possessive adjective."""
+    bases = [name]
     if len(name) > 2 and name[-1].lower() in _FINAL_VOWELS:
-        forms.append(f"{re.escape(name[:-1])}{_ENDING}")
+        bases.append(name[:-1])
+    forms = [f"{re.escape(base)}{ending}" for base in bases for ending in (_ENDING, _POSSESSIVE)]
     last = name[-1]
     if len(name) > 2 and name[-2].lower() in _FLEETING_VOWELS and last.isalpha() \
             and last.lower() not in _FINAL_VOWELS:

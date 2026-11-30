@@ -775,8 +775,10 @@ and Esc/backdrop/× just closes it.
   album), the expiry (never, or the last valid date, `YYYY-MM-DD`), the link URL in a
   read-only field, and **Revoke** (`hx-post="/shares/<id>/revoke"`, answered with the
   rows in place). Every Organize card has a closed **Share…** block — expiry date, **Show
-  people's names** (unchecked), **Create link** — an htmx POST to `/shares` that shows
-  the new URL, or the refusal's reason, under the form.
+  people's names** (unchecked), **Create link** — an htmx POST to `/shares` with the
+  album's `fingerprint` (title + photo ids), that shows the linked title and the new URL,
+  or the refusal's reason (409 when the album changed since the page loaded), under the
+  form.
 - `/s/<token>` — the viewer's shared page, with no app shell (`share.html`, `share.css`):
   title, description, for a memory link a **▶ Play film** button (and one link per other
   ready language) that opens the film player over the page, then the photo grid.

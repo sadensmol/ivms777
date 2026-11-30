@@ -1,3 +1,3 @@
 {# The answer to a card's Share form (design §13): the new link, ready to copy. #}
-<span class="share-created">{{ t("Link created. Copy it:") }}
+<span class="share-created">{{ t("Link to «{title}» created. Copy it:", title=title) }}
   <input class="share-url" type="text" readonly value="{{ url }}" aria-label="{{ t("Link") }}"></span>
