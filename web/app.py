@@ -1743,7 +1743,7 @@ def create_app(settings: Settings) -> FastAPI:
             except ValueError:
                 pass
             if stack is not None:
-                return {"ids": list(stack.photo_ids),
+                return {"ids": list(stack.photo_ids), "stack_id": stack.stack_id,
                         "title": translate_plural(language, "Stack of {count} photo",
                                                   "Stack of {count} photos",
                                                   len(stack.photo_ids)),
@@ -1804,6 +1804,10 @@ def create_app(settings: Settings) -> FastAPI:
         # which collection's members the similar strip must exclude (§13).
         collection = _photo_context(ctx_param, params)
         ids = collection["ids"]
+        if ctx_param and ctx_param.startswith("stack:") and "stack_id" not in collection:
+            # The stack is gone: the photo is a plain library leaf, with no collage and
+            # no stale ctx carried on (§6.3, §13.1).
+            ctx_param = None
         if photo_id not in ids:
             ids = _ordered_ids({})
             collection = {"title": translate(ui_language(), "Library"), "description": None,
@@ -1955,7 +1959,7 @@ def create_app(settings: Settings) -> FastAPI:
 
         keep = {
             k: v for k, v in params.items()
-            if k == "ctx" or k.startswith(("f_", "n_", "t_"))
+            if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
             or k in ("q", "sort", "dupes", "date_from", "date_to", "planned")
         }
         return templates.TemplateResponse(
