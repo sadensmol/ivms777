@@ -126,6 +126,13 @@ from search.facets import (
     facet_counts,
     parse_filters,
 )
+from search.people import (
+    only_filler,
+    people_in_text,
+    person_filter,
+    person_photo_counts,
+    person_where,
+)
 from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
@@ -427,16 +434,19 @@ def create_app(settings: Settings) -> FastAPI:
     register_people_api(app, context, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
-        # EXIF facets AND model tags AND date range AND the optional dupes flag.
+        # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.
         facet_where, facet_params = build_where(parse_filters(params))
         tags_where, tags_params = tag_where(
             parse_tag_filters(params), ctx.settings.tag_score_min
         )
         date_frag, date_params = date_where(params)
-        where = facet_where + tags_where + date_frag
+        person_frag, person_params = person_where(
+            person_filter(ctx.conn, ctx.settings.owner_id, params)
+        )
+        where = facet_where + tags_where + date_frag + person_frag
         if params.get("dupes"):
             where += DUPES_ONLY
-        return where, [*facet_params, *tags_params, *date_params]
+        return where, [*facet_params, *tags_params, *date_params, *person_params]
 
     def _rows_in_order(ctx: AppContext, page_ids: list[int]) -> list:
         placeholders = ", ".join("?" for _ in page_ids)
@@ -491,7 +501,7 @@ def create_app(settings: Settings) -> FastAPI:
             key: ",".join(request.query_params.getlist(key)) for key in request.query_params
         }
 
-    KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned")
+    KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned", "person")
 
     def _query_string(params: dict[str, str]) -> str:
         keep = {
@@ -505,7 +515,7 @@ def create_app(settings: Settings) -> FastAPI:
         # and keeps everything else (incl. planned=1), so nothing re-plans.
         def without(name: str, value: str | None = None) -> str:
             keep = dict(params)
-            if value is not None:  # multi-value f_/t_: drop just this one value
+            if value is not None:  # multi-value f_/t_/person: drop just this one value
                 rest = [v for v in keep[name].split(",") if v and v != value]
                 keep[name] = ",".join(rest) if rest else None
                 if keep[name] is None:
@@ -523,9 +533,21 @@ def create_app(settings: Settings) -> FastAPI:
             shown = translate(language, name, context="filter name")
             return f"{shown}: {value}"
 
+        ctx = context()
+        people = {
+            row["id"]: row["name"]
+            for row in ctx.conn.execute(
+                "SELECT id, name FROM people WHERE owner_id = ?", (ctx.settings.owner_id,)
+            )
+        }
         chips: list[dict] = []
         for name, raw in params.items():
-            if name.startswith(("f_", "t_")):
+            if name == "person":
+                for person_id in person_filter(ctx.conn, ctx.settings.owner_id, params):
+                    shown = translate(language, "Person")
+                    chips.append({"label": f"{shown}: {people[person_id]}",
+                                  "remove": without(name, str(person_id))})
+            elif name.startswith(("f_", "t_")):
                 for value in raw.split(","):
                     if value:
                         shown = (tag_label(language, value) if name.startswith("t_")
@@ -548,6 +570,10 @@ def create_app(settings: Settings) -> FastAPI:
             ]
             groups.append({"title": title, "entries": [e for e in entries if e["values"]]})
         return [group for group in groups if group["entries"]]
+
+    def _people_sidebar() -> list:
+        ctx = context()
+        return person_photo_counts(ctx.conn, ctx.settings.owner_id)
 
     def _tag_sidebar() -> list[dict]:
         ctx = context()
@@ -603,12 +629,22 @@ def create_app(settings: Settings) -> FastAPI:
         if query and not params.get("planned"):
             # Plan the free-text query once, then redirect to the materialized
             # filter params (§9.1). From there the page is param-driven and chips
-            # are removable without re-planning.
+            # are removable without re-planning. The owner's people names are taken
+            # out first, with no model, and become the person filter.
             ctx = context()
+            named = people_in_text(ctx.conn, ctx.settings.owner_id, query)
+            person = ",".join(str(person_id) for person_id in named.person_ids)
+            if person and only_filler(named.rest):
+                return RedirectResponse(
+                    "/library?" + urlencode({"person": person}), status_code=303
+                )
+            text = named.rest if person else query
             client, _ = ctx.settings.build_inference_client()
-            spec = plan(client, planner_model(), query,
+            spec = plan(client, planner_model(), text,
                         list(vocab.dimensions))
-            target = spec_to_params(spec, query=query, dimensions=list(vocab.dimensions))
+            target = spec_to_params(spec, query=text, dimensions=list(vocab.dimensions))
+            if person:
+                target["person"] = person
             return RedirectResponse("/library?" + urlencode(target), status_code=303)
         rows = fetch_page(0, params)
         return templates.TemplateResponse(
@@ -620,6 +656,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "page_size": context().settings.page_size,
                 "query": _query_string(params),
                 "sidebar": _sidebar(),
+                "people_sidebar": _people_sidebar(),
                 "tag_sidebar": _tag_sidebar(),
                 "chips": parsed_chips(params, ui_language()),
                 "active": params,
@@ -1948,7 +1985,7 @@ def create_app(settings: Settings) -> FastAPI:
         keep = {
             k: v for k, v in params.items()
             if k == "ctx" or k.startswith(("f_", "n_", "t_"))
-            or k in ("q", "sort", "dupes", "date_from", "date_to", "planned")
+            or k in KEEP_KEYS
         }
         return templates.TemplateResponse(
             request,
@@ -2201,6 +2238,14 @@ def create_app(settings: Settings) -> FastAPI:
                 decision = None
                 if prefs.guardrails or prefs.direct_answers:
                     decision = route(client, model, q)
+                # A question naming one of the owner's people is about the library
+                # (§10 *Chat by person*): never refused, and a `none` route searches
+                # that person's photos. The photo search reads the whole question,
+                # because the router's short query can drop the name.
+                if (decision is not None
+                        and decision["tool"] in ("none", "search_library")
+                        and people_in_text(ctx.conn, owner_id, q).person_ids):
+                    decision = {"tool": "search_library", "query": q}
                 # Guardrails ON (§10): a message the router sends to `none` is off-topic —
                 # refuse with a fixed redirect, no generation, no search. Opt-in; off by
                 # default so chat stays a general assistant. App-specific questions (counts,
@@ -2249,10 +2294,14 @@ def create_app(settings: Settings) -> FastAPI:
                     # model: guardrails guarantees it by policy, and "find/show me
                     # photos of X" says it outright. Both license waking SigLIP
                     # first; a general question still never loads it.
+                    # A question naming a person asks for that person's photos too
+                    # (§10 *Chat by person*), whatever the model then decides.
+                    asks_photos = (is_photo_show(q)
+                                   or bool(people_in_text(ctx.conn, owner_id, q).person_ids))
                     block, grounded = agentic_gather(
                         ctx.conn, embedder, client, model, owner_id, q,
-                        prime=prefs.guardrails or is_photo_show(q),
-                        prime_as_evidence=is_photo_show(q),
+                        prime=prefs.guardrails or asks_photos,
+                        prime_as_evidence=asks_photos,
                     )
                     messages = (
                         agentic_answer_messages(q, block) if grounded

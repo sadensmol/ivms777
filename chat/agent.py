@@ -9,6 +9,7 @@ from embedding.caption_text import embed_caption_texts
 from embedding.vectors import l2_normalize
 from inference.client import InferenceClient
 from search.keyword import keyword_search
+from search.people import NamedPeople, only_filler, people_in_text, photos_of_people
 from search.planner import plan, spec_to_params
 from search.rerank import rerank
 from search.retriever import Query, _hard_filter, candidates
@@ -130,8 +131,31 @@ def search_library(
     conn: sqlite3.Connection, embedder: Embedder, owner_id: int, query: str, *, k: int = 12
 ) -> list[int]:
     """The photo-finder tool: SigLIP **image↔text** retrieval (query text vs each
-    photo's image embedding) — `search_photos`, best first. No captions (plan 17)."""
-    return search_photos(conn, embedder, owner_id, query, k=k)
+    photo's image embedding) — `search_photos`, best first. No captions (plan 17).
+
+    A query that names the owner's people searches only their photos (§10 *Chat by
+    person*): the SigLIP hits for the rest of the query first, cut by the core's hard
+    filter, then their newest photos. A name never reaches SigLIP, and names with only
+    photo words left never wake it."""
+    named = people_in_text(conn, owner_id, query)
+    if not named.person_ids:
+        return search_photos(conn, embedder, owner_id, query, k=k)
+    pool = photos_of_people(conn, owner_id, named.person_ids)
+    if not pool:
+        return []
+    first: list[int] = []
+    if not only_filler(named.rest):
+        hits = search_photos(conn, embedder, owner_id, named.rest, k=200)
+        person = ",".join(str(person_id) for person_id in named.person_ids)
+        first = _hard_filter(conn, owner_id, {"person": person}, hits)
+    shown = set(first)
+    return [*first, *(pid for pid in pool if pid not in shown)][:k]
+
+
+def _only_people(conn: sqlite3.Connection, owner_id: int, text: str) -> NamedPeople | None:
+    """The people `text` names when it names nothing else, or None."""
+    named = people_in_text(conn, owner_id, text)
+    return named if named.person_ids and only_filler(named.rest) else None
 
 
 def search_memories(conn: sqlite3.Connection, owner_id: int, query: str) -> list[dict]:
@@ -453,6 +477,10 @@ def direct_answer(conn: sqlite3.Connection, owner_id: int, question: str) -> str
         n, _ = count_periods(conn, owner_id, grain)
         return f"Your photos span {n} {grain if n == 1 else grain + 's'}."
     subject = _count_subject(question)
+    named = _only_people(conn, owner_id, subject) if subject else None
+    if named is not None:
+        n = len(photos_of_people(conn, owner_id, named.person_ids))
+        return f"You have {n} photo(s) of {' and '.join(named.names)}."
     if subject and not re.search(r"\b(photo|image|picture|librar|total|memor)\b", subject, re.IGNORECASE):
         n = count_photos(conn, owner_id, subject)
         return f"You have {n} photo(s) matching “{subject}”."
@@ -466,7 +494,11 @@ def count_photos(conn: sqlite3.Connection, owner_id: int, query: str) -> int:
     """How many photos match `query` — a real keyword (FTS) count over captions
     and tags, never a top-k KNN dump. An empty query or "all" answers the total
     photo count (§10) — this is what fixes chat confabulating a total from the
-    handful of retrieved candidates."""
+    handful of retrieved candidates. A query of only the owner's people names counts
+    the photos that hold every one of them (§10 *Chat by person*)."""
+    named = _only_people(conn, owner_id, query)
+    if named is not None:
+        return len(photos_of_people(conn, owner_id, named.person_ids))
     q = query.strip().lower()
     if not q or q == "all":
         return conn.execute(
@@ -738,12 +770,18 @@ def agentic_gather(
     # every message, so a general question would be answered as if photos mattered.
     primed: list[int] | None = None
     if prime:
+        named = people_in_text(conn, owner_id, question)
         try:
-            scored = search_photos_scored(conn, embedder, owner_id, question, k=10)
+            if named.person_ids:
+                # A person's photos carry no image-match strength to show (§10).
+                primed = search_library(conn, embedder, owner_id, question, k=10)
+            else:
+                scored = search_photos_scored(conn, embedder, owner_id, question, k=10)
+                primed = [pid for pid, _ in scored]
+                strengths.update(dict(scored))
         except Exception:  # noqa: BLE001 — priming is an optimisation, never a requirement
-            scored = []
-        primed = [pid for pid, _ in scored]
-        strengths.update(dict(scored))
+            # A failed image search is not "no photos": a person's photos need no model.
+            primed = photos_of_people(conn, owner_id, named.person_ids)[:10]
         if prime_as_evidence and primed:
             # The question SAID "show me photos of X", so the retrieved photos are
             # the answer — they must not wait for the model to ask for them. Asked
@@ -757,6 +795,9 @@ def agentic_gather(
                 if pid not in seen:
                     seen.add(pid)
                     photo_ids.append(pid)
+            primed = None
+        elif prime_as_evidence and named.person_ids:
+            facts.append("No photos matched.")
             primed = None
     try:
         for round_no in range(max_rounds):
@@ -773,6 +814,8 @@ def agentic_gather(
                     if pid not in seen:
                         seen.add(pid)
                         photo_ids.append(pid)
+                if not ids and people_in_text(conn, owner_id, question).person_ids:
+                    facts.append("No photos matched.")
                 result = _summarise(conn, owner_id, ids)
             else:
                 result = _run_agentic_tool(
@@ -811,7 +854,7 @@ def _run_agentic_tool(
     if action == "search":
         query = turn.get("query")
         ids = (
-            search_photos(conn, embedder, owner_id, query, k=10)
+            search_library(conn, embedder, owner_id, query, k=10)
             if isinstance(query, str) and query
             else []
         )
@@ -819,6 +862,10 @@ def _run_agentic_tool(
             if pid not in seen:
                 seen.add(pid)
                 photo_ids.append(pid)
+        # A named person with no photo is an answer, not a miss (§10 *Chat by person*).
+        if (not ids and isinstance(query, str) and "No photos matched." not in facts
+                and people_in_text(conn, owner_id, query).person_ids):
+            facts.append("No photos matched.")
         return _summarise(conn, owner_id, ids)
     if action == "count_photos":
         query = (turn.get("query") or "").strip()
