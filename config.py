@@ -165,6 +165,11 @@ class Settings(BaseSettings):
     # nomic text embedder can be dropped from the resident set entirely (§8.1).
     similar_use_captions: bool = True
 
+    # Near-duplicate stacks (§6.3): the lowest image cosine and the longest capture-time gap
+    # at which two photos join one stack. 0.92 is the film's "unmistakably alike" bar.
+    stack_min_cosine: float = Field(default=0.92, ge=0.5, le=1.0)
+    stack_max_gap_seconds: float = Field(default=60.0, gt=0.0, le=3600.0)
+
     # Face groups (§6, §8). The lowest cosine similarity at which a new face joins a
     # group; None means the face model's declared `match_threshold` (`models/catalog.py`).
     face_match_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
