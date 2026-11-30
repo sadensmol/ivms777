@@ -1743,7 +1743,7 @@ def create_app(settings: Settings) -> FastAPI:
             except ValueError:
                 pass
             if stack is not None:
-                return {"ids": list(stack.photo_ids), "stack_id": stack.stack_id,
+                return {"ids": list(stack.photo_ids),
                         "title": translate_plural(language, "Stack of {count} photo",
                                                   "Stack of {count} photos",
                                                   len(stack.photo_ids)),
@@ -1782,6 +1782,7 @@ def create_app(settings: Settings) -> FastAPI:
             }
         query = params.get("q", "").strip()
         return {
+            "is_library": True,
             # Prev/next steps over the tiles, exactly as the grid shows them (§6.3).
             "ids": [tile.photo_id for tile in _tiles(params)],
             "title": (translate(language, "Search: {query}", query=query) if query
@@ -1804,9 +1805,10 @@ def create_app(settings: Settings) -> FastAPI:
         # which collection's members the similar strip must exclude (§13).
         collection = _photo_context(ctx_param, params)
         ids = collection["ids"]
-        if ctx_param and ctx_param.startswith("stack:") and "stack_id" not in collection:
-            # The stack is gone: the photo is a plain library leaf, with no collage and
-            # no stale ctx carried on (§6.3, §13.1).
+        if ctx_param not in (None, "library") and collection.get("is_library"):
+            # The collection the ctx names is gone (a rebuilt memory, a renumbered stack):
+            # the photo is a plain library leaf, with no collage, no dead ctx carried on
+            # its links, and close back to the library (§13.1).
             ctx_param = None
         if photo_id not in ids:
             ids = _ordered_ids({})
