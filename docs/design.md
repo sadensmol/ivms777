@@ -2235,6 +2235,15 @@ the agent's; the pooling only bounds context, and its expand tools route through
 one retriever core (§9.2). **Step-by-step mechanics, tools, and persistence are in
 [`docs/memories.md`](memories.md).**
 
+**Each memory is written in English and in Russian.** The agent writes the title and
+description in English. One more model call, through the models service, then writes
+the memory's Russian title and description from them, and the memory stores them with
+its settings (`params.texts.ru`). A failed or unusable call keeps the memory, in English
+only, and logs a warning that names it. Retelling one memory writes both again; a
+Russian text the retelling could not write reads in English. The film page shows them
+in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
+the stage-2 plan keep the English title and description.
+
 **Memory composition flow.** The agent decides every membership; heuristics only
 bound context. Runs only over processed photos.
 
@@ -2246,7 +2255,7 @@ flowchart TB
     lib --> themes["3 · Discover themes (AGENT + RAG)<br/>propose thread → retrieve candidates → curate"]
     events --> recon["4 · Reconcile (AGENT)<br/>dedupe, merge fragments, final titles/covers<br/>keeps event⇆theme overlap"]
     themes --> recon
-    recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at"]
+    recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
 ```
 
@@ -3706,7 +3715,8 @@ the photos are named there.
 
 Every fixed text the app shows exists in **English** (the default) and **Russian**:
 page titles, the nav, headings, buttons, labels, placeholders, hints, tooltips, empty
-states, confirmations, progress lines, the resource bar, the text the page scripts
+states, confirmations, progress lines (a job's stage with its countdown or its take
+count), the resource bar, the text the page scripts
 build, the HTML fragments and the refusals the server sends, the Organize principle and
 grain names, the date album titles and descriptions ("Март 2024", "5 мар. 2024",
 "2 фотографии"), the facet, dimension and tag names of the library, and the slot titles,
@@ -3744,8 +3754,12 @@ blurbs and model notes of Settings. Counts take the Russian plural forms (1 фо
 - **Display only for data the app filters on:** tag labels, dimension and facet names
   are translated where they are shown; forms, links and URLs keep the English values, so
   a filter URL means the same in both languages.
+- **The memory title and description on the film page follow the film's language**
+  (§11, §11.1): `/feed/{key}?lang=ru` shows the Russian title and description the memory
+  build wrote, and the English ones when the memory has none yet. Everywhere else — the
+  Organize grid, chat memory search, the stage-2 plan — the memory text stays English.
 - **Not translated:** text a model wrote (photo titles and descriptions, memory titles
-  and descriptions, chat answers, narration — the film has its own language), text the
+  and descriptions outside the film page, chat answers, narration — the film has its own language), text the
   owner typed (names, notes), data (EXIF values, cameras, places, model names), errors a
   job stored in the database, and the stage-2 plan document: `ivms777-plan.json` and the
   folder names it gives stay English whatever the UI language (§12), so `ivms777-sync`

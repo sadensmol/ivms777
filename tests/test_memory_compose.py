@@ -66,7 +66,8 @@ def test_the_agent_can_request_context_then_answer(conn):
     memory = compose_memory(conn, client, "planner", 1, Candidate([1, 2, 3]),
                             signature="s", max_rounds=3)
     assert memory is not None
-    assert len(client.calls) == 2  # one expand round, then the answer
+    # one expand round, the answer, then the memory's Russian text (§11)
+    assert len(client.calls) == 3
 
 
 def test_a_drop_list_that_would_empty_a_kept_memory_is_ignored(conn):
