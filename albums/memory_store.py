@@ -1,8 +1,15 @@
 import json
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+
+
+@dataclass(frozen=True)
+class MemoryText:
+    title: str
+    description: str
 
 
 @dataclass(frozen=True)
@@ -15,6 +22,33 @@ class Memory:
     # Stage 2 gives the file to the event and makes a theme a description-only
     # folder (§12), so the kind has to survive the round-trip through `params`.
     kind: str = "event"
+    # The title and description in each film language other than English (§11.1).
+    texts: Mapping[str, MemoryText] = field(default_factory=dict)
+
+
+def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:
+    """The memory's title and description in `language`, else the English ones.
+
+    A memory built before it had texts in other languages has none, so it reads in
+    English. Raises LookupError when `group_id` is not a memory."""
+    row = conn.execute(
+        "SELECT name, COALESCE(description, '') AS description, params FROM groups"
+        " WHERE id = ? AND kind = 'memory'",
+        (group_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no memory {group_id}")
+    stored = json.loads(row["params"] or "{}").get("texts", {}).get(language)
+    if isinstance(stored, dict):
+        title, description = stored.get("title"), stored.get("description")
+        if isinstance(title, str) and isinstance(description, str):
+            return MemoryText(title=title, description=description)
+    return MemoryText(title=row["name"], description=row["description"])
+
+
+def _params_texts(texts: Mapping[str, MemoryText]) -> dict[str, dict[str, str]]:
+    return {language: {"title": text.title, "description": text.description}
+            for language, text in texts.items()}
 
 
 def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
@@ -61,8 +95,10 @@ def replace_memories(conn: sqlite3.Connection, owner_id: int, memories: list[Mem
             cursor = conn.execute(
                 "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
                 f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
-                (owner_id, memory.title, memory.description,
-                 json.dumps({"signature": memory.signature, "kind": memory.kind})),
+                (owner_id, memory.title, memory.description, json.dumps(
+                    {"signature": memory.signature, "kind": memory.kind}
+                    | ({"texts": _params_texts(memory.texts)} if memory.texts else {}),
+                    ensure_ascii=False)),
             )
             group_id = int(cursor.lastrowid)
             conn.execute(
@@ -92,9 +128,18 @@ def rewrite_memory(conn: sqlite3.Connection, group_id: int, memory: Memory) -> N
     again (§11.1). Its edited narration goes too, in every language: its photographs,
     cards and score plan were made for the old telling.
     """
+    # The signature and kind stay; the texts in other languages are the retold ones, so a
+    # language the retelling could not write reads in English (§11).
+    row = conn.execute("SELECT params FROM groups WHERE id = ? AND kind = 'memory'",
+                       (group_id,)).fetchone()
+    params = json.loads(row["params"] or "{}") if row is not None else {}
+    params.pop("texts", None)
+    if memory.texts:
+        params["texts"] = _params_texts(memory.texts)
     conn.execute(
-        "UPDATE groups SET name = ?, description = ? WHERE id = ? AND kind = 'memory'",
-        (memory.title, memory.description, group_id),
+        "UPDATE groups SET name = ?, description = ?, params = ?"
+        " WHERE id = ? AND kind = 'memory'",
+        (memory.title, memory.description, json.dumps(params, ensure_ascii=False), group_id),
     )
     conn.execute("DELETE FROM group_photos WHERE group_id = ?", (group_id,))
     conn.executemany(

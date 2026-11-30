@@ -68,7 +68,7 @@ from feed.voice import (
     resolve_saved,
     voice_label,
 )
-from i18n import UserMessage
+from i18n import COUNTDOWN_END, COUNTDOWN_MINUTES, COUNTDOWN_SECONDS, UserMessage
 from models.catalog import cloning_entry_for
 from storage.base import Storage
 from storage.keys import content_key
@@ -140,12 +140,14 @@ class _Ticking:
                 spent = time.monotonic() - started
                 share = min(spent / self._expect, 1.0)
                 left = self._expect - spent
+                # English, from the texts the page translates part by part (§13.2).
                 if left > 45:
-                    label = f"{self._stage} — about {round(left / 60) or 1} min left"
+                    countdown = COUNTDOWN_MINUTES.format(minutes=round(left / 60) or 1)
                 elif left > 5:
-                    label = f"{self._stage} — about {int(left)}s left"
+                    countdown = COUNTDOWN_SECONDS.format(seconds=int(left))
                 else:
-                    label = f"{self._stage} — nearly there"
+                    countdown = COUNTDOWN_END
+                label = f"{self._stage} — {countdown}"
                 # Stops just short of the next stage: only the work finishing may
                 # advance past this.
                 fraction = self._low + (self._high - self._low) * 0.97 * share

@@ -619,9 +619,9 @@
       endTurn({ reply: result.reply || result.summary });
     } else {
       if (state) {
-        const stage = t(state.stage, { context: 'job stage' });
+        // The server sends the stage line already in the UI language.
         rephraseStage.textContent = t('{stage} · {percent}% (estimate)',
-          { stage, percent: state.percent });
+          { stage: state.stage, percent: state.percent });
       }
       setTimeout(() => { if (mine === ticket) { poll(mine); } }, POLL_MS);
     }

@@ -2,8 +2,10 @@ import json
 import logging
 import sqlite3
 
-from albums.memory_store import Memory
+from albums.memory_store import Memory, MemoryText
 from albums.seeds import Candidate
+from feed.language import DEFAULT as DEFAULT_LANGUAGE
+from feed.language import LANGUAGES as FILM_LANGUAGES
 from inference.client import ChatMessage, InferenceClient
 from search.semantic import similar_photos
 
@@ -50,6 +52,16 @@ _SYSTEM_PROMPT = (
     "If they are unrelated, reply exactly "
     '{"action":"answer","keep":false}.'
 )
+
+# The memory's title and description in a film language (§11, §13.2): the film page
+# shows them in the film's language. Same voice as the agent's English.
+_TEXT_PROMPT = (
+    "Translate the title and the description of a memory from someone's photos into "
+    "{language}. Keep every name, place and fact, and the same warm, plain voice of a "
+    "person telling a friend. Add nothing. Reply with ONLY one JSON object: "
+    '{{"title": "...", "description": "..."}}'
+)
+_LANGUAGE_NAMES: dict[str, str] = {"ru": "Russian"}
 
 # The prompt must fit the SMALLEST context we run: jetson's `llm_ctx: 2048` (§3.1,
 # deliberately small to shrink gemma's resident footprint on the 8 GB board). At
@@ -121,8 +133,47 @@ def compose_memory(
                        if not ok]
             _skip(candidate, f"answer lacks {', '.join(missing)}", turn)
             return None
-        return Memory(title, description, _ordered(turn.get("order"), kept), signature)
+        texts = {
+            language: text for language in FILM_LANGUAGES if language != DEFAULT_LANGUAGE
+            if (text := write_memory_text(client, model, title, description, language))
+        }
+        return Memory(title, description, _ordered(turn.get("order"), kept), signature,
+                      texts=texts)
     return None
+
+
+def write_memory_text(
+    client: InferenceClient, model: str, title: str, description: str, language: str,
+) -> MemoryText | None:
+    """The memory's title and description written in `language` by one model call, or
+    None when the call fails or its answer lacks either text.
+
+    A translation of the finished English text rather than a second agent run: the agent
+    prompt is kept short because a small model drops its later rules. A failure is
+    logged here, naming the memory, and costs only the translation (§11)."""
+    messages: list[ChatMessage] = [
+        {"role": "system", "content": _TEXT_PROMPT.format(language=_LANGUAGE_NAMES[language])},
+        {"role": "user", "content": json.dumps({"title": title, "description": description},
+                                               ensure_ascii=False)},
+    ]
+    try:
+        raw = client.complete(model, messages, timeout=60.0)
+    except Exception:  # a failed translation must never cost the memory
+        logger.warning("memory %r: the %s title and description call failed; it stays "
+                       "English", title, language, exc_info=True)
+        return None
+    try:
+        reply = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
+    except ValueError:
+        reply = None
+    written = reply if isinstance(reply, dict) else {}
+    new_title, new_description = written.get("title"), written.get("description")
+    if (not isinstance(new_title, str) or not new_title.strip()
+            or not isinstance(new_description, str) or not new_description.strip()):
+        logger.warning("memory %r: no usable %s title and description in %r; it stays "
+                       "English", title, language, raw)
+        return None
+    return MemoryText(title=new_title.strip(), description=new_description.strip())
 
 
 def _skip(candidate: Candidate, reason: str, turn: dict) -> None:

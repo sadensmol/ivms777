@@ -9,7 +9,7 @@ from markupsafe import Markup
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from i18n import get_ui_language, plural_form, script_catalog, translate
+from i18n import get_ui_language, job_stage_line, plural_form, script_catalog, translate
 
 
 def _markup(text: str, params: dict[str, object], html: bool) -> Markup:
@@ -49,7 +49,8 @@ def translation_context(language: str) -> dict[str, Any]:
             "filter_name": lambda key: filter_name(language, key),
             "facet_value": lambda value: facet_value(language, value),
             "dimension_name": lambda dimension: dimension_name(language, dimension),
-            "tag_label": lambda label: tag_label(language, label)}
+            "tag_label": lambda label: tag_label(language, label),
+            "stage_line": lambda label: job_stage_line(language, label)}
 
 
 class StalePageLanguage:

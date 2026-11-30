@@ -33,6 +33,7 @@ from albums.memory_store import (
     album_key_for_group,
     current_signature,
     group_id_for_album_key,
+    memory_text,
     stored_signature,
 )
 from albums.registry import ORGANIZERS, get_organizer
@@ -93,7 +94,7 @@ from feed.saved_voices import (
 )
 from feed.store import FilmState, film_narrator, film_states, read_presentation
 from feed.voice import offered, resolve
-from i18n import UserMessage, get_ui_language, set_ui_language, translate
+from i18n import UserMessage, get_ui_language, job_stage_line, set_ui_language, translate
 from inference.prompts import (
     GUARDRAIL_REFUSAL,
     agentic_answer_messages,
@@ -1077,10 +1078,8 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         language = _language(lang)
         group_id = _memory_group(key)
-        row = ctx.conn.execute(
-            "SELECT name, COALESCE(description, '') AS description FROM groups WHERE id = ?",
-            (group_id,),
-        ).fetchone()
+        # The memory as written in the film's language, else in English (§13.2).
+        text = memory_text(ctx.conn, group_id, language)
         presentation = read_presentation(ctx.conn, group_id, language)
         # The memory's own photographs, for the waiting screen: a film takes minutes,
         # most of it inside one MusicGen call, and a bar over an empty page is a long
@@ -1112,8 +1111,8 @@ def create_app(settings: Settings) -> FastAPI:
             "feed.html",
             {
                 "key": key,
-                "title": row["name"],
-                "description": row["description"],
+                "title": text.title,
+                "description": text.description,
                 "language": language,
                 # (code, label, done): ✓ on each language whose film plays now (D36).
                 "languages": [
@@ -1479,6 +1478,8 @@ def create_app(settings: Settings) -> FastAPI:
         state = app.state.rephrases.snapshot(key, job)
         if state is None:
             raise HTTPException(status_code=404)
+        # Sent already in the UI language: the panel shows the line as it is (§13.2).
+        state["stage"] = job_stage_line(ui_language(), state["stage"])
         result = state.get("result")
         if result is not None:
             base = result["base"]
@@ -1671,7 +1672,7 @@ def create_app(settings: Settings) -> FastAPI:
         # that is a guard in another function, and this must not depend on it.
         safe_key = html.escape(key, quote=True)
         ui = ui_language()
-        stage = html.escape(translate(ui, str(state.get("stage", "starting")), context="job stage"))
+        stage = html.escape(job_stage_line(ui, str(state.get("stage", "starting"))))
         percent = max(0, min(100, int(100 * float(state.get("fraction", 0.0)))))
         return HTMLResponse(
             f'<div class="feed-progress" hx-get="/feed/{safe_key}/prepare/progress'
