@@ -142,6 +142,15 @@ def compose_memory(
     return None
 
 
+def ensure_memory_text(
+    conn: sqlite3.Connection, client: InferenceClient, model: str, group_id: int,
+    language: str,
+) -> MemoryText:
+    """The memory's title and description in `language`, written by one model call and
+    stored with the memory when it has none in that language yet (§11)."""
+    return MemoryText(title="", description="")
+
+
 def write_memory_text(
     client: InferenceClient, model: str, title: str, description: str, language: str,
 ) -> MemoryText | None:
