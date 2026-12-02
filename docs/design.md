@@ -1413,7 +1413,7 @@ each picture once and memories and films never use the same moment twice.
   regroups. The file on the user's disk is never touched. Removing the main photo is
   allowed — the next pass picks a new one — but a group always keeps at least one photo
   that is not being removed: the request that would remove the last is refused with its
-  reason. Uploading the same file again brings the photo back.
+  reason, and a refused request writes nothing (Remove all is all or nothing). Uploading the same file again brings the photo back.
 
 ## 6.2 EXIF facets — external filters
 

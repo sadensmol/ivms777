@@ -61,27 +61,41 @@ def request_photo_removal(conn: sqlite3.Connection, owner_id: int, photo_id: int
     """Record the intent to remove one photo of a near-duplicate group from the library
     (§6.1). Idempotent. Refused when the photo is in no group, or when no photo of its
     group would stay."""
-    group = duplicate_group(conn, owner_id, photo_id)
-    if not group:
-        raise PhotoRemovalRefused("This photo has no near-duplicates, so it cannot be removed here.")
-    removing = removal_requested_ids(conn, owner_id)
-    if not any(member != photo_id and member not in removing for member in group):
-        raise PhotoRemovalRefused("At least one photo of the group must stay in the library.")
-    conn.execute(
-        "INSERT INTO photo_removals(owner_id, photo_id, requested_at) VALUES (?, ?, ?)"
-        " ON CONFLICT(photo_id) DO NOTHING",
-        (owner_id, photo_id, _now()),
-    )
+    _request_removals(conn, owner_id, photo_id, main_stays=False)
 
 
 def request_group_removal(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> None:
     """Record the removal of every photo of the photo's near-duplicate group except its
-    main photo, which stays in the library (§6.1)."""
-    group = duplicate_group(conn, owner_id, photo_id)
-    if not group:
-        raise PhotoRemovalRefused("This photo has no near-duplicates, so it cannot be removed here.")
-    for member in group[1:]:
-        request_photo_removal(conn, owner_id, member)
+    main photo, which stays in the library (§6.1). All or nothing: a refusal writes no
+    row."""
+    _request_removals(conn, owner_id, photo_id, main_stays=True)
+
+
+def _request_removals(
+    conn: sqlite3.Connection, owner_id: int, photo_id: int, *, main_stays: bool
+) -> None:
+    # The check and every insert share one write transaction, so a refused request
+    # writes nothing and two requests can never both pass the last-photo check.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        group = duplicate_group(conn, owner_id, photo_id)
+        if not group:
+            raise PhotoRemovalRefused(
+                "This photo has no near-duplicates, so it cannot be removed here.")
+        removed = set(group[1:]) if main_stays else {photo_id}
+        staying = set(group) - removal_requested_ids(conn, owner_id) - removed
+        if not staying:
+            raise PhotoRemovalRefused("At least one photo of the group must stay in the library.")
+        now = _now()
+        conn.executemany(
+            "INSERT INTO photo_removals(owner_id, photo_id, requested_at) VALUES (?, ?, ?)"
+            " ON CONFLICT(photo_id) DO NOTHING",
+            [(owner_id, member, now) for member in sorted(removed)],
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def removal_requested_ids(conn: sqlite3.Connection, owner_id: int) -> set[int]:
