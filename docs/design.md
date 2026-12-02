@@ -2615,9 +2615,21 @@ that click, so time spent idle on the title card or paused does not count.
 
 **Controls.** The page's controls sit in ONE header, the only fixed element among
 them: an action row (language, ↓ Download, ×) that wraps, and, on a ready film, a
-settings region below it with the ↻ Regenerate form, which scrolls inside its own
-bounded height. Both film forms, Prepare and ↻ Regenerate, start with **The film's idea**:
-one field that holds the memory's stored idea, and under it buttons that fill it — each
+settings region below it with the ↻ Regenerate form. **The settings fold like Tell the
+story better** (§11.3): a bar holds ↻ Regenerate and the **Film settings ▾** toggle, and
+the body under it holds the "This film" lines, the film's idea and the narrator picker
+with its help lines. The region is folded on the first visit, so it covers only the bar's
+width of the film; a click on the toggle is remembered per browser
+(`ivms777.settings.collapsed`), apart from the notes sheet. ↻ Regenerate stays in the bar,
+so it works while folded with the values in the body, and its "out of date" light (§11.3)
+stays in sight. Open, the body scrolls inside a bounded height with the notes sheet's thin
+dark scrollbar. A refused Regenerate says why under the form, outside the fold. The
+**Prepare** screen has no fold: the memory's title and description stay centred over the
+form, a left-aligned card at most 36rem wide, and the screen scrolls as one region with the
+same thin scrollbar when it is taller than the window; on a window 66rem or wider it leaves
+the right column to the notes sheet. Both film forms, Prepare and ↻ Regenerate, start with
+**The film's idea**: one full-width field that grows with its text (no scrollbar or resize
+handle of its own) and holds the memory's stored idea, and under it buttons that fill it — each
 idea a stored film of this memory used (any language, newest first), and **The memory's
 plot**, the memory's description in the film's language. A button posts nothing; the
 form does. A post without the field keeps the stored idea; an idea over 1000 characters
