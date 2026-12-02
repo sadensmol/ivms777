@@ -234,6 +234,16 @@ and Esc/backdrop/× just closes it.
     "… No film to delete." when there is none. When the memory has an edited narration
     (design §11.3), the text adds "Deletes your edited narration in: <Language>, …."
     (only the languages that have one). The narrator choices stay.
+  - **✕ Delete memory** (on a tribute card **✕ Delete tribute**) sits under the retell
+    text. It asks first: "Delete this memory? Its films, notes and edited narration are
+    deleted too. Its photos stay in the library." On yes it posts
+    `POST /organize/memories/{id}/delete` (the memory's stored id) through htmx, and the
+    answer reloads the page in place (`HX-Refresh`), so the grid keeps its scroll and
+    every card gets its new key; without JavaScript the answer is a redirect to the same
+    grid. A deleted tribute's person is offered again in the tribute picker. The button is
+    disabled while Rebuild memories or a Retell runs, and a delete sent meanwhile deletes
+    nothing and returns to the grid. An id that is not one of the owner's memories
+    answers 404.
   - The film rows and the retell control **refresh in place**, never with a page
     reload: while a film of that memory is being made or waits, the card's block polls
     `/organize` every 1.5 s and swaps only itself, and stops when the work ends; on a

@@ -110,6 +110,19 @@ CREATE TABLE IF NOT EXISTS groups (
   created_at  TEXT NOT NULL
 );
 
+-- The highest `groups` id ever deleted (design §6). `groups.id` has no AUTOINCREMENT, so
+-- SQLite would give a deleted top id to the next row, and a stale Organize page deletes a
+-- memory by its id (§11): a new memory takes an id above this and above every live one.
+CREATE TABLE IF NOT EXISTS groups_id_floor (
+  id      INTEGER PRIMARY KEY CHECK (id = 1),
+  last_id INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS groups_keep_id_floor AFTER DELETE ON groups
+BEGIN
+  INSERT INTO groups_id_floor(id, last_id) VALUES (1, OLD.id)
+  ON CONFLICT(id) DO UPDATE SET last_id = max(last_id, excluded.last_id);
+END;
+
 CREATE TABLE IF NOT EXISTS group_photos (
   group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
   photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
