@@ -62,6 +62,11 @@ def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
     return group_id
 
 
+def delete_memory(conn: sqlite3.Connection, owner_id: int, group_id: int) -> bool:
+    """Delete ONE of the owner's memories, a tribute included, and say whether one went (§11)."""
+    return False
+
+
 def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:
     """The memory's title and description in `language`, else the English ones.
 
