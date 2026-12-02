@@ -27,15 +27,20 @@ from markupsafe import Markup
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from albums.by_date import DEFAULT_GRAIN, GRAIN_LABELS, ByDateOrganizer
+from albums.compose import ensure_memory_text
 from albums.memories import MemoriesOrganizer
 from albums.memories_build import build_memories, rebuild_memory
 from albums.memory_store import (
     album_key_for_group,
     current_signature,
     group_id_for_album_key,
+    memory_text,
     stored_signature,
+    tribute_person,
 )
 from albums.registry import ORGANIZERS, get_organizer
+from albums.tribute import tribute_candidates
+from albums.tributes import TributesOrganizer
 from chat.agent import (
     agentic_gather,
     direct_answer,
@@ -59,6 +64,8 @@ from chat.prefs import get_prefs, set_prefs
 from config import Settings
 from feed.build import Cancelled, NarrationFailed, _cannot_narrate, build_presentation
 from feed.directives import legend as directive_legend
+from feed.ideas import MAX_IDEA_CHARS, idea_suggestions, normalised, read_idea, set_idea
+from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import DISPLAY as LANGUAGE_DISPLAY
 from feed.language import LANGUAGES, get_language
 from feed.narration import (
@@ -93,13 +100,14 @@ from feed.saved_voices import (
 )
 from feed.store import FilmState, film_narrator, film_states, read_presentation
 from feed.voice import offered, resolve
-from i18n import UserMessage, get_ui_language, set_ui_language, translate
+from i18n import UserMessage, get_ui_language, job_stage_line, set_ui_language, translate
 from inference.prompts import (
     GUARDRAIL_REFUSAL,
     agentic_answer_messages,
     chat_messages,
     general_chat_messages,
 )
+from inference.remote_inference_client import RemoteInferenceClient
 from ingest.folders import enqueue_folder_deletion, list_folders
 from ingest.jobs import (
     STAGES,
@@ -126,6 +134,13 @@ from search.facets import (
     facet_counts,
     parse_filters,
 )
+from search.people import (
+    only_filler,
+    people_in_text,
+    person_filter,
+    person_photo_counts,
+    person_where,
+)
 from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
@@ -141,6 +156,8 @@ from web.translation import (
     template_context,
     translation_context,
 )
+from web.tributes_api import progress_html
+from web.tributes_api import register as register_tributes_api
 from web.upload_api import register as register_upload_api
 from web.voices_api import language_label, language_name
 from web.voices_api import register as register_voices_api
@@ -427,18 +444,22 @@ def create_app(settings: Settings) -> FastAPI:
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
     register_share_api(app, context, templates)
+    register_tributes_api(app, context, planner_model)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
-        # EXIF facets AND model tags AND date range AND the optional dupes flag.
+        # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.
         facet_where, facet_params = build_where(parse_filters(params))
         tags_where, tags_params = tag_where(
             parse_tag_filters(params), ctx.settings.tag_score_min
         )
         date_frag, date_params = date_where(params)
-        where = facet_where + tags_where + date_frag
+        person_frag, person_params = person_where(
+            person_filter(ctx.conn, ctx.settings.owner_id, params)
+        )
+        where = facet_where + tags_where + date_frag + person_frag
         if params.get("dupes"):
             where += DUPES_ONLY
-        return where, [*facet_params, *tags_params, *date_params]
+        return where, [*facet_params, *tags_params, *date_params, *person_params]
 
     def _rows_in_order(ctx: AppContext, page_ids: list[int]) -> list:
         placeholders = ", ".join("?" for _ in page_ids)
@@ -493,7 +514,7 @@ def create_app(settings: Settings) -> FastAPI:
             key: ",".join(request.query_params.getlist(key)) for key in request.query_params
         }
 
-    KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned")
+    KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned", "person")
 
     def _query_string(params: dict[str, str]) -> str:
         keep = {
@@ -507,7 +528,7 @@ def create_app(settings: Settings) -> FastAPI:
         # and keeps everything else (incl. planned=1), so nothing re-plans.
         def without(name: str, value: str | None = None) -> str:
             keep = dict(params)
-            if value is not None:  # multi-value f_/t_: drop just this one value
+            if value is not None:  # multi-value f_/t_/person: drop just this one value
                 rest = [v for v in keep[name].split(",") if v and v != value]
                 keep[name] = ",".join(rest) if rest else None
                 if keep[name] is None:
@@ -525,9 +546,21 @@ def create_app(settings: Settings) -> FastAPI:
             shown = translate(language, name, context="filter name")
             return f"{shown}: {value}"
 
+        ctx = context()
+        people = {
+            row["id"]: row["name"]
+            for row in ctx.conn.execute(
+                "SELECT id, name FROM people WHERE owner_id = ?", (ctx.settings.owner_id,)
+            )
+        }
         chips: list[dict] = []
         for name, raw in params.items():
-            if name.startswith(("f_", "t_")):
+            if name == "person":
+                for person_id in person_filter(ctx.conn, ctx.settings.owner_id, params):
+                    shown = translate(language, "Person")
+                    chips.append({"label": f"{shown}: {people[person_id]}",
+                                  "remove": without(name, str(person_id))})
+            elif name.startswith(("f_", "t_")):
                 for value in raw.split(","):
                     if value:
                         shown = (tag_label(language, value) if name.startswith("t_")
@@ -550,6 +583,10 @@ def create_app(settings: Settings) -> FastAPI:
             ]
             groups.append({"title": title, "entries": [e for e in entries if e["values"]]})
         return [group for group in groups if group["entries"]]
+
+    def _people_sidebar() -> list:
+        ctx = context()
+        return person_photo_counts(ctx.conn, ctx.settings.owner_id)
 
     def _tag_sidebar() -> list[dict]:
         ctx = context()
@@ -605,12 +642,22 @@ def create_app(settings: Settings) -> FastAPI:
         if query and not params.get("planned"):
             # Plan the free-text query once, then redirect to the materialized
             # filter params (§9.1). From there the page is param-driven and chips
-            # are removable without re-planning.
+            # are removable without re-planning. The owner's people names are taken
+            # out first, with no model, and become the person filter.
             ctx = context()
+            named = people_in_text(ctx.conn, ctx.settings.owner_id, query)
+            person = ",".join(str(person_id) for person_id in named.person_ids)
+            if person and only_filler(named.rest):
+                return RedirectResponse(
+                    "/library?" + urlencode({"person": person}), status_code=303
+                )
+            text = named.rest if person else query
             client, _ = ctx.settings.build_inference_client()
-            spec = plan(client, planner_model(), query,
+            spec = plan(client, planner_model(), text,
                         list(vocab.dimensions))
-            target = spec_to_params(spec, query=query, dimensions=list(vocab.dimensions))
+            target = spec_to_params(spec, query=text, dimensions=list(vocab.dimensions))
+            if person:
+                target["person"] = person
             return RedirectResponse("/library?" + urlencode(target), status_code=303)
         rows = fetch_page(0, params)
         return templates.TemplateResponse(
@@ -622,6 +669,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "page_size": context().settings.page_size,
                 "query": _query_string(params),
                 "sidebar": _sidebar(),
+                "people_sidebar": _people_sidebar(),
                 "tag_sidebar": _tag_sidebar(),
                 "chips": parsed_chips(params, ui_language()),
                 "active": params,
@@ -922,6 +970,8 @@ def create_app(settings: Settings) -> FastAPI:
         active_grain = grain if grain in ByDateOrganizer.grains else DEFAULT_GRAIN
         # Memories carries a rebuild control and a stale/building indicator.
         is_memories = organizer.name == MemoriesOrganizer.name
+        # Tributes carries the person picker and the create job (§11, §13).
+        is_tributes = organizer.name == TributesOrganizer.name
         owner_id = ctx.settings.owner_id
         memories_stale = is_memories and (
             stored_signature(ctx.conn, owner_id) != current_signature(ctx.conn, owner_id)
@@ -932,7 +982,7 @@ def create_app(settings: Settings) -> FastAPI:
         # you can only find them by playing the film again.
         notes_by_key: dict[str, list] = {}
         films_by_key: dict[str, dict] = {}
-        if is_memories:
+        if is_memories or is_tributes:
             for album in albums:
                 group_id = group_id_for_album_key(ctx.conn, owner_id, album.key)
                 if group_id is not None:
@@ -959,6 +1009,12 @@ def create_app(settings: Settings) -> FastAPI:
                 "total_photos": sum(a.size for a in albums),
                 "memories_stale": memories_stale,
                 "memories_building": app.state.memories_building,
+                "tribute_candidates": (tribute_candidates(ctx.conn, owner_id)
+                                       if is_tributes else []),
+                # Markup only: the progress line is the same fragment the page polls.
+                "tribute_progress": Markup(progress_html(app.state.tribute_job, language))
+                if app.state.tribute_job is not None else "",
+                "tribute_failure": app.state.tribute_failure,
             },
         )
         # Remember this choice for the next bare /organize load (one year).
@@ -1028,6 +1084,12 @@ def create_app(settings: Settings) -> FastAPI:
             return lang
         return get_language(ctx.conn, ctx.settings.owner_id)
 
+    def _grid_url(group_id: int) -> str:
+        """The Organize grid a memory lives on: a tribute has its own (§11, §13.1)."""
+        by = (TributesOrganizer.name if tribute_person(context().conn, group_id) is not None
+              else MemoriesOrganizer.name)
+        return f"/organize?by={by}"
+
     def _memory_group(key: str) -> int:
         ctx = context()
         group_id = group_id_for_album_key(ctx.conn, ctx.settings.owner_id, key)
@@ -1042,10 +1104,8 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         language = _language(lang)
         group_id = _memory_group(key)
-        row = ctx.conn.execute(
-            "SELECT name, COALESCE(description, '') AS description FROM groups WHERE id = ?",
-            (group_id,),
-        ).fetchone()
+        # The memory as written in the film's language, else in English (§13.2).
+        text = memory_text(ctx.conn, group_id, language)
         presentation = read_presentation(ctx.conn, group_id, language)
         # The memory's own photographs, for the waiting screen: a film takes minutes,
         # most of it inside one MusicGen call, and a bar over an empty page is a long
@@ -1072,13 +1132,14 @@ def create_app(settings: Settings) -> FastAPI:
                  and presentation.narration_key is not None
                  and not building and not queued)
         narration = narration_rows(ctx.conn, group_id, language)
+        idea = read_idea(ctx.conn, group_id)
         return templates.TemplateResponse(
             request,
             "feed.html",
             {
                 "key": key,
-                "title": row["name"],
-                "description": row["description"],
+                "title": text.title,
+                "description": text.description,
                 "language": language,
                 # (code, label, done): ✓ on each language whose film plays now (D36).
                 "languages": [
@@ -1090,7 +1151,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "language_name": language_name(language),
                 # §13.1 rule 4: close is history.back(); this is only the deep-link
                 # fallback for a feed opened cold from a pasted URL.
-                "origin_url": "/organize?by=memories",
+                "origin_url": _grid_url(group_id),
                 "preview": preview,
                 # What the viewer has already told us about this memory. Shown on the
                 # page so the notes are visible where they were made, and fed into the
@@ -1133,6 +1194,10 @@ def create_app(settings: Settings) -> FastAPI:
                 # A stored choice that cannot narrate is one more option, still selected —
                 # never shown as Automatic (D33, D38).
                 "picker": _narrator_picker(ctx, group_id, language),
+                # The film's idea for the next film, and what may fill its field: the ideas
+                # this memory's films used and the memory's own plot (§11.1).
+                "idea": idea,
+                "idea_suggestions": idea_suggestions(ctx.conn, group_id, language, idea),
                 # What a READY film is missing and why (no music), so a silent film
                 # explains itself instead of looking broken.
                 "missing": (presentation.error
@@ -1444,6 +1509,8 @@ def create_app(settings: Settings) -> FastAPI:
         state = app.state.rephrases.snapshot(key, job)
         if state is None:
             raise HTTPException(status_code=404)
+        # Sent already in the UI language: the panel shows the line as it is (§13.2).
+        state["stage"] = job_stage_line(ui_language(), state["stage"])
         result = state.get("result")
         if result is not None:
             base = result["base"]
@@ -1470,8 +1537,9 @@ def create_app(settings: Settings) -> FastAPI:
         """
         ctx = context()
         group_id = _memory_group(key)
+        grid_url = _grid_url(group_id)
         if app.state.memories_building:
-            return RedirectResponse("/organize?by=memories", status_code=303)
+            return RedirectResponse(grid_url, status_code=303)
         client = app.state.inference_override or ctx.settings.build_inference_client()[0]
         model = planner_model()
         owner_id = ctx.settings.owner_id
@@ -1494,7 +1562,7 @@ def create_app(settings: Settings) -> FastAPI:
         thread.start()
         # Back to the memory grid, which is where the button lives: the memory is what
         # changed, and its films are gone until it is prepared again.
-        return RedirectResponse("/organize?by=memories", status_code=303)
+        return RedirectResponse(grid_url, status_code=303)
 
     @app.get("/feed/{key}/timeline.json")
     def feed_timeline(key: str, lang: str | None = None) -> JSONResponse:
@@ -1522,16 +1590,27 @@ def create_app(settings: Settings) -> FastAPI:
         form = await request.form()
         lang = form.get("lang", "")
         narrator = form.get("narrator")
+        idea = form.get("idea")
         return await run_in_threadpool(
             _prepare, key, lang if isinstance(lang, str) else "",
             narrator if isinstance(narrator, str) or narrator is None else "",
+            idea if isinstance(idea, str) or idea is None else "",
         )
 
-    def _prepare(key: str, lang: str, narrator: str | None) -> RedirectResponse:
+    def _prepare(key: str, lang: str, narrator: str | None,
+                 idea: str | None = None) -> RedirectResponse:
         language = _language(lang)
         group_id = _memory_group(key)   # 404 early rather than inside the thread
+        # The idea is checked before anything is stored, and stored before the build
+        # starts, so the build reads it. An absent field keeps the stored idea (§11.1).
+        if idea is not None and len(normalised(idea)) > MAX_IDEA_CHARS:
+            raise HTTPException(status_code=422, detail=UserMessage(
+                "The idea is longer than this app allows: {length} characters, at most "
+                "{limit}.", length=len(normalised(idea)), limit=MAX_IDEA_CHARS))
         if narrator is not None:
             _store_narrator(group_id, language, narrator)
+        if idea is not None:
+            set_idea(context().conn, group_id, idea)
         if app.state.feed_building is None:
             _start_film(key, language)
             return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
@@ -1568,6 +1647,15 @@ def create_app(settings: Settings) -> FastAPI:
             # ctx.conn is thread-local (§5), so this daemon thread opens its own
             # connection. Generation goes through the models service conveyor.
             try:
+                # A memory built before it had text in this language gets it now, once:
+                # the film page shows the title and description in the film's language
+                # (§11, §13.2).
+                if language != DEFAULT_LANGUAGE:
+                    on_progress("writing the title", 0.0)
+                    ensure_memory_text(ctx.conn, RemoteInferenceClient(client), model,
+                                       group_id, language)
+                    if app.state.feed_run != run_id:
+                        raise Cancelled("writing the title")
                 build_presentation(ctx.conn, client, ctx.audio, owner_id, group_id,
                                    language=language, planner_model=model,
                                    progress=on_progress,
@@ -1636,7 +1724,7 @@ def create_app(settings: Settings) -> FastAPI:
         # that is a guard in another function, and this must not depend on it.
         safe_key = html.escape(key, quote=True)
         ui = ui_language()
-        stage = html.escape(translate(ui, str(state.get("stage", "starting")), context="job stage"))
+        stage = html.escape(job_stage_line(ui, str(state.get("stage", "starting"))))
         percent = max(0, min(100, int(100 * float(state.get("fraction", 0.0)))))
         return HTMLResponse(
             f'<div class="feed-progress" hx-get="/feed/{safe_key}/prepare/progress'
@@ -1730,7 +1818,8 @@ def create_app(settings: Settings) -> FastAPI:
                                 # the memory's own title. Empty for every other kind of
                                 # album — only a memory can be played and annotated.
                                 "notes": _memory_notes(ctx.conn, owner, key)
-                                if by == MemoriesOrganizer.name else []}
+                                if by in (MemoriesOrganizer.name, TributesOrganizer.name)
+                                else []}
             # The album is gone (e.g. memories rebuilt) — fall back to the library.
         if ctx_param and ctx_param.startswith("chat-memory:"):
             # A memory shown IN chat, drilled into: the grid IS that memory, so it
@@ -1738,7 +1827,8 @@ def create_app(settings: Settings) -> FastAPI:
             # — same resolution as `album:memories`, only the origin differs (close
             # returns to /chat, see _origin_url). §10, §13.1.
             key = ctx_param.split(":", 1)[1]
-            for album in get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner):
+            for album in [*get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner),
+                          *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner)]:
                 if album.key == key:
                     return {"ids": album.photo_ids, "title": album.title,
                             "description": album.description,
@@ -1950,7 +2040,7 @@ def create_app(settings: Settings) -> FastAPI:
         keep = {
             k: v for k, v in params.items()
             if k == "ctx" or k.startswith(("f_", "n_", "t_"))
-            or k in ("q", "sort", "dupes", "date_from", "date_to", "planned")
+            or k in KEEP_KEYS
         }
         return templates.TemplateResponse(
             request,
@@ -2054,7 +2144,9 @@ def create_app(settings: Settings) -> FastAPI:
         memories = memories_for_show(ctx.conn, owner, question)
         if not memories:
             return None
-        albums = {a.key: a for a in get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner)}
+        albums = {a.key: a for a in [
+            *get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner),
+            *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner)]}
         cards: list[str] = []
         for memory in memories:
             key = album_key_for_group(ctx.conn, owner, memory["id"])
@@ -2203,6 +2295,14 @@ def create_app(settings: Settings) -> FastAPI:
                 decision = None
                 if prefs.guardrails or prefs.direct_answers:
                     decision = route(client, model, q)
+                # A question naming one of the owner's people is about the library
+                # (§10 *Chat by person*): never refused, and a `none` route searches
+                # that person's photos. The photo search reads the whole question,
+                # because the router's short query can drop the name.
+                if (decision is not None
+                        and decision["tool"] in ("none", "search_library")
+                        and people_in_text(ctx.conn, owner_id, q).person_ids):
+                    decision = {"tool": "search_library", "query": q}
                 # Guardrails ON (§10): a message the router sends to `none` is off-topic —
                 # refuse with a fixed redirect, no generation, no search. Opt-in; off by
                 # default so chat stays a general assistant. App-specific questions (counts,
@@ -2251,10 +2351,14 @@ def create_app(settings: Settings) -> FastAPI:
                     # model: guardrails guarantees it by policy, and "find/show me
                     # photos of X" says it outright. Both license waking SigLIP
                     # first; a general question still never loads it.
+                    # A question naming a person asks for that person's photos too
+                    # (§10 *Chat by person*), whatever the model then decides.
+                    asks_photos = (is_photo_show(q)
+                                   or bool(people_in_text(ctx.conn, owner_id, q).person_ids))
                     block, grounded = agentic_gather(
                         ctx.conn, embedder, client, model, owner_id, q,
-                        prime=prefs.guardrails or is_photo_show(q),
-                        prime_as_evidence=is_photo_show(q),
+                        prime=prefs.guardrails or asks_photos,
+                        prime_as_evidence=asks_photos,
                     )
                     messages = (
                         agentic_answer_messages(q, block) if grounded

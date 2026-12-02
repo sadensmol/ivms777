@@ -27,6 +27,7 @@ from search.facets import build_where, parse_filters
 from search.fusion import reciprocal_rank_fusion
 from search.keyword import keyword_search
 from search.moment import moment_similarity
+from search.people import person_filter, person_where
 from search.scoring import (
     caption_contribution,
     fusion_rank_contribution,
@@ -50,8 +51,9 @@ class Query:
     `text` for search/chat/memory theme discovery, `seed_photo_id` for similar/memory
     "more like this".
 
-    `hard_filters` are sidebar-style params (`f_*`/`n_*`/`date_from`/`date_to`) — EXIF
-    facets plus explicit date, applied as an EXACT cut before scoring (§6.2, the ADR).
+    `hard_filters` are sidebar-style params (`f_*`/`n_*`/`date_from`/`date_to`/`person`) —
+    EXIF facets, explicit date and the owner's people, applied as an EXACT cut before
+    scoring (§6.2, §9, the ADR).
     `soft_tags` are planner tag hints (`{dimension: [label, ...]}`) that only SCORE,
     never gate — the fix for the §10 bug where a hinted-but-untaxonomised tag used to
     empty the result. `floor` is a caller-set relevance cut; None ranks everyone
@@ -182,14 +184,15 @@ def retrieve(
 def _hard_filter(
     conn: sqlite3.Connection, owner_id: int, hard_filters: dict[str, str], ids: list[int]
 ) -> list[int]:
-    """EXIF facets + explicit date — the only HARD gate (§6.2, the ADR). An exact
-    cut before scoring; a photo that fails it is OUT, no matter how well it would
+    """EXIF facets + explicit date + person — the only HARD gate (§6.2, §9, the ADR). An
+    exact cut before scoring; a photo that fails it is OUT, no matter how well it would
     have scored on soft signals."""
     if not ids or not hard_filters:
         return ids
     facet_where, facet_params = build_where(parse_filters(hard_filters))
     date_frag, date_params = date_where(hard_filters)
-    where = facet_where + date_frag
+    person_frag, person_params = person_where(person_filter(conn, owner_id, hard_filters))
+    where = facet_where + date_frag + person_frag
     if not where:
         return ids
     placeholders = ", ".join("?" for _ in ids)
@@ -199,7 +202,7 @@ def _hard_filter(
             "SELECT p.id FROM photos p WHERE p.owner_id = ?"
             + where
             + f" AND p.id IN ({placeholders})",
-            (owner_id, *facet_params, *date_params, *ids),
+            (owner_id, *facet_params, *date_params, *person_params, *ids),
         )
     }
     return [pid for pid in ids if pid in allowed]

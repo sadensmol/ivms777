@@ -23,7 +23,8 @@ def build_context(
     max_chars: int = MAX_CONTEXT_CHARS,
     strengths: dict[int, float] | None = None,
 ) -> str:
-    """A compact, grounded block per photo for the chat prompt (§10 step 3).
+    """A compact, grounded block per photo for the chat prompt (§10 step 3), naming the
+    people recognised in it (§10 *Chat by person*).
 
     **Bounded.** Blocks are added best-match-first until `max_chars` is reached, and
     the rest are dropped with a note — the model can only cite what it can see, so a
@@ -73,6 +74,18 @@ def build_context(
             parts.append(f"caption: {photo['caption'][:MAX_CAPTION_CHARS]}")
         if tags:
             parts.append("tags: " + ", ".join(tags))
+        people = [
+            row["name"] for row in conn.execute(
+                "SELECT DISTINCT pe.name AS name FROM faces f"
+                " JOIN photos p ON p.id = f.photo_id"
+                " JOIN face_groups g ON g.id = f.group_id AND g.owner_id = p.owner_id"
+                " JOIN people pe ON pe.id = g.person_id"
+                " WHERE f.photo_id = ? ORDER BY pe.name COLLATE NOCASE",
+                (photo_id,),
+            )
+        ]
+        if people:
+            parts.append("people: " + ", ".join(people))
         if photo["camera"]:
             parts.append(f"camera: {photo['camera']}")
         facts_line = ", ".join(f"{k}={facts[k]}" for k in _FACT_KEYS if k in facts)

@@ -13,7 +13,7 @@ photos.
 Query = {
   text: str | None            # NL query — search, chat, theme discovery
   seed_photo_id: int | None   # a photo — similar, memory "more like this"
-  hard_filters: dict          # EXIF facets + explicit date — EXACT, gates (§6.2)
+  hard_filters: dict          # EXIF facets + explicit date + person — EXACT, gates (§6.2)
   soft_tags: dict             # {dimension: [label, ...]} — planner hints, SCORE only
   k: int
   weights: dict[str, float] | None   # per-dimension importance, vocab.yaml
@@ -40,14 +40,22 @@ The four candidate/contribution mechanisms:
   smear over.
 - **EXIF facets** — exact filters over `photo_facets`, the core's hard pre-filter
   (`_hard_filter`): applied to the candidate list before any scoring.
+- **Person** — `hard_filters["person"]` (`"<id>,<id>"`, the owner's people only) keeps a
+  photo only when it holds a face of every named person (`search/people.py`
+  `person_where`), in `_hard_filter` like the EXIF facets.
 - **Tag facets** — a sidebar/planner tag hint is a **soft** contribution
   (`_soft_tag_contributions`) scored by `refine()`, never a gate.
 
 `/library` search calls `candidates()` directly for the fused ranking, then narrows
-by the sidebar's EXIF/tag filters. `similar`, chat, and memory call the fuller
+by the sidebar's EXIF/tag/person filters. `similar`, chat, and memory call the fuller
 `refine(candidates())`.
 
 ## Query planner output
+
+Before the planner, `/library` takes the owner's people names out of the query
+(`search/people.py` `people_in_text`: case-blind, whole words, longest first) and turns
+them into `person=<id>`. Only names and photo words left → no planner call and no `q`;
+otherwise the planner reads the rest. See design §9.1.
 
 The planner model (Qwen2.5-3B today, §4) converts a natural-language query into a
 `QuerySpec` in one call:

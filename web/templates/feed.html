@@ -75,6 +75,28 @@
       <p class="feed-note" data-narration="draft" {{ '' if narration.state == 'draft' else 'hidden' }}>{{ t("With your edited narration, a [voice] note cannot ask for a new voice: it keeps the voice the story already gave the passage it points at.") }}</p>
     {% endif %}
   {% endmacro %}
+  {# The film's idea, in BOTH film forms (§11.1): one line that steers the next film's
+     plot, tone and music, kept per memory. The buttons fill the field with an idea a
+     film of this memory used, or with the memory's own description as its plot. An
+     edited narration keeps its words, so a twin line says the idea changes none of
+     them; `feed-notes.js` shows that line after a reply that makes a draft. #}
+  {% macro idea_field() %}
+    <label class="feed-idea">{{ t("The film's idea") }}
+      <textarea name="idea" rows="2" maxlength="1000"
+                placeholder="{{ t("What is this film about? The plot, the tone, the music you want.") }}">{{ idea }}</textarea>
+    </label>
+    <p class="feed-note" data-idea-draft {{ '' if narration.state == 'draft' else 'hidden' }}>{{ t("Your edited narration is spoken as written: the idea changes none of its words.") }}</p>
+    {% if idea_suggestions %}
+      <p class="feed-idea-suggestions">{{ t("Use an idea:") }}
+        {% for suggestion in idea_suggestions %}
+          <button type="button" class="feed-idea-suggestion" data-idea="{{ suggestion.text }}"
+                  title="{{ suggestion.text }}">
+            {%- if suggestion.kind == 'memory' %}{{ t("The memory's plot") }}{% else %}{{ suggestion.text | truncate(60) }}{% endif -%}
+          </button>
+        {% endfor %}
+      </p>
+    {% endif %}
+  {% endmacro %}
   <body class="feed-body{{ ' is-building' if building else '' }}"
         hx-headers='{"X-UI-Language": "{{ ui_language }}"}'
         data-key="{{ key }}" data-lang="{{ language }}">
@@ -126,6 +148,7 @@
             {% else %}
               <p class="feed-this-film">{{ t("This film: {language} · Voice not recorded", language=language_name) }}</p>
             {% endif %}
+            {{ idea_field() }}
             {{ narrator_picker() }}
             <button type="submit"
                     title="{{ t("Speak your edited narration, and score this memory again") if narration.state == 'draft' else t("Write and score this memory again, using your notes") }}"
@@ -229,6 +252,7 @@
         {% else %}
           <form method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
+            {{ idea_field() }}
             {{ narrator_picker() }}
             <button type="submit"
                     {% if narration.state == 'draft' %}title="{{ t("Speak your edited narration, and score this memory again") }}"{% endif %}
@@ -379,6 +403,13 @@
             event.preventDefault();
             const code = event.submitter && event.submitter.value;
             if (code) { location.replace(`${lang.getAttribute('action')}?lang=${code}`); }
+          });
+        }
+        // A suggestion fills the idea field of its own form (§11.1); nothing is posted.
+        for (const button of document.querySelectorAll('button[data-idea]')) {
+          button.addEventListener('click', () => {
+            const field = button.form && button.form.querySelector('[name="idea"]');
+            if (field) { field.value = button.dataset.idea; field.focus(); }
           });
         }
         for (const form of document.querySelectorAll('form[action$="/prepare"]')) {

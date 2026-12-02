@@ -21,6 +21,17 @@
       </select>
     </label>
 
+    {% if people_sidebar %}
+      <h3>{{ t("People") }}</h3>
+      {% for person in people_sidebar %}
+        <label class="facet-row">
+          <input type="checkbox" name="person" value="{{ person.id }}"
+                 {% if person.id|string in (active.get('person', '')).split(',') %}checked{% endif %}>
+          <span>{{ person.name }}</span><span class="facet-count">{{ person.photos }}</span>
+        </label>
+      {% endfor %}
+    {% endif %}
+
     {% for group in sidebar %}
       <h3>{{ t(group['title'], context="facet group") }}</h3>
       {% for entry in group['entries'] %}

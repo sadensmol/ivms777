@@ -36,7 +36,10 @@ the disk matters more than chat does.
 - **People (done, plan 28).** A person is its own `people` record that owns saved
   voices and face groups (design §6). The People tab lists people and holds "Faces to
   name"; the person page shows their voices, face groups and photos in place (design
-  §13). Still future: search, library filters and chat answers by person; a
+  §13). Search, library filters and chat answers by person are done (plan 31):
+  a People sidebar filter, person names in the search box, and chat counts, photo
+  searches and grounding by person (design §9, §9.1, §10, §13). Still future: names in
+  another grammatical case; a
   person page with a grid of all their photos to drill into (its own `ctx`, design
   §13.1); merging two people; picking a
   film narrator from the people in a memory; and a re-cluster that keeps the owner's

@@ -47,10 +47,19 @@ the deterministic questions never touch the model at all.
      (plan 17): a lossy text↔text hop that ranked scene-neighbours (an SUV photo whose
      caption shared "car/sign") next to the real match. Returns the top-k photos.
    - `search_memories` → memories whose name/theme matches (`memories_for_show`).
-   - `none` → no retrieval.
+   - `none` → no retrieval — unless the question names a person of the owner: then it
+     runs the person photo search below, and guardrails never refuse it.
+   - **By person** (design §10 *Chat by person*). Names of the owner's people are found
+     in the text with no model (`search/people.py` `people_in_text`). A photo search
+     that names a person — `search_library`, the guardrails pre-search, the agentic
+     `search` tool — returns only that person's photos: the SigLIP hits for the rest of
+     the question first (cut by the core's `_hard_filter` with `person`), then the
+     newest. A count whose subject is only names ("how many photos of Anna", the direct
+     answer and the agentic `count_photos`) counts the photos that hold every named
+     person.
 3. **Answer — grounded or general, streamed at temperature 0.** For a tool result the
    model is given ONLY those photos/memories (per photo: id, date, caption, top tags,
-   EXIF facts — camera, lens, ISO, aperture, shutter, focal length, coords — ~60
+   the people recognised in it (`people: Anna, Bob`), EXIF facts — camera, lens, ISO, aperture, shutter, focal length, coords — ~60
    tokens) and answers **strictly from them**, citing `[photo:ID]`; the grounding
    prompt forbids inventing a subject not written in a caption and says to report none
    when the results do not match (honest-empty). For `none`, the model answers from
