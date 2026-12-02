@@ -31,6 +31,43 @@ def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> Memor
 
     A memory built before it had texts in other languages has none, so it reads in
     English. Raises LookupError when `group_id` is not a memory."""
+    row = _memory_row(conn, group_id)
+    return _stored_text(row, language) or MemoryText(title=row["name"],
+                                                     description=row["description"])
+
+
+def stored_memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText | None:
+    """The memory's title and description stored for `language`, or None when it has none.
+    Raises LookupError when `group_id` is not a memory."""
+    return _stored_text(_memory_row(conn, group_id), language)
+
+
+def save_memory_text(
+    conn: sqlite3.Connection, group_id: int, language: str, text: MemoryText, *,
+    written_from: MemoryText,
+) -> bool:
+    """Store `text` as the memory's title and description in `language`, beside its other
+    settings, only while its English ones are still `written_from`.
+
+    False, and nothing stored, when the memory was retold meanwhile or is gone (§11)."""
+    try:
+        row = _memory_row(conn, group_id)
+    except LookupError:
+        return False
+    if MemoryText(row["name"], row["description"]) != written_from:
+        return False
+    params = json.loads(row["params"] or "{}")
+    params["texts"] = params.get("texts", {}) | _params_texts({language: text})
+    cursor = conn.execute(
+        "UPDATE groups SET params = ? WHERE id = ? AND kind = 'memory'"
+        " AND name = ? AND COALESCE(description, '') = ? AND params IS ?",
+        (json.dumps(params, ensure_ascii=False), group_id, written_from.title,
+         written_from.description, row["params"]),
+    )
+    return cursor.rowcount == 1
+
+
+def _memory_row(conn: sqlite3.Connection, group_id: int) -> sqlite3.Row:
     row = conn.execute(
         "SELECT name, COALESCE(description, '') AS description, params FROM groups"
         " WHERE id = ? AND kind = 'memory'",
@@ -38,12 +75,17 @@ def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> Memor
     ).fetchone()
     if row is None:
         raise LookupError(f"no memory {group_id}")
+    return row
+
+
+def _stored_text(row: sqlite3.Row, language: str) -> MemoryText | None:
     stored = json.loads(row["params"] or "{}").get("texts", {}).get(language)
-    if isinstance(stored, dict):
-        title, description = stored.get("title"), stored.get("description")
-        if isinstance(title, str) and isinstance(description, str):
-            return MemoryText(title=title, description=description)
-    return MemoryText(title=row["name"], description=row["description"])
+    if not isinstance(stored, dict):
+        return None
+    title, description = stored.get("title"), stored.get("description")
+    if not isinstance(title, str) or not isinstance(description, str):
+        return None
+    return MemoryText(title=title, description=description)
 
 
 def _params_texts(texts: Mapping[str, MemoryText]) -> dict[str, dict[str, str]]:

@@ -2,7 +2,13 @@ import json
 import logging
 import sqlite3
 
-from albums.memory_store import Memory, MemoryText
+from albums.memory_store import (
+    Memory,
+    MemoryText,
+    memory_text,
+    save_memory_text,
+    stored_memory_text,
+)
 from albums.seeds import Candidate
 from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import LANGUAGES as FILM_LANGUAGES
@@ -140,6 +146,33 @@ def compose_memory(
         return Memory(title, description, _ordered(turn.get("order"), kept), signature,
                       texts=texts)
     return None
+
+
+def ensure_memory_text(
+    conn: sqlite3.Connection, client: InferenceClient, model: str, group_id: int,
+    language: str,
+) -> MemoryText:
+    """The memory's title and description in `language`, written by one model call and
+    stored with the memory when it has none in that language yet (§11).
+
+    English, or a stored text, costs no call. A failed call returns the English text and
+    stores nothing, so the next film in `language` tries again. Raises LookupError when
+    `group_id` is not a memory."""
+    english = memory_text(conn, group_id, DEFAULT_LANGUAGE)
+    if language == DEFAULT_LANGUAGE:
+        return english
+    stored = stored_memory_text(conn, group_id, language)
+    if stored is not None:
+        return stored
+    written = write_memory_text(client, model, english.title, english.description, language)
+    if written is None:
+        return english
+    if not save_memory_text(conn, group_id, language, written, written_from=english):
+        logger.info("memory %r: retold while its %s title and description were written; "
+                    "they are not kept", english.title, language)
+        return memory_text(conn, group_id, language)
+    logger.info("memory %r: %s title and description written", english.title, language)
+    return written
 
 
 def write_memory_text(
