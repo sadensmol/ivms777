@@ -121,6 +121,16 @@ and Esc/backdrop/× just closes it.
   swapping only the grid via HTMX so the sidebar and its scroll position stay put; a
   single **Clear all filters** button at the top resets them. Top bar has the search
   box and parsed-filter chips.
+  - **People** opens the sidebar (design §9, §13): a checkbox per person of the owner
+    who is in at least one photo (`<input name="person" value="<id>">`), the person's
+    name and the number of their photos, the most first; absent when no named person is
+    in a photo. Checked people are ANDed: the grid shows only photos that hold all of
+    them. Each shows a chip "Person: <name>" (Russian "Человек: <name>"); its × drops
+    only that person. `person` is kept like every filter param, so the next page, the
+    photo leaf's prev/next and close stay within it.
+  - A search that names a person of the owner (any case, whole words) becomes the
+    person filter: names and photo words only → no `q` and no planner call; other
+    words → the planner reads only those words (design §9.1).
 - `/photo/{id}` — a full-screen view of one photo, always shown **inside the
   collection it was opened from** (the library with its filters/search/sort, an
   Organize album, or a memory). `‹`/`›` buttons and the ← / → arrow keys page to the
@@ -580,6 +590,14 @@ and Esc/backdrop/× just closes it.
   It is the one route that does **not** use the app shell — a fullscreen player has
   no room for the nav, and boosting it would break §13.1's history invariant — so it
   renders its own black page with its own stylesheet.
+  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one field,
+    **The film's idea** (design §11.1), holding the memory's stored idea. Under it, **Use
+    an idea:** buttons fill the field: each idea a stored film of this memory used (its
+    text, cut to 60 characters, the whole text as the tooltip) and **The memory's plot**
+    (the memory's description in the film's language). A button posts nothing. With an
+    edited narration the form also says "Your edited narration is spoken as written: the
+    idea changes none of its words." An idea over 1000 characters is refused under the
+    form with its length.
   - **Not prepared yet:** the memory's title and description over a **Prepare this
     memory** button, with a one-line note that generating the soundtrack and
     narration runs once, on this machine, and is kept until the memory is rebuilt.

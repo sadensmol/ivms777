@@ -333,6 +333,9 @@
     for (const twin of document.querySelectorAll('[data-narration]')) {
       twin.hidden = (twin.dataset.narration === 'draft') !== draft;
     }
+    for (const line of document.querySelectorAll('[data-idea-draft]')) {
+      line.hidden = !draft;
+    }
     for (const button of document.querySelectorAll('[data-title-draft]')) {
       const title = draft ? button.dataset.titleDraft : button.dataset.titleNoDraft;
       if (title) { button.title = title; } else { button.removeAttribute('title'); }
@@ -619,9 +622,9 @@
       endTurn({ reply: result.reply || result.summary });
     } else {
       if (state) {
-        const stage = t(state.stage, { context: 'job stage' });
+        // The server sends the stage line already in the UI language.
         rephraseStage.textContent = t('{stage} · {percent}% (estimate)',
-          { stage, percent: state.percent });
+          { stage: state.stage, percent: state.percent });
       }
       setTimeout(() => { if (mine === ticket) { poll(mine); } }, POLL_MS);
     }

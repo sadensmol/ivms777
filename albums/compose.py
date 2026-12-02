@@ -2,8 +2,16 @@ import json
 import logging
 import sqlite3
 
-from albums.memory_store import Memory
+from albums.memory_store import (
+    Memory,
+    MemoryText,
+    memory_text,
+    save_memory_text,
+    stored_memory_text,
+)
 from albums.seeds import Candidate
+from feed.language import DEFAULT as DEFAULT_LANGUAGE
+from feed.language import LANGUAGES as FILM_LANGUAGES
 from inference.client import ChatMessage, InferenceClient
 from search.semantic import similar_photos
 
@@ -13,29 +21,32 @@ logger = logging.getLogger(__name__)
 # every rule spelled out, ~450 tokens — read fine but a 2B model obeyed the first
 # few lines and dropped the rest, so the voice rules at the bottom never landed.
 # Fewer, blunter sentences with the voice FIRST is what actually changes the prose.
+# Organize tells no story (§11): the description says only what holds the photos
+# together. The story belongs to the film, which the person steers with its idea.
 _SYSTEM_PROMPT = (
     "You are remembering ONE memory from someone's photos — an afternoon, a day, or "
     "a whole stay in one place (a week away is one memory, not seven). You get a "
     "Facts line (dates, weekday, part of day, town) and one line per photo: date · "
     "place · what is in it · tags.\n"
-    "WRITE LIKE A PERSON telling a friend about that day — 2-3 short, easy "
-    "sentences. Say what the day WAS: a cake with a number is a birthday and the "
-    'number is the age ("she turned four"); a lit tree with gifts is Christmas; '
-    "painted faces at the end of October is Halloween. Name the town.\n"
-    'NEVER sound like a machine. No "image", "photo", "picture", "scene", '
-    '"another…", "shows", "captures", "the occasion was", "a festive atmosphere". '
-    "Do not retell the photo lines one by one, do not open the way they open "
-    '("A young girl…"), do not list things or colours.\n'
+    "THE DESCRIPTION SAYS WHAT HOLDS THESE PHOTOS TOGETHER — 1-2 short, plain "
+    "sentences: the occasion or the thread that joins them, where, and when. A cake "
+    'with a number is a birthday and the number is the age ("her 4th birthday"); a '
+    "lit tree with gifts is Christmas; painted faces at the end of October is "
+    "Halloween. Name the town and the date or the span.\n"
+    "TELL NO STORY: no feelings, no mood, no first person, no beginning or ending — "
+    "the film tells the story later. No \"image\", \"photo\", \"picture\", "
+    '"scene", "shows", "captures". Do not retell the photo lines one by one, and do '
+    "not list things or colours.\n"
     "ONLY WHAT IS REALLY THERE. Mention a person only if a photo line mentions one "
     "— never add friends, family, guests or a crowd that is not in the lines. "
-    '(Saying "we" is fine: they were there, they took the photos.) Invent no names '
-    "and nothing that did not happen. A tag that fights the date loses. You may add "
+    "Invent no names and nothing that did not happen. A tag that fights the date "
+    "loses. You may add "
     "ONE short well-known touch about a town that is named.\n"
     "Reply with ONLY one JSON object. For more context first: "
     '{"action":"expand","tool":"similar|facets|nearby","photo_id":<id>}.\n'
     "OTHERWISE ANSWER WITH ALL FIVE KEYS, none ever missing:\n"
     '{"action":"answer","keep":true,"title":"short, warm, names the town",'
-    '"description":"the 2-3 sentences","drop_photo_ids":[],"order":[<photo ids>]}\n'
+    '"description":"the 1-2 plain sentences","drop_photo_ids":[],"order":[<photo ids>]}\n'
     "order is THE ORDER THIS MEMORY IS TOLD IN, and it is decided here and nowhere "
     "else: the album shows the photos in it, and every film made of this memory "
     "follows it. List every photo id you are keeping, exactly once. Put pictures of "
@@ -50,6 +61,16 @@ _SYSTEM_PROMPT = (
     "If they are unrelated, reply exactly "
     '{"action":"answer","keep":false}.'
 )
+
+# The memory's title and description in a film language (§11, §13.2): the film page
+# shows them in the film's language. Same voice as the agent's English.
+_TEXT_PROMPT = (
+    "Translate the title and the description of a memory from someone's photos into "
+    "{language}. Keep every name, place, date and fact, in the same plain, factual "
+    "words. Add nothing. Reply with ONLY one JSON object: "
+    '{{"title": "...", "description": "..."}}'
+)
+_LANGUAGE_NAMES: dict[str, str] = {"ru": "Russian"}
 
 # The prompt must fit the SMALLEST context we run: jetson's `llm_ctx: 2048` (§3.1,
 # deliberately small to shrink gemma's resident footprint on the 8 GB board). At
@@ -121,8 +142,74 @@ def compose_memory(
                        if not ok]
             _skip(candidate, f"answer lacks {', '.join(missing)}", turn)
             return None
-        return Memory(title, description, _ordered(turn.get("order"), kept), signature)
+        texts = {
+            language: text for language in FILM_LANGUAGES if language != DEFAULT_LANGUAGE
+            if (text := write_memory_text(client, model, title, description, language))
+        }
+        return Memory(title, description, _ordered(turn.get("order"), kept), signature,
+                      texts=texts)
     return None
+
+
+def ensure_memory_text(
+    conn: sqlite3.Connection, client: InferenceClient, model: str, group_id: int,
+    language: str,
+) -> MemoryText:
+    """The memory's title and description in `language`, written by one model call and
+    stored with the memory when it has none in that language yet (§11).
+
+    English, or a stored text, costs no call. A failed call returns the English text and
+    stores nothing, so the next film in `language` tries again. Raises LookupError when
+    `group_id` is not a memory."""
+    english = memory_text(conn, group_id, DEFAULT_LANGUAGE)
+    if language == DEFAULT_LANGUAGE:
+        return english
+    stored = stored_memory_text(conn, group_id, language)
+    if stored is not None:
+        return stored
+    written = write_memory_text(client, model, english.title, english.description, language)
+    if written is None:
+        return english
+    if not save_memory_text(conn, group_id, language, written, written_from=english):
+        logger.info("memory %r: retold while its %s title and description were written; "
+                    "they are not kept", english.title, language)
+        return memory_text(conn, group_id, language)
+    logger.info("memory %r: %s title and description written", english.title, language)
+    return written
+
+
+def write_memory_text(
+    client: InferenceClient, model: str, title: str, description: str, language: str,
+) -> MemoryText | None:
+    """The memory's title and description written in `language` by one model call, or
+    None when the call fails or its answer lacks either text.
+
+    A translation of the finished English text rather than a second agent run: the agent
+    prompt is kept short because a small model drops its later rules. A failure is
+    logged here, naming the memory, and costs only the translation (§11)."""
+    messages: list[ChatMessage] = [
+        {"role": "system", "content": _TEXT_PROMPT.format(language=_LANGUAGE_NAMES[language])},
+        {"role": "user", "content": json.dumps({"title": title, "description": description},
+                                               ensure_ascii=False)},
+    ]
+    try:
+        raw = client.complete(model, messages, timeout=60.0)
+    except Exception:  # a failed translation must never cost the memory
+        logger.warning("memory %r: the %s title and description call failed; it stays "
+                       "English", title, language, exc_info=True)
+        return None
+    try:
+        reply = json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
+    except ValueError:
+        reply = None
+    written = reply if isinstance(reply, dict) else {}
+    new_title, new_description = written.get("title"), written.get("description")
+    if (not isinstance(new_title, str) or not new_title.strip()
+            or not isinstance(new_description, str) or not new_description.strip()):
+        logger.warning("memory %r: no usable %s title and description in %r; it stays "
+                       "English", title, language, raw)
+        return None
+    return MemoryText(title=new_title.strip(), description=new_description.strip())
 
 
 def _skip(candidate: Candidate, reason: str, turn: dict) -> None:

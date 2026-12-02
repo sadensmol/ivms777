@@ -23,6 +23,7 @@ from feed.saved_voices import (
     take_to_hear,
     takes_to_hear,
 )
+from i18n import TAKE_COUNT
 from storage.base import Storage
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,8 @@ def hear_takes(
             if cancelled is not None and cancelled():
                 raise Cancelled(HEARING)
             if progress is not None:
-                progress(f"{HEARING} · take {done + 1} of {total}", done / total)
+                progress(f"{HEARING} · {TAKE_COUNT.format(number=done + 1, total=total)}",
+                         done / total)
             with voice_turn(voice_lock, progress, cancelled, done / total):
                 if take_to_hear(conn, owner_id, voice_id, take.id) is None:
                     skipped += 1

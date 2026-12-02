@@ -196,9 +196,11 @@ class Edit:
 
 
 def direct(
-    signals: list[ShotSignal], *, base_seconds: float = 4.5, max_shots: int = 40
+    signals: list[ShotSignal], *, base_seconds: float = 4.5, max_shots: int = 40,
+    energy: str | None = None,
 ) -> Edit:
-    """Turn per-shot signals into a cut film."""
+    """Turn per-shot signals into a cut film. `energy` overrides the one measured from
+    the photos' tags — a tribute is always lively (§11.1)."""
     chosen = signals[:max_shots]
     if not chosen:
         return Edit(shots=(), grade="neutral")
@@ -206,7 +208,7 @@ def direct(
     grade = _grade(chosen)
     # The memory's energy governs WHICH effects are reachable and HOW FAST they hand
     # over (§11.1). A birthday and a hospital visit cannot share a pace.
-    energy = mood.energy(chosen)
+    energy = energy or mood.energy(chosen)
     shots: list[Shot] = []
     for index, signal in enumerate(chosen):
         hero = _is_hero(signal) and not bursts[index]

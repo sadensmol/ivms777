@@ -245,6 +245,8 @@ def _brief(title, description, edit, shots, segments, bars, bpm, total_seconds,
            f"- ANYTHING IN [SQUARE BRACKETS] IS AN INSTRUCTION. It may be in either "
            f"language and any wording — read it and do what it asks. The rest of the "
            f"note is what they said about the memory; it is not for you.\n"
+           f"- THE FILM'S IDEA, when it is given, is what the whole film should be. Obey "
+           f"what it asks of the effects, the cuts and the pace.\n"
            f"- An EFFECT they named goes on the shot covering that moment, with "
            f"whatever parameters suit it. Do not substitute a different one because it "
            f"would look better.\n"

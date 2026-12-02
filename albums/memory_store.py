@@ -1,8 +1,19 @@
 import json
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+# A memory about one person (§11). It is built on its own, so a rebuild of the memories
+# leaves it alone.
+TRIBUTE_KIND = "tribute"
+_NOT_TRIBUTE_SQL = "COALESCE(json_extract(params, '$.kind'), '') != ?"
+
+
+@dataclass(frozen=True)
+class MemoryText:
+    title: str
+    description: str
 
 
 @dataclass(frozen=True)
@@ -15,6 +26,129 @@ class Memory:
     # Stage 2 gives the file to the event and makes a theme a description-only
     # folder (§12), so the kind has to survive the round-trip through `params`.
     kind: str = "event"
+    # The title and description in each film language other than English (§11.1).
+    texts: Mapping[str, MemoryText] = field(default_factory=dict)
+    # A tribute (kind "tribute", §11) is about one person; every other memory has none.
+    person_id: int | None = None
+    person_name: str | None = None
+
+
+def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
+    """Store ONE tribute beside the owner's memories and return its group id (§11).
+
+    Unlike `replace_memories` it touches no other memory, so their ids, notes and films
+    stay."""
+    conn.execute("BEGIN")
+    try:
+        cursor = conn.execute(
+            "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
+            f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
+            (owner_id, memory.title, memory.description,
+             json.dumps(_params(memory), ensure_ascii=False)),
+        )
+        group_id = int(cursor.lastrowid)
+        conn.execute(
+            "INSERT INTO memory_fts(rowid, name, description) VALUES (?, ?, ?)",
+            (group_id, memory.title, memory.description),
+        )
+        conn.executemany(
+            "INSERT INTO group_photos(group_id, photo_id, rank) VALUES (?, ?, ?)",
+            [(group_id, pid, rank) for rank, pid in enumerate(memory.photo_ids)],
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return group_id
+
+
+def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:
+    """The memory's title and description in `language`, else the English ones.
+
+    A memory built before it had texts in other languages has none, so it reads in
+    English. Raises LookupError when `group_id` is not a memory."""
+    row = _memory_row(conn, group_id)
+    return _stored_text(row, language) or MemoryText(title=row["name"],
+                                                     description=row["description"])
+
+
+def stored_memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText | None:
+    """The memory's title and description stored for `language`, or None when it has none.
+    Raises LookupError when `group_id` is not a memory."""
+    return _stored_text(_memory_row(conn, group_id), language)
+
+
+def save_memory_text(
+    conn: sqlite3.Connection, group_id: int, language: str, text: MemoryText, *,
+    written_from: MemoryText,
+) -> bool:
+    """Store `text` as the memory's title and description in `language`, beside its other
+    settings, only while its English ones are still `written_from`.
+
+    False, and nothing stored, when the memory was retold meanwhile or is gone (§11)."""
+    try:
+        row = _memory_row(conn, group_id)
+    except LookupError:
+        return False
+    if MemoryText(row["name"], row["description"]) != written_from:
+        return False
+    params = json.loads(row["params"] or "{}")
+    params["texts"] = params.get("texts", {}) | _params_texts({language: text})
+    cursor = conn.execute(
+        "UPDATE groups SET params = ? WHERE id = ? AND kind = 'memory'"
+        " AND name = ? AND COALESCE(description, '') = ? AND params IS ?",
+        (json.dumps(params, ensure_ascii=False), group_id, written_from.title,
+         written_from.description, row["params"]),
+    )
+    return cursor.rowcount == 1
+
+
+def _memory_row(conn: sqlite3.Connection, group_id: int) -> sqlite3.Row:
+    row = conn.execute(
+        "SELECT name, COALESCE(description, '') AS description, params FROM groups"
+        " WHERE id = ? AND kind = 'memory'",
+        (group_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"no memory {group_id}")
+    return row
+
+
+def _stored_text(row: sqlite3.Row, language: str) -> MemoryText | None:
+    stored = json.loads(row["params"] or "{}").get("texts", {}).get(language)
+    if not isinstance(stored, dict):
+        return None
+    title, description = stored.get("title"), stored.get("description")
+    if not isinstance(title, str) or not isinstance(description, str):
+        return None
+    return MemoryText(title=title, description=description)
+
+
+def _params(memory: Memory) -> dict[str, object]:
+    params: dict[str, object] = {"signature": memory.signature, "kind": memory.kind}
+    if memory.texts:
+        params["texts"] = _params_texts(memory.texts)
+    if memory.person_id is not None:
+        params["person_id"] = memory.person_id
+        params["person_name"] = memory.person_name
+    return params
+
+
+def _params_texts(texts: Mapping[str, MemoryText]) -> dict[str, dict[str, str]]:
+    return {language: {"title": text.title, "description": text.description}
+            for language, text in texts.items()}
+
+
+def tribute_person(conn: sqlite3.Connection, group_id: int) -> tuple[int, str] | None:
+    """The person id and name a tribute was written about, or None when `group_id` is
+    not a tribute."""
+    row = conn.execute("SELECT params FROM groups WHERE id = ? AND kind = 'memory'",
+                       (group_id,)).fetchone()
+    params = json.loads(row["params"] or "{}") if row is not None else {}
+    person_id, name = params.get("person_id"), params.get("person_name")
+    if params.get("kind") != TRIBUTE_KIND or not isinstance(person_id, int) or not name:
+        return None
+    return person_id, str(name)
 
 
 def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
@@ -29,10 +163,12 @@ def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
 
 
 def stored_signature(conn: sqlite3.Connection, owner_id: int) -> str | None:
+    # A tribute is written on its own (§11): its signature says nothing about whether
+    # the memories were built against this library.
     row = conn.execute(
         "SELECT params FROM groups WHERE owner_id = ? AND kind = 'memory'"
-        " ORDER BY id LIMIT 1",
-        (owner_id,),
+        f" AND {_NOT_TRIBUTE_SQL} ORDER BY id LIMIT 1",
+        (owner_id, TRIBUTE_KIND),
     ).fetchone()
     if row is None:
         return None
@@ -41,6 +177,8 @@ def stored_signature(conn: sqlite3.Connection, owner_id: int) -> str | None:
 
 def replace_memories(conn: sqlite3.Connection, owner_id: int, memories: list[Memory]) -> None:
     """Atomically swap the owner's memories, so the tab never shows a half build.
+
+    Tributes are not part of the build (§11): they keep their rows, ids, notes and films.
 
     Each memory's name + description is also (re)indexed into `memory_fts` so chat
     can find a memory by place/occasion/name (§10, §11). The FTS rows are keyed by
@@ -51,18 +189,20 @@ def replace_memories(conn: sqlite3.Connection, owner_id: int, memories: list[Mem
     try:
         conn.execute(
             "DELETE FROM memory_fts WHERE rowid IN"
-            " (SELECT id FROM groups WHERE owner_id = ? AND kind = 'memory')",
-            (owner_id,),
+            " (SELECT id FROM groups WHERE owner_id = ? AND kind = 'memory'"
+            f" AND {_NOT_TRIBUTE_SQL})",
+            (owner_id, TRIBUTE_KIND),
         )
         conn.execute(
-            "DELETE FROM groups WHERE owner_id = ? AND kind = 'memory'", (owner_id,)
+            f"DELETE FROM groups WHERE owner_id = ? AND kind = 'memory' AND {_NOT_TRIBUTE_SQL}",
+            (owner_id, TRIBUTE_KIND),
         )
         for memory in memories:
             cursor = conn.execute(
                 "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
                 f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
                 (owner_id, memory.title, memory.description,
-                 json.dumps({"signature": memory.signature, "kind": memory.kind})),
+                 json.dumps(_params(memory), ensure_ascii=False)),
             )
             group_id = int(cursor.lastrowid)
             conn.execute(
@@ -92,9 +232,21 @@ def rewrite_memory(conn: sqlite3.Connection, group_id: int, memory: Memory) -> N
     again (§11.1). Its edited narration goes too, in every language: its photographs,
     cards and score plan were made for the old telling.
     """
+    # The signature and kind stay; the texts in other languages are the retold ones, so a
+    # language the retelling could not write reads in English (§11).
+    row = conn.execute("SELECT params FROM groups WHERE id = ? AND kind = 'memory'",
+                       (group_id,)).fetchone()
+    params = json.loads(row["params"] or "{}") if row is not None else {}
+    params.pop("texts", None)
+    if memory.texts:
+        params["texts"] = _params_texts(memory.texts)
+    if memory.person_id is not None:
+        params["person_id"] = memory.person_id
+        params["person_name"] = memory.person_name
     conn.execute(
-        "UPDATE groups SET name = ?, description = ? WHERE id = ? AND kind = 'memory'",
-        (memory.title, memory.description, group_id),
+        "UPDATE groups SET name = ?, description = ?, params = ?"
+        " WHERE id = ? AND kind = 'memory'",
+        (memory.title, memory.description, json.dumps(params, ensure_ascii=False), group_id),
     )
     conn.execute("DELETE FROM group_photos WHERE group_id = ?", (group_id,))
     conn.executemany(
@@ -168,7 +320,9 @@ def read_memories(conn: sqlite3.Connection, owner_id: int) -> list[Memory]:
         params = json.loads(row["params"] or "{}")
         memories.append(Memory(row["name"], row["description"], photo_ids,
                                params.get("signature", ""),
-                               params.get("kind", "event")))
+                               params.get("kind", "event"),
+                               person_id=params.get("person_id"),
+                               person_name=params.get("person_name")))
     return memories
 
 
