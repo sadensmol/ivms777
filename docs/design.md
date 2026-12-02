@@ -274,7 +274,9 @@ library.
   order asked; a new request of an account replaces only its own waiting job, in its
   place, and Cancel drops only the account's own. Within one account the old behaviour
   stays: a new prepare cancels its own running film, and its new film takes its turn
-  in the line.
+  in the line. A cancelled film frees its page at once but keeps the device until its
+  model call ends; a Prepare sent in that gap, of any account, waits in the line, so
+  only one film ever runs and no hand-over cancels a film of another account.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
 

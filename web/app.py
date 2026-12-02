@@ -427,6 +427,12 @@ def create_app(settings: Settings) -> FastAPI:
     # language): one per account, in the order asked. Each one gets its turn; no
     # account's request drops another account's waiting film (§3.2).
     app.state.feed_waiting = []
+    # True from a film's start until its thread hands over or ends — also while a
+    # cancelled film still finishes its model call. `feed_building` goes to None at
+    # once on Cancel (the page is free), but the device is not: a new film waits for
+    # the slot, so only one film runs at a time and no handover cancels a film that
+    # started in that gap (§3.2).
+    app.state.feed_slot_busy = False
     # One voice-model call at a time in this process: a film narration and a voice test
     # take turns on it (§2.16 E, D52).
     app.state.voice_calls = threading.Lock()
@@ -1655,19 +1661,21 @@ def create_app(settings: Settings) -> FastAPI:
         if narrator is not None:
             _store_narrator(group_id, language, narrator)
         owner_id = current_owner()
-        if app.state.feed_building is None:
-            _start_film(key, language, owner_id)
-            return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
-        # One film at a time per process (§3.2). Rather than a dead end — "wait, or go
-        # cancel it somewhere else" — cancel the running one and QUEUE this one: the
-        # finishing thread starts it. One click, and the limit is still one at a time.
-        busy_key, busy_language = app.state.feed_building
         with app.state.jobs_lock:
+            building = app.state.feed_building
+            if building is None and not app.state.feed_slot_busy:
+                _start_film(key, language, owner_id)
+                return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
+            # One film at a time per process (§3.2). Rather than a dead end — "wait, or
+            # go cancel it somewhere else" — QUEUE this one: the finishing thread starts
+            # it. A cancelled film still finishing its model call holds the slot too.
             _queue_film(owner_id, key, language)
-        if app.state.feed_owner != owner_id:
-            # Another account's film: wait behind it and never cancel it (§3.2).
-            return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
-        app.state.feed_run += 1        # stop our own running one; ours is queued
+            if building is None or app.state.feed_owner != owner_id:
+                # Another account's film, or a cancelled one finishing: wait behind
+                # it and never cancel it (§3.2).
+                return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
+            app.state.feed_run += 1        # stop our own running one; ours is queued
+        busy_key, busy_language = building
         return RedirectResponse(
             f"/feed/{key}?lang={language}&busy={busy_key}:{busy_language}",
             status_code=303,
@@ -1721,6 +1729,7 @@ def create_app(settings: Settings) -> FastAPI:
         model = planner_model()
         app.state.feed_run += 1
         run_id = app.state.feed_run
+        app.state.feed_slot_busy = True
         app.state.feed_building = (key, language)
         app.state.feed_owner = owner_id
         app.state.feed_progress = {"stage": "starting", "fraction": 0.0}
@@ -1761,11 +1770,15 @@ def create_app(settings: Settings) -> FastAPI:
                     app.state.voice_drain.wake()
                 except Exception:  # a cleanup must never block the queued film
                     logger.exception("waking the voice drain after %s (%s) failed", key, language)
-                # The next waiting film whose memory still exists starts.
+                # The next waiting film whose memory still exists starts; with none,
+                # the slot is free. Both under the lock, so a Prepare never queues
+                # behind a slot that no thread will hand over.
                 with app.state.jobs_lock:
                     while (queued := _take_queued_film()) is not None:
                         if _start_film(*queued):
                             break
+                    else:
+                        app.state.feed_slot_busy = False
 
         thread = threading.Thread(target=run, daemon=True)
         # Started before it is published, and both under the lock: whoever waits on

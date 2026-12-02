@@ -170,3 +170,70 @@ def test_a_cancel_drops_only_the_accounts_own_waiting_film(app, accounts, films)
         _join_all(app, "feed_build_thread")
 
     assert films.owners == [(1, "en"), (3, "en")]
+
+
+class _FilmRuns:
+    """`build_presentation` for the cancel-gap cases: holds the first film until the
+    test releases it, records each film's account, language and whether it was
+    cancelled when it ended, and the most films that ever ran at once."""
+
+    def __init__(self) -> None:
+        self.ended: list[tuple[int, str, bool]] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.most_at_once = 0
+        self._running = 0
+        self._lock = threading.Lock()
+
+    def __call__(self, conn, client, audio, owner_id, group_id, *, language, cancelled, **kw):
+        with self._lock:
+            first = not self.entered.is_set()
+            self._running += 1
+            self.most_at_once = max(self.most_at_once, self._running)
+        if first:
+            self.entered.set()
+            self.release.wait(WAIT_S)
+        with self._lock:
+            self._running -= 1
+            self.ended.append((owner_id, language, cancelled()))
+
+
+@pytest.fixture
+def film_runs(app, accounts, films, monkeypatch) -> _FilmRuns:
+    runs = _FilmRuns()
+    monkeypatch.setattr("web.app.build_presentation", runs)
+    return runs
+
+
+def test_a_film_started_while_a_cancelled_film_finishes_waits_and_is_never_cancelled(
+        app, accounts, film_runs):
+    anna, ben, cleo = accounts
+    try:
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert film_runs.entered.wait(WAIT_S)
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        anna.post(f"/feed/{MEMORY}/cancel", data={"lang": "en"})
+        cleo.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+    finally:
+        film_runs.release.set()
+        _join_all(app, "feed_build_thread")
+
+    assert film_runs.ended == [(1, "en", True), (2, "en", False), (3, "en", False)]
+    assert film_runs.most_at_once == 1
+
+
+def test_an_own_prepare_after_a_cancel_waits_behind_the_account_already_waiting(
+        app, accounts, film_runs):
+    anna, ben, _ = accounts
+    try:
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert film_runs.entered.wait(WAIT_S)
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        anna.post(f"/feed/{MEMORY}/cancel", data={"lang": "en"})
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "ru"})
+    finally:
+        film_runs.release.set()
+        _join_all(app, "feed_build_thread")
+
+    assert film_runs.ended == [(1, "en", True), (2, "en", False), (1, "ru", False)]
+    assert film_runs.most_at_once == 1
