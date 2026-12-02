@@ -273,13 +273,16 @@ def build_presentation(
     title, description = _memory_row(conn, owner_id, group_id)
     # A tribute is a funny story about one person (§11): its film is bright and lively
     # whatever the photos' own tags say, and it is told as a tribute to them (§11.1).
+    # One energy for the whole film — pace, narrator and score — so it cannot contradict
+    # itself (§11.1); None lets each measure the photos' tags.
     tribute = tribute_person(conn, group_id)
     tribute_name = tribute[1] if tribute is not None else ""
+    forced_energy = HIGH if tribute is not None else None
     _mark_running(conn, group_id, language, current_signature(conn, owner_id))
     shot_signals = read_signals(conn, group_id)
     step("planning the shots")
     edit = direct(shot_signals, base_seconds=base_seconds, max_shots=max_shots,
-                  energy=HIGH if tribute is not None else None)
+                  energy=forced_energy)
     photo_ids = [shot.photo_id for shot in edit.shots]
     # THE USER'S NARRATOR, when they chose one (D17, D18): a preset or one of their saved
     # voices. A saved-voice film is narrated by saved voices only. Neither choice ever
@@ -426,7 +429,8 @@ def build_presentation(
             passage_voices = _passage_voices(story, language, speaker, bracketed,
                                              saved=saved_cast)
         else:
-            speaker = preset_pick or pick_speaker(language, shot_signals)
+            speaker = preset_pick or pick_speaker(language, shot_signals,
+                                                  energy=forced_energy)
             passage_voices = _passage_voices(story, language, speaker, bracketed)
         narrator_asked_was_real = bool(preset_pick or saved_pick)
     # A saved pick follows every rule of a saved-voice film below, and never falls back
@@ -553,7 +557,7 @@ def build_presentation(
     # writes each brief from the photographs that stretch actually shows, because a
     # single prompt can only ever describe the average of the whole memory — which is
     # what made every film sound like one bed under different pictures.
-    energy = HIGH if tribute is not None else measure_energy(shot_signals)
+    energy = forced_energy or measure_energy(shot_signals)
     sections = plan_sections(
         shot_signals, _passages(segments, story.script, edit), runtime, energy,
         model_plan=story.score, hint=story.music_prompt, title=title,

@@ -157,14 +157,17 @@ def _band(language: str, energy: str) -> tuple[str, ...]:
     return _by(language, register="warm") or _by(language, register="neutral")
 
 
-def pick_speaker(language: str, signals: list[ShotSignal]) -> str | None:
+def pick_speaker(
+    language: str, signals: list[ShotSignal], *, energy: str | None = None
+) -> str | None:
     """The film's narrator when nothing cast one — derived from the memory itself.
 
     Two things choose it, both deterministic, so the same memory is always read by the
     same voice:
 
     - the memory's **energy** (`feed/mood.py`) picks the register, so the voice agrees
-      with the score, which is chosen from the same signal;
+      with the score, which is chosen from the same signal; `energy` overrides the one
+      measured from the tags, as for a tribute (§11.1);
     - the memory's own **photographs** pick which voice of that register, so two quiet
       afternoons do not sound like the same narrator reading twice.
 
@@ -173,7 +176,7 @@ def pick_speaker(language: str, signals: list[ShotSignal]) -> str | None:
     """
     if not offered(language):
         return None
-    options = _band(language, mood.energy(signals)) or tuple(
+    options = _band(language, energy or mood.energy(signals)) or tuple(
         speaker.name for speaker in offered(language)
     )
     return options[_seed(signals) % len(options)]

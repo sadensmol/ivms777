@@ -3206,8 +3206,9 @@ things obey it so the film cannot contradict itself:
   a party, not to a hospital visit.
 
 **A tribute's film is always bright and funny** (§11). For a memory of kind `tribute`
-the energy is `high` whatever the photos' tags say — the score, its sampling, the pace
-and the effects are those of a party — and the story pass is told, in the film's
+the energy is `high` whatever the photos' tags say — the score, its sampling, the pace,
+the effects and the narrator the film falls back to are those of a party — and the
+story pass is told, in the film's
 language, that this is a funny tribute to the named person, like a birthday toast. The
 film's recorded decisions name the tribute's person.
 
