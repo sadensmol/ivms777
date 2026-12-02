@@ -64,6 +64,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("photos", "ai_description", "TEXT"),
     ("photos", "caption_vec", "BLOB"),
     ("photos", "faces_scan", "TEXT"),
+    ("photos", "duplicate_of", "INTEGER REFERENCES photos(id) ON DELETE SET NULL"),
     ("groups", "description", "TEXT"),
     ("chat_messages", "elapsed_ms", "INTEGER"),
     ("memory_presentations", "decisions_json", "TEXT"),

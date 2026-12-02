@@ -165,6 +165,14 @@ class Settings(BaseSettings):
     # nomic text embedder can be dropped from the resident set entirely (§8.1).
     similar_use_captions: bool = True
 
+    # Near-duplicates (§6.1). Two photos are near-duplicates when their 64-bit perceptual
+    # hashes differ in at most `duplicate_phash_max` bits and, when both are embedded, their
+    # image cosine is at least `duplicate_image_min`. The burst pair of TECH-73 differs in 2
+    # bits; a mirrored frame lands at ~32, the random-pair level. The cosine bar sits well
+    # above the similar-strip gate (0.80, the top 4% of pairs) so it confirms the same scene.
+    duplicate_phash_max: int = Field(default=10, ge=0, le=64)
+    duplicate_image_min: float = Field(default=0.90, ge=0.0, le=1.0)
+
     # Face groups (§6, §8). The lowest cosine similarity at which a new face joins a
     # group; None means the face model's declared `match_threshold` (`models/catalog.py`).
     face_match_threshold: float | None = Field(default=None, ge=0.0, le=1.0)

@@ -13,7 +13,9 @@ photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,      -- sha256 of file bytes; the identity
   storage_key     TEXT NOT NULL,      -- where the original lives in Storage
-  phash           TEXT,               -- perceptual hash, near-duplicate groups
+  phash           TEXT,               -- 64-bit DCT perceptual hash, 16 hex (design §6.1)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+                                      -- the main photo of its near-duplicate group; NULL = main or alone
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -33,6 +35,16 @@ photos (
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX photos_duplicate_of ON photos(duplicate_of);
+
+-- the outbox of removing one near-duplicate photo from the library (design §6.1);
+-- the worker drains it with the folder-deletion photo cascade
+photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
 
 -- every local path these bytes arrived from; >1 row means a duplicate on disk
 photo_sources (

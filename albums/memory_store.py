@@ -267,6 +267,19 @@ def _reindex_memory(conn: sqlite3.Connection, group_id: int, memory: Memory) -> 
     )
 
 
+def main_photo_ids_for_group(conn: sqlite3.Connection, group_id: int) -> list[int]:
+    """This memory's photographs that are no near-duplicate member (§6.1), in its stored
+    order: what a retelling is told from."""
+    return [
+        int(row["photo_id"])
+        for row in conn.execute(
+            "SELECT gp.photo_id FROM group_photos gp JOIN photos p ON p.id = gp.photo_id"
+            " WHERE gp.group_id = ? AND p.duplicate_of IS NULL ORDER BY gp.rank",
+            (group_id,),
+        )
+    ]
+
+
 def photo_ids_for_group(conn: sqlite3.Connection, group_id: int) -> list[int]:
     """This memory's photographs, in its own stored order."""
     return [

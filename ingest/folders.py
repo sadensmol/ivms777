@@ -1,14 +1,19 @@
-"""Upload folders as a first-class list, with outbox-driven deletion (§3.2c).
+"""Upload folders as a first-class list, with outbox-driven deletion (§3.2c), and the
+removal of one near-duplicate photo from the library (§6.1).
 
 A "folder" is a distinct `uploads.root_label` for the owner. Deleting one removes
 its library photos and ALL their metadata — never the source folder on disk. The
 request only enqueues the intent (`folder_deletions`); a worker drains it, so the
-cascade is reliable across restarts and never blocks the UI.
+cascade is reliable across restarts and never blocks the UI. Removing one photo of a
+near-duplicate group runs the same way, through `photo_removals`, and deletes that
+photo with the same cascade.
 """
 
 import sqlite3
 from datetime import UTC, datetime
 
+from i18n import UserMessage
+from ingest.duplicates import duplicate_group
 from ingest.people import prune_empty_groups
 from ingest.thumbs import thumb_key
 from storage.base import Storage
@@ -46,6 +51,68 @@ def enqueue_folder_deletion(conn: sqlite3.Connection, owner_id: int, root_label:
         " ON CONFLICT(owner_id, root_label) DO NOTHING",
         (owner_id, root_label, _now()),
     )
+
+
+class PhotoRemovalRefused(UserMessage):
+    """A removal the library does not allow; the message says why."""
+
+
+def request_photo_removal(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> None:
+    """Record the intent to remove one photo of a near-duplicate group from the library
+    (§6.1). Idempotent. Refused when the photo is in no group, or when no photo of its
+    group would stay."""
+    group = duplicate_group(conn, owner_id, photo_id)
+    if not group:
+        raise PhotoRemovalRefused("This photo has no near-duplicates, so it cannot be removed here.")
+    removing = removal_requested_ids(conn, owner_id)
+    if not any(member != photo_id and member not in removing for member in group):
+        raise PhotoRemovalRefused("At least one photo of the group must stay in the library.")
+    conn.execute(
+        "INSERT INTO photo_removals(owner_id, photo_id, requested_at) VALUES (?, ?, ?)"
+        " ON CONFLICT(photo_id) DO NOTHING",
+        (owner_id, photo_id, _now()),
+    )
+
+
+def request_group_removal(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> None:
+    """Record the removal of every photo of the photo's near-duplicate group except its
+    main photo, which stays in the library (§6.1)."""
+    group = duplicate_group(conn, owner_id, photo_id)
+    if not group:
+        raise PhotoRemovalRefused("This photo has no near-duplicates, so it cannot be removed here.")
+    for member in group[1:]:
+        request_photo_removal(conn, owner_id, member)
+
+
+def removal_requested_ids(conn: sqlite3.Connection, owner_id: int) -> set[int]:
+    """The owner's photos with a pending removal."""
+    return {
+        int(row["photo_id"]) for row in conn.execute(
+            "SELECT photo_id FROM photo_removals WHERE owner_id = ?", (owner_id,)
+        )
+    }
+
+
+def process_photo_removals(
+    conn: sqlite3.Connection,
+    originals: Storage,
+    derived: Storage,
+    owner_id: int,
+    grid_px: int,
+    detail_px: int,
+) -> int:
+    """Drain the photo-removal outbox: delete each photo and every trace of it, as a
+    folder deletion does, then clear the outbox row. Returns the count."""
+    pending = conn.execute(
+        "SELECT id, photo_id FROM photo_removals WHERE owner_id = ?", (owner_id,)
+    ).fetchall()
+    for row in pending:
+        _delete_photo(conn, originals, derived, row["photo_id"], grid_px, detail_px)
+        conn.execute("DELETE FROM photo_removals WHERE id = ?", (row["id"],))
+    if pending:
+        _prune_empty_memories(conn, owner_id)
+        prune_empty_groups(conn, owner_id)
+    return len(pending)
 
 
 def process_folder_deletions(

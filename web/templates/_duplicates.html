@@ -1,0 +1,53 @@
+{# The near-duplicate group of this photo (§6.1, §13). A thumbnail opens that photo
+   IN this photo's duplicates layer with REPLACE, so history stays [grid, photo] and
+   close goes back here first (§13.1). Remove answers this section in place: it pushes
+   no history, and the worker removes the photo from the library, never from disk. #}
+<div id="duplicates">
+{% if duplicates %}
+  <h3>{{ tn("Near-duplicates — {count} photo", "Near-duplicates — {count} photos", duplicates|length) }}</h3>
+  <p class="hint">{{ t("The library shows only the main photo of this group. Memories and films use only the main photo. Remove takes a photo out of the library; the file on your disk stays.") }}</p>
+  <div class="duplicates-strip">
+    {% for d in duplicates %}
+      <div class="duplicate-item{{ ' current' if d.id == photo_id else '' }}{{ ' removing' if d.removing else '' }}">
+        {% if d.id == photo_id %}
+          <img src="/thumb/{{ d.id }}" loading="lazy" alt="">
+        {% else %}
+          <a href="/photo/{{ d.id }}?ctx=duplicates:{{ photo_id }}"
+             onclick="location.replace(this.href);return false;">
+            <img src="/thumb/{{ d.id }}" loading="lazy" alt="">
+          </a>
+        {% endif %}
+        <div class="duplicate-meta">
+          {% if d.main %}<span class="duplicate-main">{{ t("Main photo") }}</span>{% else %}<span></span>{% endif %}
+          {% if d.likeness is not none %}<span class="why-pct" title="{{ t("Likeness to the main photo") }}">{{ '%.0f'|format(d.likeness) }}%</span>{% endif %}
+        </div>
+        {% if d.removing %}
+          <span class="hint">{{ t("Removing…") }}</span>
+        {% else %}
+          <button class="reprocess-btn danger"
+                  hx-post="/photo/{{ photo_id }}/duplicates/{{ d.id }}/remove"
+                  hx-target="#duplicates" hx-swap="outerHTML"
+                  hx-confirm="{{ t("Remove this photo from the library? The file on your disk stays.") }}">{{ t("Remove from library") }}</button>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+  <button class="show-more"
+          hx-post="/photo/{{ photo_id }}/duplicates/remove-all"
+          hx-target="#duplicates" hx-swap="outerHTML"
+          hx-confirm="{{ t("Remove every photo of this group except the main photo from the library? The files on your disk stay.") }}">{{ t("Remove all duplicates — keep the main photo") }}</button>
+  <p class="duplicate-error" hidden></p>
+  <script>
+    (function () {
+      var section = document.getElementById("duplicates");
+      section.addEventListener("htmx:responseError", function (event) {
+        var error = section.querySelector(".duplicate-error");
+        var reason = event.detail.xhr.responseText;
+        try { reason = JSON.parse(reason).detail || reason; } catch (ignored) {}
+        error.textContent = reason;
+        error.hidden = false;
+      });
+    })();
+  </script>
+{% endif %}
+</div>
