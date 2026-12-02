@@ -255,6 +255,7 @@ def write_story(
     context_tokens: int | None = None, photos: list[str] | None = None,
     facts: str = "", cancelled: Callable[[], bool] | None = None, teller: str = "",
     idea: str = "",
+    tribute: str = "",
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
 
@@ -270,7 +271,9 @@ def write_story(
        sentence's photograph is then asked for again, on its own (`match_photographs`).
 
     The story is told in the first person. `teller` names who tells it — the person of
-    the saved voice the user chose as narrator; "" keeps the "I" unnamed.
+    the saved voice the user chose as narrator; "" keeps the "I" unnamed. `tribute` names
+    the person a tribute is about (§11.1): the story is told as a funny tribute to them;
+    "" for any other memory.
 
     `idea` is the film's idea from the person (`memory_ideas`): it leads both calls and
     decides the plot, the angle and the tone. "" leaves both prompts as they were.
@@ -284,7 +287,7 @@ def write_story(
     known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos or [], 1)]
                       + ([facts] if facts else []))
     prose = _tell(client, model, title, description, known, notes, language, low, high,
-                  teller, idea)
+                  teller, idea, tribute)
     if prose and not _is_in_language(prose, language):
         # Composing in a second language is hard for a small model; TRANSLATING text it
         # can already see is much easier, so the fallback is a translation pass rather
@@ -507,6 +510,16 @@ _TELL_IDEA = {
            "the title, the description and every label below. A fact it states is true. "
            "Never read aloud a wish about the music or the voice.\n\n"),
 }
+# A TRIBUTE (§11): a funny story about one person, mostly for a birthday. The tone is
+# the whole point, so it is said before the facts.
+_TRIBUTE = {
+    "ru": ("ЭТО ПОСВЯЩЕНИЕ. Герой фильма — {name}. Расскажи смешную, весёлую историю, "
+           "как тост на дне рождения: добрые шутки, лёгкое поддразнивание, улыбка в "
+           "конце. Всё — про {name}.\n\n"),
+    "en": ("THIS IS A TRIBUTE to {name}. Make it FUNNY and bright, like a birthday toast: "
+           "warm jokes, gentle teasing, a smile at the end. Every part of it is about "
+           "{name}.\n\n"),
+}
 _TELL_NOTES = {
     "ru": ("ЧТО РАССКАЗАЛ САМ ЧЕЛОВЕК. Это правда о том дне, важнее всех меток выше, "
            "и КАЖДОЕ должно прозвучать в рассказе — на своём месте, в том порядке, в "
@@ -521,7 +534,8 @@ _TELL_NOTES = {
 
 
 def _tell(client, model: str, title: str, description: str, known: str, notes: str,
-          language: str, low: int, high: int, teller: str, idea: str = "") -> str:
+          language: str, low: int, high: int, teller: str, idea: str = "",
+          tribute: str = "") -> str:
     """The story. One call, one job, no bookkeeping. "" when it could not be written."""
     template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
     note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)
@@ -530,6 +544,9 @@ def _tell(client, model: str, title: str, description: str, known: str, notes: s
                     if teller else "")
     idea_block = (_TELL_IDEA.get(language, _TELL_IDEA[DEFAULT]).format(idea=idea)
                   if idea else "")
+    if tribute:
+        teller_block = (_TRIBUTE.get(language, _TRIBUTE[DEFAULT]).format(name=tribute)
+                        + teller_block)
     prompt = template.format(title=title, description=description, teller=teller_block,
                              idea=idea_block, known=known or "-", notes=note_block,
                              low=low, high=high)

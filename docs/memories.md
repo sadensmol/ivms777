@@ -103,7 +103,8 @@ by design: one photo may sit in one event and several themes, which `group_photo
    never collapses the overlap between an event and a theme.
 5. **Persist.** Each memory → `groups(kind='memory')` + `group_photos`; a photo may
    land in many. `params` records how it was built (kind, seed, model) and, under
-   `texts`, the memory's title and description in Russian (design §11). The swap is
+   `texts`, the memory's title and description in Russian (design §11); a Russian film
+   build writes them later when the memory has none (design §11.1). The swap is
    atomic (`albums/memory_store.py::replace_memories`) and, in the same transaction,
    re-indexes each memory's name/description into `memory_fts` — the index chat's
    memory-show searches (`find_memories`, §10). Rebuilding memories rebuilds that
@@ -138,6 +139,13 @@ nothing appeared" is answerable after the fact.
 > contents, could not produce overlapping or thematic memories, and fragmented one
 > outing across nearby spots. The coarse time/region seeder is kept **only** as the
 > step-1 pooling that bounds context — never as the decider.
+
+**Tributes are not part of a build.** A tribute (design §11) is a memory of kind
+`tribute` about one person, written on its own from that person's captioned photos by
+`albums/tribute.py`. The atomic swap, the stale signature and the stored count all leave
+tributes out, so Rebuild memories keeps every tribute with its id, notes and films.
+Retell of a tribute picks the person's photos again and writes it again as a funny
+tribute, in place.
 
 The `groups`/`group_photos` tables — reserved and unused in the earlier design — now
 back Memories. They remain available for a future "save this album" action on the
