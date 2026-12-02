@@ -276,7 +276,10 @@ library.
   stays: a new prepare cancels its own running film, and its new film takes its turn
   in the line. A cancelled film frees its page at once but keeps the device until its
   model call ends; a Prepare sent in that gap, of any account, waits in the line, so
-  only one film ever runs and no hand-over cancels a film of another account.
+  only one film ever runs and no hand-over cancels a film of another account. A job
+  that cannot start (its thread, its model client or a database read fails) is logged
+  and skipped: the next waiting job starts, and with none the slot is free, so the
+  page never shows a job that no thread runs.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
 

@@ -1068,7 +1068,7 @@ def create_app(settings: Settings) -> FastAPI:
         owner_id = current_owner()
         with app.state.jobs_lock:
             if not app.state.memories_building:
-                _start_memories(owner_id)
+                _start_memories(owner_id)   # a start that fails is logged; nothing runs
             elif app.state.memories_owner != owner_id \
                     and owner_id not in app.state.memories_waiting:
                 # Another account's build runs: wait behind it and behind every
@@ -1078,16 +1078,25 @@ def create_app(settings: Settings) -> FastAPI:
 
     def _start_next_memories() -> None:
         """On the finishing build's thread: start the build of the account that has
-        waited longest, if any."""
+        waited longest. A build that cannot start is skipped (logged) for the next one,
+        so no account waits behind a build that never runs."""
         with app.state.jobs_lock:
             app.state.memories_building = False
-            if app.state.memories_waiting:
-                _start_memories(app.state.memories_waiting.pop(0))
+            while app.state.memories_waiting:
+                if _start_memories(app.state.memories_waiting.pop(0)):
+                    return
 
-    def _start_memories(owner_id: int) -> None:
-        ctx = context()
-        client = app.state.inference_override or ctx.settings.build_inference_client()[0]
-        model = planner_model()
+    def _start_memories(owner_id: int) -> bool:
+        """Start the account's memories build on a daemon thread (call under
+        `jobs_lock`). False when it could not start (logged): `memories_building` is
+        then False, so nothing waits on a build that never runs (§3.2)."""
+        try:
+            ctx = context()
+            client = app.state.inference_override or ctx.settings.build_inference_client()[0]
+            model = planner_model()
+        except Exception:  # a build that cannot start must not hold the slot
+            logger.exception("starting the memories build of account %s failed", owner_id)
+            return False
         app.state.memories_owner = owner_id
         app.state.memories_building = True
         app.state.memories_progress = {"done": 0, "total": 0}
@@ -1106,13 +1115,21 @@ def create_app(settings: Settings) -> FastAPI:
             finally:
                 _start_next_memories()
 
-        thread = threading.Thread(target=run, daemon=True)
-        # Started before it is published, and both under the lock: whoever waits on
-        # `memories_build_thread` never sees a thread that has not started, and the
-        # job it hands over to cannot be published before it.
-        with app.state.jobs_lock:
+        return _launch_memories(threading.Thread(target=run, daemon=True))
+
+    def _launch_memories(thread: threading.Thread) -> bool:
+        """Start a memories thread and publish it (call under `jobs_lock`): whoever waits
+        on `memories_build_thread` never sees a thread that has not started, and the
+        job it hands over to cannot be published before it. A start that fails frees
+        the slot, so the page never shows a build that no thread runs."""
+        try:
             thread.start()
-            app.state.memories_build_thread = thread
+        except Exception:
+            logger.exception("starting the memories build thread failed")
+            app.state.memories_building = False
+            return False
+        app.state.memories_build_thread = thread
+        return True
 
     @app.get("/organize/memories/progress", response_class=HTMLResponse)
     def memories_progress() -> HTMLResponse:
@@ -1593,14 +1610,15 @@ def create_app(settings: Settings) -> FastAPI:
         """
         ctx = context()
         group_id = _memory_group(key)
-        if app.state.memories_building:
-            return RedirectResponse("/organize?by=memories", status_code=303)
         client = app.state.inference_override or ctx.settings.build_inference_client()[0]
         model = planner_model()
         owner_id = current_owner()
-        app.state.memories_owner = owner_id
-        app.state.memories_building = True
-        app.state.memories_progress = {"done": 0, "total": 1}
+        with app.state.jobs_lock:
+            if app.state.memories_building:
+                return RedirectResponse("/organize?by=memories", status_code=303)
+            app.state.memories_owner = owner_id
+            app.state.memories_building = True
+            app.state.memories_progress = {"done": 0, "total": 1}
 
         def run() -> None:
             # ctx.conn is thread-local (§5), so this daemon thread uses its own.
@@ -1613,13 +1631,8 @@ def create_app(settings: Settings) -> FastAPI:
                 app.state.memories_progress = {"done": 1, "total": 1}
                 _start_next_memories()
 
-        thread = threading.Thread(target=run, daemon=True)
-        # Started before it is published, and both under the lock: whoever waits on
-        # `memories_build_thread` never sees a thread that has not started, and the
-        # job it hands over to cannot be published before it.
         with app.state.jobs_lock:
-            thread.start()
-            app.state.memories_build_thread = thread
+            _launch_memories(threading.Thread(target=run, daemon=True))
         # Back to the memory grid, which is where the button lives: the memory is what
         # changed, and its films are gone until it is prepared again.
         return RedirectResponse("/organize?by=memories", status_code=303)
@@ -1720,16 +1733,21 @@ def create_app(settings: Settings) -> FastAPI:
         """Begin one film on a daemon thread, and hand off to a queued one on the way
         out so a Regenerate pressed during a build is honoured without the request
         ever blocking. `owner_id` is explicit: the hand-off runs on the finishing
-        thread, which has no request. False when the memory is gone."""
-        ctx = context()
-        group_id = group_id_for_album_key(ctx.conn, owner_id, key)
-        if group_id is None:  # the memory went away while the film waited
+        thread, which has no request. Call under `jobs_lock`. False when no film
+        started — the memory is gone, or a step of the start failed (logged) — and then
+        the slot and the page are as they were, so the caller moves on (§3.2)."""
+        try:
+            ctx = context()
+            group_id = group_id_for_album_key(ctx.conn, owner_id, key)
+            if group_id is None:  # the memory went away while the film waited
+                return False
+            client = ctx.settings.build_models_client()
+            model = planner_model()
+        except Exception:  # a film that cannot start must not hold the slot
+            logger.exception("starting the film for %s (%s) failed", key, language)
             return False
-        client = ctx.settings.build_models_client()
-        model = planner_model()
         app.state.feed_run += 1
         run_id = app.state.feed_run
-        app.state.feed_slot_busy = True
         app.state.feed_building = (key, language)
         app.state.feed_owner = owner_id
         app.state.feed_progress = {"stage": "starting", "fraction": 0.0}
@@ -1773,20 +1791,30 @@ def create_app(settings: Settings) -> FastAPI:
                 # The next waiting film whose memory still exists starts; with none,
                 # the slot is free. Both under the lock, so a Prepare never queues
                 # behind a slot that no thread will hand over.
+                # A film that cannot start is skipped (logged) for the next one.
                 with app.state.jobs_lock:
-                    while (queued := _take_queued_film()) is not None:
-                        if _start_film(*queued):
-                            break
-                    else:
-                        app.state.feed_slot_busy = False
+                    started = False
+                    try:
+                        while not started and (queued := _take_queued_film()) is not None:
+                            started = _start_film(*queued)
+                    finally:
+                        if not started:
+                            app.state.feed_slot_busy = False
 
         thread = threading.Thread(target=run, daemon=True)
-        # Started before it is published, and both under the lock: whoever waits on
-        # `feed_build_thread` never sees a thread that has not started, and the
-        # job it hands over to cannot be published before it.
-        with app.state.jobs_lock:
+        # Started before it is published, under the caller's lock: whoever waits on
+        # `feed_build_thread` never sees a thread that has not started, and the job it
+        # hands over to cannot be published before it. The slot is busy only once a
+        # thread really runs; a start that fails leaves no "being made" behind.
+        try:
             thread.start()
-            app.state.feed_build_thread = thread
+        except Exception:
+            logger.exception("starting the film thread for %s (%s) failed", key, language)
+            app.state.feed_building = None
+            app.state.feed_progress = {}
+            return False
+        app.state.feed_slot_busy = True
+        app.state.feed_build_thread = thread
         return True
 
     @app.get("/feed/{key}/prepare/progress", response_class=HTMLResponse)
@@ -1845,12 +1873,12 @@ def create_app(settings: Settings) -> FastAPI:
         # saved. The UI is free at once; the GPU finishes its current call in the
         # background and throws the result away.
         owner_id = current_owner()
-        # Only this account's own film: another account's runs on (§3.2).
-        if app.state.feed_building is not None and app.state.feed_owner == owner_id:
-            app.state.feed_run += 1
-            app.state.feed_building = None
-            app.state.feed_progress = {}
         with app.state.jobs_lock:
+            # Only this account's own film: another account's runs on (§3.2).
+            if app.state.feed_building is not None and app.state.feed_owner == owner_id:
+                app.state.feed_run += 1
+                app.state.feed_building = None
+                app.state.feed_progress = {}
             app.state.feed_waiting = [
                 film for film in app.state.feed_waiting if film[0] != owner_id
             ]

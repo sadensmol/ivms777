@@ -2,6 +2,7 @@
 account is never dropped by another account's request; each one gets its turn."""
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -237,3 +238,129 @@ def test_an_own_prepare_after_a_cancel_waits_behind_the_account_already_waiting(
 
     assert film_runs.ended == [(1, "en", True), (2, "en", False), (1, "ru", False)]
     assert film_runs.most_at_once == 1
+
+
+class _StartFails(threading.Thread):
+    """A job thread whose `start()` raises on the chosen calls, as it does when the
+    process can make no new thread."""
+
+    calls = 0
+    failing: frozenset[int] = frozenset()
+
+    def start(self) -> None:
+        type(self).calls += 1
+        if type(self).calls in self.failing:
+            raise RuntimeError("can't start new thread")
+        super().start()
+
+
+def _failing_thread_starts(monkeypatch, *failing: int) -> None:
+    starts = type("Starts", (_StartFails,), {"calls": 0, "failing": frozenset(failing)})
+    monkeypatch.setattr("web.app.threading", SimpleNamespace(**{**vars(threading), "Thread": starts}))
+
+
+def test_a_handover_whose_models_client_fails_frees_the_slot_for_the_next_film(
+        app, accounts, film_runs, monkeypatch):
+    anna, ben, cleo = accounts
+    calls = []
+
+    def models_client(self):
+        calls.append(1)
+        if len(calls) == 2:     # the handover to the waiting film
+            raise ConnectionError("database is locked")
+        return object()
+
+    monkeypatch.setattr(Settings, "build_models_client", models_client)
+    try:
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert film_runs.entered.wait(WAIT_S)
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+    finally:
+        film_runs.release.set()
+        _join_all(app, "feed_build_thread")
+    cleo.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+    _join_all(app, "feed_build_thread")
+
+    assert [owner for owner, _, _ in film_runs.ended] == [1, 3]
+    assert app.state.feed_slot_busy is False
+    assert app.state.feed_building is None
+
+
+def test_a_handover_whose_thread_cannot_start_moves_on_to_the_next_film(
+        app, accounts, film_runs, monkeypatch):
+    anna, ben, cleo = accounts
+    _failing_thread_starts(monkeypatch, 2)
+    try:
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert film_runs.entered.wait(WAIT_S)
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        cleo.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+    finally:
+        film_runs.release.set()
+        _join_all(app, "feed_build_thread")
+
+    assert [owner for owner, _, _ in film_runs.ended] == [1, 3]
+    assert app.state.feed_slot_busy is False
+    assert app.state.feed_building is None
+
+
+def test_a_prepare_whose_thread_cannot_start_shows_no_film_being_made(
+        app, accounts, film_runs, monkeypatch):
+    anna, ben, _ = accounts
+    _failing_thread_starts(monkeypatch, 1)
+
+    anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+
+    assert app.state.feed_building is None
+    assert app.state.feed_slot_busy is False
+    try:
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert film_runs.entered.wait(WAIT_S)
+    finally:
+        film_runs.release.set()
+        _join_all(app, "feed_build_thread")
+    assert [owner for owner, _, _ in film_runs.ended] == [2]
+
+
+def test_a_memories_handover_whose_thread_cannot_start_moves_on_to_the_next_account(
+        app, accounts, monkeypatch):
+    held = _Held()
+    monkeypatch.setattr(
+        "web.app.build_memories",
+        lambda conn, client, model, owner_id, **kw: held.record((owner_id,)),
+    )
+    _failing_thread_starts(monkeypatch, 2)
+    anna, ben, cleo = accounts
+    try:
+        anna.post("/organize/memories/rebuild")
+        assert held.entered.wait(WAIT_S)
+        ben.post("/organize/memories/rebuild")
+        cleo.post("/organize/memories/rebuild")
+    finally:
+        held.release.set()
+        _join_all(app, "memories_build_thread")
+
+    assert held.owners == [(1,), (3,)]
+    assert app.state.memories_building is False
+
+
+def test_a_memories_rebuild_whose_thread_cannot_start_leaves_no_build_running(
+        app, accounts, monkeypatch):
+    held = _Held()
+    monkeypatch.setattr(
+        "web.app.build_memories",
+        lambda conn, client, model, owner_id, **kw: held.record((owner_id,)),
+    )
+    _failing_thread_starts(monkeypatch, 1)
+    anna, ben, _ = accounts
+
+    anna.post("/organize/memories/rebuild")
+
+    assert app.state.memories_building is False
+    try:
+        ben.post("/organize/memories/rebuild")
+        assert held.entered.wait(WAIT_S)
+    finally:
+        held.release.set()
+        _join_all(app, "memories_build_thread")
+    assert held.owners == [(2,)]
