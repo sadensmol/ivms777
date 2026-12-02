@@ -565,8 +565,14 @@ and Esc/backdrop/× just closes it.
   row** — the language selector, ↓ Download (ready film only) and the × close — that
   wraps on a narrow window, and below it, on a ready film, a **settings region** with
   the ↻ Regenerate form, which scrolls inside its own bounded height. No control has a
-  fixed offset from another, each fades on its own (an exporting ↓ Download stays
-  fully visible), and the header's empty parts pass clicks through to the film. The
+  fixed offset from another, and the header's empty parts pass clicks through to the
+  film. While the film plays the controls are hidden, not dimmed: the settings region
+  (and its scrollbar) is hidden for the whole playback, and the action row and the busy
+  notice hide after 2.5 s without pointer activity. A pointer move, a pointer press or
+  Tab shows them again; they stay while the pointer is over a header control. Pause, the
+  end and Esc show everything as before. Each control hides on its own: an exporting
+  ↓ Download stays fully visible and clickable, and a lit ↻ Regenerate stays as the
+  button alone. The
   language selector reads **Film language** (English / Русский), with a **✓** on each
   language whose film is ready; each language is prepared and cached separately, so
   switching offers its own Prepare rather than discarding the other.
