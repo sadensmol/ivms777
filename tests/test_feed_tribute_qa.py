@@ -5,6 +5,7 @@ import pytest
 
 from feed.build import build_presentation
 from feed.mood import HIGH, SAMPLING
+from feed.voice import offered
 from storage.local import LocalStorage
 from tests.factories import add_photo
 from tests.test_feed_build import FakeModels, told
@@ -71,3 +72,15 @@ def test_a_russian_tribute_film_is_told_as_a_tribute_in_russian(conn, tribute, a
     prompt = told(models)
     assert PERSON in prompt
     assert any(word in prompt.casefold() for word in RUSSIAN_TRIBUTE_WORDS)
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+def test_a_calm_tribute_film_is_read_by_a_bright_narrator(conn, tribute, audio, language):
+    # No narrator is cast, so the mood picks one (§11.1); calm photos must not pick it.
+    _tag_every_photo(conn, "vibe", "calm")
+    bright = {speaker.name for speaker in offered(language) if speaker.register == "bright"}
+
+    result = build_presentation(conn, FakeModels(), audio, OWNER, tribute, language=language)
+
+    assert result.decisions["cast"]["narrator_chosen_by"] == "mood"
+    assert result.decisions["cast"]["narrator_used"] in bright
