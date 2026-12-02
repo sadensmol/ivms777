@@ -1,21 +1,102 @@
-"""A tribute: a funny, birthday-style memory about one person (design §11)."""
+"""A tribute: a funny, birthday-style memory about one person (design §11).
 
+The person's face groups say which photos they are in; one model call writes the story,
+and one more writes it in Russian. The tribute is stored as one more memory of kind
+`tribute`, so it plays, takes notes and is retold like any memory.
+"""
+
+import json
+import logging
 import sqlite3
 from collections.abc import Callable, Sequence
 
-from albums.memory_store import Memory
-from inference.client import InferenceClient
-from ingest.people import Person
+from albums.compose import _complete, _ordered, _summarise, write_memory_text
+from albums.memory_store import TRIBUTE_KIND, Memory
+from feed.language import DEFAULT as DEFAULT_LANGUAGE
+from feed.language import LANGUAGES as FILM_LANGUAGES
+from inference.client import ChatMessage, InferenceClient
+from ingest.people import Person, person_photos
+from search.people import PersonPhotos
 
-TRIBUTE_KIND = "tribute"
+logger = logging.getLogger(__name__)
+
 # The most photo lines that fit the smallest model context (albums/compose.py).
 MAX_TRIBUTE_PHOTOS = 24
+MIN_TRIBUTE_PHOTOS = 2
+
+# The job's stages, in English; the page shows them in the UI language (§13.2).
+CHOOSING = "Choosing the photos"
+WRITING = "Writing the tribute"
+TRANSLATING = "Writing it in Russian"
+
+# Short, with the tone FIRST: a small model obeys the opening lines and drops the rest
+# (albums/compose.py).
+_PROMPT = (
+    "You are writing a TRIBUTE to {name} from photos of them — the kind of story friends "
+    "tell at {name}'s birthday party. Make it FUNNY: playful, warm teasing, a little "
+    "mischief, a big smile at the end. {name} is the hero of every line.\n"
+    "You get one line per photo: id · date · place · what is in it · tags. ONLY WHAT IS "
+    "REALLY THERE: invent no events, no other names and no birthday date. Never say "
+    '"image", "photo", "picture" or "shows".\n'
+    "Reply with ONLY one JSON object:\n"
+    '{{"action":"answer","keep":true,"title":"short, funny, names {name}",'
+    '"description":"2-4 short, funny sentences about {name}","drop_photo_ids":[],'
+    '"order":[<photo ids>]}}\n'
+    "order is the order the tribute is told in: list every photo id you keep, exactly "
+    "once. drop_photo_ids holds only a photo that does not belong, usually none."
+)
 
 
 def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> list[int]:
     """The person's captioned photos for a tribute, oldest first: at most
     MAX_TRIBUTE_PHOTOS, spread evenly over all of them, the oldest and newest always in."""
-    return []
+    photo_ids = person_photos(conn, owner_id, person_id)
+    captioned = {
+        int(row["id"]) for row in conn.execute(
+            "SELECT id FROM photos WHERE caption IS NOT NULL"
+            " AND id IN (SELECT value FROM json_each(?))",
+            (json.dumps(photo_ids),),
+        )
+    }
+    ordered = [photo_id for photo_id in photo_ids if photo_id in captioned]
+    if len(ordered) <= MAX_TRIBUTE_PHOTOS:
+        return ordered
+    last = len(ordered) - 1
+    return [ordered[int(index * last / (MAX_TRIBUTE_PHOTOS - 1) + 0.5)]
+            for index in range(MAX_TRIBUTE_PHOTOS)]
+
+
+def tribute_people(conn: sqlite3.Connection, owner_id: int) -> set[int]:
+    """The ids of the people who already have a tribute (one per person)."""
+    return {
+        int(row["person_id"]) for row in conn.execute(
+            "SELECT json_extract(params, '$.person_id') AS person_id FROM groups"
+            " WHERE owner_id = ? AND kind = 'memory'"
+            " AND json_extract(params, '$.kind') = ?"
+            " AND json_extract(params, '$.person_id') IS NOT NULL",
+            (owner_id, TRIBUTE_KIND),
+        )
+    }
+
+
+def tribute_candidates(conn: sqlite3.Connection, owner_id: int) -> list[PersonPhotos]:
+    """Each person a tribute can be made for: a face in at least MIN_TRIBUTE_PHOTOS
+    captioned photos and no tribute yet, with the number of those photos, by name."""
+    taken = tribute_people(conn, owner_id)
+    rows = conn.execute(
+        "SELECT pe.id AS id, pe.name AS name, COUNT(DISTINCT p.id) AS photos"
+        " FROM people pe"
+        " JOIN face_groups g ON g.person_id = pe.id AND g.owner_id = pe.owner_id"
+        " JOIN faces f ON f.group_id = g.id"
+        " JOIN photos p ON p.id = f.photo_id AND p.owner_id = pe.owner_id"
+        " WHERE pe.owner_id = ? AND p.caption IS NOT NULL"
+        " GROUP BY pe.id, pe.name HAVING COUNT(DISTINCT p.id) >= ?",
+        (owner_id, MIN_TRIBUTE_PHOTOS),
+    ).fetchall()
+    found = [PersonPhotos(id=row["id"], name=row["name"], photos=row["photos"])
+             for row in rows if row["id"] not in taken]
+    # Python, not COLLATE NOCASE: SQLite folds ASCII only, and names are often Cyrillic.
+    return sorted(found, key=lambda person: (person.name.casefold(), person.id))
 
 
 def compose_tribute(
@@ -34,4 +115,43 @@ def compose_tribute(
 
     `progress(stage, percent)` reports each step; `cancelled()` is checked between the
     model calls. None when the job was cancelled or no usable tribute came back."""
-    return None
+    candidates = list(photo_ids)
+    if progress is not None:
+        progress(WRITING, 20)
+    messages: list[ChatMessage] = [
+        {"role": "system", "content": _PROMPT.format(name=person.name)},
+        {"role": "user", "content": f"The hero: {person.name}\n"
+                                    + _summarise(conn, owner_id, candidates,
+                                                 limit=MAX_TRIBUTE_PHOTOS)},
+    ]
+    turn = _complete(client, model, messages, force_answer=True)
+    if cancelled is not None and cancelled():
+        return None
+    if turn is None:
+        return None  # _complete logged why
+    title = str(turn.get("title") or "").strip()
+    description = str(turn.get("description") or "").strip()
+    if turn.get("action") != "answer" or not turn.get("keep") or not title or not description:
+        logger.warning("tribute for person %s: no usable answer; reply=%s", person.id,
+                       json.dumps(turn, ensure_ascii=False))
+        return None
+    if person.name.casefold() not in title.casefold():
+        title = f"{person.name}: {title}"
+    dropped = set(turn.get("drop_photo_ids") or [])
+    kept = [pid for pid in candidates if pid not in dropped]
+    if len(kept) < MIN_TRIBUTE_PHOTOS:
+        kept = candidates  # the model dropped nearly everything: keep, do not trust it
+    if progress is not None:
+        progress(TRANSLATING, 70)
+    texts = {}
+    for language in FILM_LANGUAGES:
+        if language == DEFAULT_LANGUAGE:
+            continue
+        text = write_memory_text(client, model, title, description, language)
+        if cancelled is not None and cancelled():
+            return None
+        if text is not None:
+            texts[language] = text
+    return Memory(title, description, _ordered(turn.get("order"), kept), signature,
+                  kind=TRIBUTE_KIND, texts=texts, person_id=person.id,
+                  person_name=person.name)

@@ -137,6 +137,13 @@ nothing appeared" is answerable after the fact.
 > outing across nearby spots. The coarse time/region seeder is kept **only** as the
 > step-1 pooling that bounds context — never as the decider.
 
+**Tributes are not part of a build.** A tribute (design §11) is a memory of kind
+`tribute` about one person, written on its own from that person's captioned photos by
+`albums/tribute.py`. The atomic swap, the stale signature and the stored count all leave
+tributes out, so Rebuild memories keeps every tribute with its id, notes and films.
+Retell of a tribute picks the person's photos again and writes it again as a funny
+tribute, in place.
+
 The `groups`/`group_photos` tables — reserved and unused in the earlier design — now
 back Memories. They remain available for a future "save this album" action on the
 live organizers.

@@ -4,6 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+# A memory about one person (§11). It is built on its own, so a rebuild of the memories
+# leaves it alone.
+TRIBUTE_KIND = "tribute"
+_NOT_TRIBUTE_SQL = "COALESCE(json_extract(params, '$.kind'), '') != ?"
 
 
 @dataclass(frozen=True)
@@ -30,8 +34,32 @@ class Memory:
 
 
 def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
-    """Store ONE tribute beside the owner's memories and return its group id (§11)."""
-    return 0
+    """Store ONE tribute beside the owner's memories and return its group id (§11).
+
+    Unlike `replace_memories` it touches no other memory, so their ids, notes and films
+    stay."""
+    conn.execute("BEGIN")
+    try:
+        cursor = conn.execute(
+            "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
+            f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
+            (owner_id, memory.title, memory.description,
+             json.dumps(_params(memory), ensure_ascii=False)),
+        )
+        group_id = int(cursor.lastrowid)
+        conn.execute(
+            "INSERT INTO memory_fts(rowid, name, description) VALUES (?, ?, ?)",
+            (group_id, memory.title, memory.description),
+        )
+        conn.executemany(
+            "INSERT INTO group_photos(group_id, photo_id, rank) VALUES (?, ?, ?)",
+            [(group_id, pid, rank) for rank, pid in enumerate(memory.photo_ids)],
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return group_id
 
 
 def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:
@@ -54,9 +82,31 @@ def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> Memor
     return MemoryText(title=row["name"], description=row["description"])
 
 
+def _params(memory: Memory) -> dict[str, object]:
+    params: dict[str, object] = {"signature": memory.signature, "kind": memory.kind}
+    if memory.texts:
+        params["texts"] = _params_texts(memory.texts)
+    if memory.person_id is not None:
+        params["person_id"] = memory.person_id
+        params["person_name"] = memory.person_name
+    return params
+
+
 def _params_texts(texts: Mapping[str, MemoryText]) -> dict[str, dict[str, str]]:
     return {language: {"title": text.title, "description": text.description}
             for language, text in texts.items()}
+
+
+def tribute_person(conn: sqlite3.Connection, group_id: int) -> tuple[int, str] | None:
+    """The person id and name a tribute was written about, or None when `group_id` is
+    not a tribute."""
+    row = conn.execute("SELECT params FROM groups WHERE id = ? AND kind = 'memory'",
+                       (group_id,)).fetchone()
+    params = json.loads(row["params"] or "{}") if row is not None else {}
+    person_id, name = params.get("person_id"), params.get("person_name")
+    if params.get("kind") != TRIBUTE_KIND or not isinstance(person_id, int) or not name:
+        return None
+    return person_id, str(name)
 
 
 def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
@@ -71,10 +121,12 @@ def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
 
 
 def stored_signature(conn: sqlite3.Connection, owner_id: int) -> str | None:
+    # A tribute is written on its own (§11): its signature says nothing about whether
+    # the memories were built against this library.
     row = conn.execute(
         "SELECT params FROM groups WHERE owner_id = ? AND kind = 'memory'"
-        " ORDER BY id LIMIT 1",
-        (owner_id,),
+        f" AND {_NOT_TRIBUTE_SQL} ORDER BY id LIMIT 1",
+        (owner_id, TRIBUTE_KIND),
     ).fetchone()
     if row is None:
         return None
@@ -83,6 +135,8 @@ def stored_signature(conn: sqlite3.Connection, owner_id: int) -> str | None:
 
 def replace_memories(conn: sqlite3.Connection, owner_id: int, memories: list[Memory]) -> None:
     """Atomically swap the owner's memories, so the tab never shows a half build.
+
+    Tributes are not part of the build (§11): they keep their rows, ids, notes and films.
 
     Each memory's name + description is also (re)indexed into `memory_fts` so chat
     can find a memory by place/occasion/name (§10, §11). The FTS rows are keyed by
@@ -93,20 +147,20 @@ def replace_memories(conn: sqlite3.Connection, owner_id: int, memories: list[Mem
     try:
         conn.execute(
             "DELETE FROM memory_fts WHERE rowid IN"
-            " (SELECT id FROM groups WHERE owner_id = ? AND kind = 'memory')",
-            (owner_id,),
+            " (SELECT id FROM groups WHERE owner_id = ? AND kind = 'memory'"
+            f" AND {_NOT_TRIBUTE_SQL})",
+            (owner_id, TRIBUTE_KIND),
         )
         conn.execute(
-            "DELETE FROM groups WHERE owner_id = ? AND kind = 'memory'", (owner_id,)
+            f"DELETE FROM groups WHERE owner_id = ? AND kind = 'memory' AND {_NOT_TRIBUTE_SQL}",
+            (owner_id, TRIBUTE_KIND),
         )
         for memory in memories:
             cursor = conn.execute(
                 "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
                 f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
-                (owner_id, memory.title, memory.description, json.dumps(
-                    {"signature": memory.signature, "kind": memory.kind}
-                    | ({"texts": _params_texts(memory.texts)} if memory.texts else {}),
-                    ensure_ascii=False)),
+                (owner_id, memory.title, memory.description,
+                 json.dumps(_params(memory), ensure_ascii=False)),
             )
             group_id = int(cursor.lastrowid)
             conn.execute(
@@ -144,6 +198,9 @@ def rewrite_memory(conn: sqlite3.Connection, group_id: int, memory: Memory) -> N
     params.pop("texts", None)
     if memory.texts:
         params["texts"] = _params_texts(memory.texts)
+    if memory.person_id is not None:
+        params["person_id"] = memory.person_id
+        params["person_name"] = memory.person_name
     conn.execute(
         "UPDATE groups SET name = ?, description = ?, params = ?"
         " WHERE id = ? AND kind = 'memory'",
@@ -221,7 +278,9 @@ def read_memories(conn: sqlite3.Connection, owner_id: int) -> list[Memory]:
         params = json.loads(row["params"] or "{}")
         memories.append(Memory(row["name"], row["description"], photo_ids,
                                params.get("signature", ""),
-                               params.get("kind", "event")))
+                               params.get("kind", "event"),
+                               person_id=params.get("person_id"),
+                               person_name=params.get("person_name")))
     return memories
 
 

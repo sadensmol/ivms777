@@ -1154,7 +1154,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   `image_embed` model's `dim` — a switch to a different width **drops and recreates
   the vec0 table** rather than migrating it (§4.1).
 - **`groups` / `group_photos`** — a many-to-many junction backing Memories, so a
-  photo may belong to any number of memories (§11).
+  photo may belong to any number of memories (§11). A memory's `params` hold its build
+  `signature`, its `kind` (`event`, `theme` or `tribute`) and its Russian `texts`. A
+  **tribute** (§11) is a `groups(kind='memory')` row with `params.kind = "tribute"`,
+  `params.person_id` (the `people` id it is about) and `params.person_name` (the name it
+  was told with, kept when the person is deleted). No schema change: it is one more
+  memory, so its film, notes and narration drafts cascade from it like any memory's.
 - **`memory_presentations`** — one row per memory **per language** that has been
   prepared as a film (§11.1), keyed `(group_id, language)`: the `Edit` JSON, the
   storage keys of the two generated WAVs, and the library signature it was built
@@ -2244,8 +2249,26 @@ Russian text the retelling could not write reads in English. The film page shows
 in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
 the stage-2 plan keep the English title and description.
 
+**Tributes.** A **tribute** (Russian «Посвящение») is a funny, birthday-style story
+about ONE person — the hero of every line. It has its own **Tributes** entry in the
+dropdown. The owner picks a person there: anyone with a named face (§6) in at least two
+captioned photos and no tribute yet. A background job (stage, percent, Cancel; a second
+Create cancels the running job and runs next) takes that person's captioned photos —
+all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
+smallest context — and makes ONE model call for the title, the story and the photo
+order, through the models service. The title always names the person. One more call
+writes the Russian title and story, as for any memory. A failed or unusable answer
+stores nothing, and the page says that no tribute could be written for that person.
+The tribute is stored as one more memory of kind `tribute` (§6), so it plays, takes
+notes and is retold like a memory; it shares the memories' `memory-<index>` key order.
+**Rebuild memories never touches a tribute**: the swap, the stale signature and the
+Memories grid all leave tributes out. **Retell** of a tribute picks the person's photos
+again and writes it again as a tribute, in place; a person deleted since keeps the
+tribute's photos and the name it was told with. One tribute per person: Retell is how
+it is refreshed.
+
 **Memory composition flow.** The agent decides every membership; heuristics only
-bound context. Runs only over processed photos.
+bound context. Runs only over processed photos. A tribute is built on its own branch.
 
 ```mermaid
 flowchart TB
@@ -2257,6 +2280,11 @@ flowchart TB
     themes --> recon
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
+    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
+    tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
+    twrite --> tru["Russian title and story (params.texts.ru)"]
+    tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
+    tstore --> tui["/organize?by=tributes"]
 ```
 
 **Cost is bounded** (§9.1's batch, offline exception): agent loops are capped and the
@@ -3177,6 +3205,12 @@ things obey it so the film cannot contradict itself:
   (`mood.PACE`), and which effects are reachable at all: `glitch` and `pulse` belong to
   a party, not to a hospital visit.
 
+**A tribute's film is always bright and funny** (§11). For a memory of kind `tribute`
+the energy is `high` whatever the photos' tags say — the score, its sampling, the pace
+and the effects are those of a party — and the story pass is told, in the film's
+language, that this is a funny tribute to the named person, like a birthday toast. The
+film's recorded decisions name the tribute's person.
+
 ### 11.2 Taking the film with you
 
 A film you cannot keep is a demo. **`↓ Download` records the film to a video file**, and
@@ -3557,9 +3591,16 @@ that the six top-level links swap without re-rendering the nav. The routes:
   answered with the layer and the People line, swapped in place. It works on every
   photo leaf, whatever its `ctx` (library, album, memory, similar, chat). All
   drill-down navigation obeys §13.1.
-- **`/organize`** — a principle dropdown (date grain / camera / place / memories) over
-  album cards; memories has the background Rebuild control; the last-opened view is
-  remembered. An **Organize files…** button turns the current principle into a
+- **`/organize`** — a principle dropdown (date grain / memories / tributes / camera /
+  place) over album cards; memories has the background Rebuild control; the last-opened
+  view is remembered. **Tributes** (`/organize?by=tributes`, §11) shows the tribute
+  cards — memory cards, with their films, notes and Retell — and above them a person
+  picker: each person with a named face in at least two captioned photos and no tribute
+  yet, with that number, and **Create tribute** (`POST /organize/tributes`). The job
+  shows its stage for the person and a percentage, polled from
+  `/organize/tributes/progress`, with **Cancel** (`POST /organize/tributes/cancel`).
+  With no one to offer, the page points to naming faces on `/people`. A tribute's film,
+  its Retell and a photo opened from its card all return to the Tributes grid. An **Organize files…** button turns the current principle into a
   stage-2 plan: `/organize/plan` previews the folder tree it would create, asks for
   confirmation, and downloads `ivms777-plan.json` (§12).
   A **memory card** lists one film per language: a link (▶ Play, Open or Prepare
