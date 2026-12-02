@@ -333,6 +333,9 @@
     for (const twin of document.querySelectorAll('[data-narration]')) {
       twin.hidden = (twin.dataset.narration === 'draft') !== draft;
     }
+    for (const line of document.querySelectorAll('[data-idea-draft]')) {
+      line.hidden = !draft;
+    }
     for (const button of document.querySelectorAll('[data-title-draft]')) {
       const title = draft ? button.dataset.titleDraft : button.dataset.titleNoDraft;
       if (title) { button.title = title; } else { button.removeAttribute('title'); }

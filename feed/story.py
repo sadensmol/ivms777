@@ -150,6 +150,9 @@ STORY_SCHEMA: dict = {
             },
         },
         "music_prompt": {"type": "string"},
+        # What the film's idea asks of the music, in one English sentence (§11.1). Required
+        # only when the prompt carries an idea (`_schema`).
+        "music_asked": {"type": "string"},
         # WHERE THE MUSIC CHANGES (§11.1). `[{"from": <1-based passage>, "brief": "…"}]`
         # — two to four moments, each naming what the score becomes there. The model
         # that wrote the passages is the one that knows where the film turns; a single
@@ -226,6 +229,9 @@ class Story:
     # no vote and the passage kept the photograph it came with.
     votes: tuple[int | None, ...] = ()
 
+    # What the film's idea asks of the music, as one English sentence; "" when nothing.
+    music_asked: str = ""
+
     @property
     def chunks(self) -> list[str]:
         """The exact strings to hand to the voice, in order, so that segment `i` of the
@@ -248,6 +254,7 @@ def write_story(
     notes: str = "", directions: str = "", speakers: str = "",
     context_tokens: int | None = None, photos: list[str] | None = None,
     facts: str = "", cancelled: Callable[[], bool] | None = None, teller: str = "",
+    idea: str = "",
     tribute: str = "",
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
@@ -268,6 +275,9 @@ def write_story(
     the person a tribute is about (§11.1): the story is told as a funny tribute to them;
     "" for any other memory.
 
+    `idea` is the film's idea from the person (`memory_ideas`): it leads both calls and
+    decides the plot, the angle and the tone. "" leaves both prompts as they were.
+
     Between the two, the story is checked and repaired against what was asked for — the
     film's language, its length, and every one of the viewer's notes.
 
@@ -277,7 +287,7 @@ def write_story(
     known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos or [], 1)]
                       + ([facts] if facts else []))
     prose = _tell(client, model, title, description, known, notes, language, low, high,
-                  teller, tribute)
+                  teller, idea, tribute)
     if prose and not _is_in_language(prose, language):
         # Composing in a second language is hard for a small model; TRANSLATING text it
         # can already see is much easier, so the fallback is a translation pass rather
@@ -302,7 +312,8 @@ def write_story(
     told = _with_uncovered(client, model, told, notes, language)
     told = _in_place(told, notes)
     return _dress(client, model, told, title, description, edit, shots, language,
-                  digest, notes, directions, speakers, context_tokens, photos, cancelled)
+                  digest, notes, directions, speakers, context_tokens, photos, cancelled,
+                  idea=idea)
 
 
 def introduces_in_order(photos: Sequence[int]) -> bool:
@@ -316,7 +327,7 @@ def _dress(client, model: str, told: list[str], title: str, description: str, ed
            shots: list[str] | None, language: str, digest: str, notes: str,
            directions: str, speakers: str, context_tokens: int | None,
            photos: list[str] | None = None,
-           cancelled: Callable[[], bool] | None = None) -> Story:
+           cancelled: Callable[[], bool] | None = None, *, idea: str = "") -> Story:
     """Stage 2: which photograph carries each sentence, plus the cards, the cast and the
     score plan. Asked ONCE, then repaired — and repaired hard, because the story itself
     is already safe: the worst a bad answer here can do is show the wrong picture.
@@ -326,7 +337,7 @@ def _dress(client, model: str, told: list[str], title: str, description: str, ed
     (§11.1)."""
     story = _attempt(client, model, title, description, edit, shots, language,
                      digest, notes, directions, speakers, insist=False,
-                     context_tokens=context_tokens, told=told)
+                     context_tokens=context_tokens, told=told, idea=idea)
     # A bracket asking for a voice that was never cast is silent: the film looks fine
     # and something the person asked for is simply gone. This does not read the bracket
     # — it notices one exists and was not answered (§11.3).
@@ -342,6 +353,7 @@ def _dress(client, model: str, told: list[str], title: str, description: str, ed
             "is in. Leave every other sentence without one so the film keeps its "
             "narrator.",
             directions, speakers, insist=False, context_tokens=context_tokens, told=told,
+            idea=idea,
         )
         if second.script and any(v.strip() for v in second.voices):
             story = second
@@ -433,6 +445,7 @@ _TELL_PROMPT = {
            "рассказываешь его от первого лица («я», «мы»): что происходило, что ты "
            "чувствовал и почему этот момент был важен.\n\n"
            "{teller}"
+           "{idea}"
            "ЧТО ЭТО ЗА ДЕНЬ: {title}. {description}\n\n"
            "ЧТО НА ФОТОГРАФИЯХ, по порядку дня. Это ФАКТЫ — рассказ строится на них; "
            "не добавляй того, чего здесь нет (погоды, людей, событий). После описания "
@@ -456,6 +469,7 @@ _TELL_PROMPT = {
            "tell it in the first person ('I', 'we'): what happened, what you felt, and "
            "why the moment mattered.\n\n"
            "{teller}"
+           "{idea}"
            "WHAT THE DAY WAS: {title}. {description}\n\n"
            "WHAT THE PHOTOGRAPHS SHOW, in the order of the day. These are the FACTS the "
            "story is built on; add nothing that is not here (no weather, people or "
@@ -484,6 +498,18 @@ _TELLER = {
            "speak of {name} in the third person — not by name, not as 'he' or "
            "'she'.\n\n"),
 }
+# THE FILM'S IDEA, when the person gave one (§11.1): it leads the story. Without it this
+# block is absent rather than empty.
+_TELL_IDEA = {
+    "ru": ("ЗАМЫСЕЛ ФИЛЬМА — его дал сам человек: {idea}\n"
+           "Замысел решает сюжет, угол зрения и тон рассказа. Он важнее названия, "
+           "описания и всех меток ниже. Факт из замысла — правда. Просьбу о музыке или "
+           "о голосе не читай вслух.\n\n"),
+    "en": ("THE FILM'S IDEA, from the person whose memory this is: {idea}\n"
+           "This idea decides the plot, the angle and the tone of the story. It outranks "
+           "the title, the description and every label below. A fact it states is true. "
+           "Never read aloud a wish about the music or the voice.\n\n"),
+}
 # A TRIBUTE (§11): a funny story about one person, mostly for a birthday. The tone is
 # the whole point, so it is said before the facts.
 _TRIBUTE = {
@@ -508,18 +534,22 @@ _TELL_NOTES = {
 
 
 def _tell(client, model: str, title: str, description: str, known: str, notes: str,
-          language: str, low: int, high: int, teller: str, tribute: str = "") -> str:
+          language: str, low: int, high: int, teller: str, idea: str = "",
+          tribute: str = "") -> str:
     """The story. One call, one job, no bookkeeping. "" when it could not be written."""
     template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
     note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)
                   if notes.strip() else "")
     teller_block = (_TELLER.get(language, _TELLER[DEFAULT]).format(name=teller)
                     if teller else "")
+    idea_block = (_TELL_IDEA.get(language, _TELL_IDEA[DEFAULT]).format(idea=idea)
+                  if idea else "")
     if tribute:
         teller_block = (_TRIBUTE.get(language, _TRIBUTE[DEFAULT]).format(name=tribute)
                         + teller_block)
     prompt = template.format(title=title, description=description, teller=teller_block,
-                             known=known or "-", notes=note_block, low=low, high=high)
+                             idea=idea_block, known=known or "-", notes=note_block,
+                             low=low, high=high)
     try:
         payload = _loads(client.text_complete(
             model, [{"role": "user", "content": prompt}],
@@ -972,15 +1002,16 @@ def _translate(client, model: str, story: Story, language: str) -> Story | None:
 def _attempt(client, model, title, description, edit, shots, language, digest="",
              notes="", directions="", speakers="", *, insist: bool,
              context_tokens: int | None = None,
-             told: list[str] | None = None) -> Story:
+             told: list[str] | None = None, idea: str = "") -> Story:
     prompt = _prompt(title, description, edit, shots, language, digest, notes,
                      directions, speakers, insist=insist,
-                     context_tokens=context_tokens, told=told)
+                     context_tokens=context_tokens, told=told, idea=idea)
     try:
         raw = client.text_complete(
             model,
             [{"role": "user", "content": prompt}],
-            json_schema=STORY_SCHEMA,
+            json_schema=(STORY_SCHEMA | {"required": [*STORY_SCHEMA["required"], "music_asked"]}
+                         if idea else STORY_SCHEMA),
             temperature=0.8,
             max_tokens=MAX_OUTPUT_TOKENS,
         )
@@ -1004,6 +1035,7 @@ def _attempt(client, model, title, description, edit, shots, language, digest=""
         voices=voices,
         score=_score(payload.get("score"), len(script)),
         matched=matched,
+        music_asked=str(payload.get("music_asked") or "").strip() if idea else "",
     )
 
 
@@ -1198,7 +1230,7 @@ def _prompt(
     title: str, description: str, edit: Edit, shots: list[str] | None, language: str,
     digest: str = "", notes: str = "", directions: str = "", speakers: str = "",
     *, insist: bool = False, context_tokens: int | None = None,
-    told: list[str] | None = None,
+    told: list[str] | None = None, idea: str = "",
 ) -> str:
     """The story prompt, CUT TO FIT the server's context (§11.1).
 
@@ -1209,11 +1241,11 @@ def _prompt(
     """
     texts = shots or [shot.line for shot in edit.shots]
     fixed = _assemble(title, description, edit, language, digest, notes, directions,
-                      speakers, listing="", insist=insist, told=told)
+                      speakers, listing="", insist=insist, told=told, idea=idea)
     cap = brief_chars(len(edit.shots), len(fixed), context_tokens)
     listing = _listing(texts, len(edit.shots), cap)
     prompt = _assemble(title, description, edit, language, digest, notes, directions,
-                       speakers, listing=listing, insist=insist, told=told)
+                       speakers, listing=listing, insist=insist, told=told, idea=idea)
     if context_tokens and _estimated_tokens(prompt) + RESERVED_TOKENS > context_tokens:
         # Nothing left to cut: the instructions, the notes and one floor-width line per
         # photograph already fill the context. Say so — if the server does reject this,
@@ -1235,7 +1267,7 @@ def _estimated_tokens(text: str) -> int:
 def _assemble(
     title: str, description: str, edit: Edit, language: str, digest: str, notes: str,
     directions: str, speakers: str, *, listing: str, insist: bool,
-    told: list[str] | None = None,
+    told: list[str] | None = None, idea: str = "",
 ) -> str:
     name = _LANGUAGE_NAME.get(language, _LANGUAGE_NAME[DEFAULT])
     told = "\n".join(f"{i + 1}. {text}" for i, text in enumerate(told or []))
@@ -1264,6 +1296,15 @@ def _assemble(
         f"Memory: {title}\n"
         f"What they said about it: {description}\n"
         f"Runtime: about {minutes} minute(s), {len(edit.shots)} shots.\n\n"
+        # THE FILM'S IDEA, above the notes and every label: the person's own word on what
+        # this film is (§11.1).
+        + (f"### THE FILM'S IDEA — FROM THE PERSON WHOSE MEMORY THIS IS\n"
+           f"{idea}\n"
+           f"This idea decides the plot, the angle and the tone of the film. It outranks "
+           f"the memory's title and description and every label below. A fact it states "
+           f"is true. The words are already written; follow the idea in the cards, the "
+           f"voices and the music.\n\n"
+           if idea else "")
         # FIRST, above every machine label: the viewer's own words, typed while
         # watching an earlier cut at the second of the film they belong to (§11.3).
         # Position matters as much as content — a note is a person pointing at a
@@ -1370,6 +1411,10 @@ def _assemble(
            'sounding like one loop under every photograph, so choose the passages '
            'where the story itself turns. English only, whatever the film\'s '
            'language, because the audio model reads nothing else.\n')
+        + ('- "music_asked": what THE FILM\'S IDEA above asks of the music, as one '
+           "English sentence naming the instruments, the tempo and the feeling; an empty "
+           "string when the idea asks nothing of the music. English only.\n"
+           if idea else "")
         + '- "music_prompt": one English sentence describing an instrumental score for '
         "this memory, for a text-to-audio model. **MATCH THE OCCASION AND THE MOOD "
         "GIVEN ABOVE.** A birthday is not scored like a funeral: name the tempo, the "

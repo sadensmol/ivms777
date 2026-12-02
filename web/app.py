@@ -64,6 +64,7 @@ from chat.prefs import get_prefs, set_prefs
 from config import Settings
 from feed.build import Cancelled, NarrationFailed, _cannot_narrate, build_presentation
 from feed.directives import legend as directive_legend
+from feed.ideas import MAX_IDEA_CHARS, idea_suggestions, normalised, read_idea, set_idea
 from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import DISPLAY as LANGUAGE_DISPLAY
 from feed.language import LANGUAGES, get_language
@@ -1129,6 +1130,7 @@ def create_app(settings: Settings) -> FastAPI:
                  and presentation.narration_key is not None
                  and not building and not queued)
         narration = narration_rows(ctx.conn, group_id, language)
+        idea = read_idea(ctx.conn, group_id)
         return templates.TemplateResponse(
             request,
             "feed.html",
@@ -1190,6 +1192,10 @@ def create_app(settings: Settings) -> FastAPI:
                 # A stored choice that cannot narrate is one more option, still selected —
                 # never shown as Automatic (D33, D38).
                 "picker": _narrator_picker(ctx, group_id, language),
+                # The film's idea for the next film, and what may fill its field: the ideas
+                # this memory's films used and the memory's own plot (§11.1).
+                "idea": idea,
+                "idea_suggestions": idea_suggestions(ctx.conn, group_id, language, idea),
                 # What a READY film is missing and why (no music), so a silent film
                 # explains itself instead of looking broken.
                 "missing": (presentation.error
@@ -1582,16 +1588,27 @@ def create_app(settings: Settings) -> FastAPI:
         form = await request.form()
         lang = form.get("lang", "")
         narrator = form.get("narrator")
+        idea = form.get("idea")
         return await run_in_threadpool(
             _prepare, key, lang if isinstance(lang, str) else "",
             narrator if isinstance(narrator, str) or narrator is None else "",
+            idea if isinstance(idea, str) or idea is None else "",
         )
 
-    def _prepare(key: str, lang: str, narrator: str | None) -> RedirectResponse:
+    def _prepare(key: str, lang: str, narrator: str | None,
+                 idea: str | None = None) -> RedirectResponse:
         language = _language(lang)
         group_id = _memory_group(key)   # 404 early rather than inside the thread
+        # The idea is checked before anything is stored, and stored before the build
+        # starts, so the build reads it. An absent field keeps the stored idea (§11.1).
+        if idea is not None and len(normalised(idea)) > MAX_IDEA_CHARS:
+            raise HTTPException(status_code=422, detail=UserMessage(
+                "The idea is longer than this app allows: {length} characters, at most "
+                "{limit}.", length=len(normalised(idea)), limit=MAX_IDEA_CHARS))
         if narrator is not None:
             _store_narrator(group_id, language, narrator)
+        if idea is not None:
+            set_idea(context().conn, group_id, idea)
         if app.state.feed_building is None:
             _start_film(key, language)
             return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)

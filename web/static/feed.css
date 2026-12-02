@@ -161,6 +161,47 @@
   font: inherit;
 }
 
+/* The film's idea in both forms, and the buttons that fill it. */
+.feed-idea {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-width: 100%;
+  font-size: 0.85rem;
+}
+.feed-idea textarea {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid #444;
+  border-radius: 0.35rem;
+  background: #161616;
+  color: #fff;
+  font: inherit;
+  resize: vertical;
+}
+.feed-idea-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  margin: 0;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+.feed-idea-suggestion {
+  max-width: 100%;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid #444;
+  border-radius: 1rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
 .feed-lang {
   display: flex;
   flex-wrap: wrap;

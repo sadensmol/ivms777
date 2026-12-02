@@ -21,29 +21,32 @@ logger = logging.getLogger(__name__)
 # every rule spelled out, ~450 tokens — read fine but a 2B model obeyed the first
 # few lines and dropped the rest, so the voice rules at the bottom never landed.
 # Fewer, blunter sentences with the voice FIRST is what actually changes the prose.
+# Organize tells no story (§11): the description says only what holds the photos
+# together. The story belongs to the film, which the person steers with its idea.
 _SYSTEM_PROMPT = (
     "You are remembering ONE memory from someone's photos — an afternoon, a day, or "
     "a whole stay in one place (a week away is one memory, not seven). You get a "
     "Facts line (dates, weekday, part of day, town) and one line per photo: date · "
     "place · what is in it · tags.\n"
-    "WRITE LIKE A PERSON telling a friend about that day — 2-3 short, easy "
-    "sentences. Say what the day WAS: a cake with a number is a birthday and the "
-    'number is the age ("she turned four"); a lit tree with gifts is Christmas; '
-    "painted faces at the end of October is Halloween. Name the town.\n"
-    'NEVER sound like a machine. No "image", "photo", "picture", "scene", '
-    '"another…", "shows", "captures", "the occasion was", "a festive atmosphere". '
-    "Do not retell the photo lines one by one, do not open the way they open "
-    '("A young girl…"), do not list things or colours.\n'
+    "THE DESCRIPTION SAYS WHAT HOLDS THESE PHOTOS TOGETHER — 1-2 short, plain "
+    "sentences: the occasion or the thread that joins them, where, and when. A cake "
+    'with a number is a birthday and the number is the age ("her 4th birthday"); a '
+    "lit tree with gifts is Christmas; painted faces at the end of October is "
+    "Halloween. Name the town and the date or the span.\n"
+    "TELL NO STORY: no feelings, no mood, no first person, no beginning or ending — "
+    "the film tells the story later. No \"image\", \"photo\", \"picture\", "
+    '"scene", "shows", "captures". Do not retell the photo lines one by one, and do '
+    "not list things or colours.\n"
     "ONLY WHAT IS REALLY THERE. Mention a person only if a photo line mentions one "
     "— never add friends, family, guests or a crowd that is not in the lines. "
-    '(Saying "we" is fine: they were there, they took the photos.) Invent no names '
-    "and nothing that did not happen. A tag that fights the date loses. You may add "
+    "Invent no names and nothing that did not happen. A tag that fights the date "
+    "loses. You may add "
     "ONE short well-known touch about a town that is named.\n"
     "Reply with ONLY one JSON object. For more context first: "
     '{"action":"expand","tool":"similar|facets|nearby","photo_id":<id>}.\n'
     "OTHERWISE ANSWER WITH ALL FIVE KEYS, none ever missing:\n"
     '{"action":"answer","keep":true,"title":"short, warm, names the town",'
-    '"description":"the 2-3 sentences","drop_photo_ids":[],"order":[<photo ids>]}\n'
+    '"description":"the 1-2 plain sentences","drop_photo_ids":[],"order":[<photo ids>]}\n'
     "order is THE ORDER THIS MEMORY IS TOLD IN, and it is decided here and nowhere "
     "else: the album shows the photos in it, and every film made of this memory "
     "follows it. List every photo id you are keeping, exactly once. Put pictures of "
@@ -63,8 +66,8 @@ _SYSTEM_PROMPT = (
 # shows them in the film's language. Same voice as the agent's English.
 _TEXT_PROMPT = (
     "Translate the title and the description of a memory from someone's photos into "
-    "{language}. Keep every name, place and fact, and the same warm, plain voice of a "
-    "person telling a friend. Add nothing. Reply with ONLY one JSON object: "
+    "{language}. Keep every name, place, date and fact, in the same plain, factual "
+    "words. Add nothing. Reply with ONLY one JSON object: "
     '{{"title": "...", "description": "..."}}'
 )
 _LANGUAGE_NAMES: dict[str, str] = {"ru": "Russian"}
