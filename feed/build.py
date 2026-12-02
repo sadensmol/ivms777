@@ -35,6 +35,7 @@ from feed.director import (
     with_narration_timing,
     with_script,
 )
+from feed.ideas import read_idea
 from feed.language import DEFAULT
 from feed.mood import SAMPLING
 from feed.mood import energy as measure_energy
@@ -306,6 +307,9 @@ def build_presentation(
     # The viewer's notes, whole. Nothing is parsed out of them: every pass that can act
     # on an instruction is shown the note verbatim and reads it itself (§11.3).
     viewer_notes = read_notes(conn, group_id)
+    # THE FILM'S IDEA, read once: what the person wants this film to be (§11.1). It leads
+    # the story pass, the score and the conductor; with a draft it changes no word.
+    idea = read_idea(conn, group_id)
     # A note points at whatever was ON SCREEN when it was written, so the previous cut
     # is what turns "0:12" into "photograph 3" — which is what lets a fact attach to a
     # picture instead of to a moment (§11.3).
@@ -353,6 +357,7 @@ def build_presentation(
             speakers=automatic_for_prompt(language, saved_cast) if chosen is None else "",
             context_tokens=context_tokens,
             teller=teller,
+            idea=idea,
         )
     # THE STORY IS THE FILM. The shot list is rebuilt from the script's passages, not
     # from the photo list: a shot is a passage, and a photograph is what illustrates it.
@@ -361,6 +366,7 @@ def build_presentation(
     decisions["story"] = {
         **({"source": "draft", "draft_revision": draft.revision} if draft is not None else {}),
         "context_tokens": context_tokens,
+        "idea": idea or None,
         "teller": teller or None,
         "passages": len(story.script),
         # Whether the final photographs keep the memory's order, "kept" or "broken". A
@@ -550,9 +556,11 @@ def build_presentation(
     sections = plan_sections(
         shot_signals, _passages(segments, story.script, edit), runtime, energy,
         model_plan=story.score, hint=story.music_prompt, title=title,
+        asked=story.music_asked,
     )
     decisions["score"] = {
         "energy": energy,
+        "asked": story.music_asked or None,
         "seed": _seed(group_id, language, signature),
         **SAMPLING[energy],
         "sections": [{"role": s.role, "at": s.at, "seconds": s.seconds, "brief": s.brief}
@@ -596,9 +604,12 @@ def build_presentation(
                for i, _ in (story.script or [(n, "") for n in range(len(edit.shots))])],
         segments=segments, bars=bars, bpm=bpm, total_seconds=runtime,
         digest=digest(shot_signals),
-        # The notes themselves, whole: the conductor reads any instruction in them and
-        # places the effects and lengths it asks for.
-        directions=notes_for_prompt(viewer_notes, previous_seconds, photo_at=photo_at),
+        # The film's idea and the notes themselves, whole: the conductor reads any
+        # instruction in them and places the effects and lengths it asks for.
+        directions="\n".join(part for part in (
+            f"THE FILM'S IDEA, for the whole film: {idea}" if idea else "",
+            notes_for_prompt(viewer_notes, previous_seconds, photo_at=photo_at),
+        ) if part),
     ), keep_timing=aligned, keep_order=bool(story.script))
 
     step("saving the film")

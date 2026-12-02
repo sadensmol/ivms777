@@ -586,6 +586,14 @@ and Esc/backdrop/× just closes it.
   It is the one route that does **not** use the app shell — a fullscreen player has
   no room for the nav, and boosting it would break §13.1's history invariant — so it
   renders its own black page with its own stylesheet.
+  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one field,
+    **The film's idea** (design §11.1), holding the memory's stored idea. Under it, **Use
+    an idea:** buttons fill the field: each idea a stored film of this memory used (its
+    text, cut to 60 characters, the whole text as the tooltip) and **The memory's plot**
+    (the memory's description in the film's language). A button posts nothing. With an
+    edited narration the form also says "Your edited narration is spoken as written: the
+    idea changes none of its words." An idea over 1000 characters is refused under the
+    form with its length.
   - **Not prepared yet:** the memory's title and description over a **Prepare this
     memory** button, with a one-line note that generating the soundtrack and
     narration runs once, on this machine, and is kept until the memory is rebuilt.

@@ -63,13 +63,15 @@ by design: one photo may sit in one event and several themes, which `group_photo
    prose ("a moment filled with sharp, joyful holiday cheer") and they crowded out the
    tags that carry meaning.
 
-   **Voice — a person remembering, not a machine reporting.** The title is short and
-   warm and names the town; the description is 2-3 easy sentences that **say what the
-   day was**: a cake with a number is a birthday and the number is the age ("she
-   turned four"), a lit tree with gifts is Christmas. It never mentions the photos
-   themselves — no "image", "picture", "another view shows", "these photos capture",
-   "the occasion was" — never retells the photo lines one by one, and never lists
-   objects or colours. Saying "we" is fine: they were there, they took the photos.
+   **Voice — what holds the photos together, not a story.** The title is short and
+   names the town; the description is 1-2 plain sentences that **say what joins the
+   photographs**: the occasion or the thread, where, and when. A cake with a number is
+   a birthday and the number is the age ("her 4th birthday"), a lit tree with gifts is
+   Christmas. It **tells no story** (design §11): no feelings, no mood, no first
+   person, no beginning or ending — the film tells the story, steered by its idea
+   (design §11.1). It never mentions the photos themselves — no "image", "picture",
+   "shows", "captures" — never retells the photo lines one by one, and never lists
+   objects or colours.
 
    **The prompt is deliberately SHORT.** The long version — every rule spelled out,
    ~450 tokens — read well but a 2B model obeyed its first few lines and dropped the
@@ -79,12 +81,12 @@ by design: one photo may sit in one event and several themes, which `group_photo
    spelled out at the end with **all four keys**, because compressing that part is what
    made the model omit `description` entirely.
 
-   **Warmth never buys invention.** A 2B model told to be warm fills in the humans it
-   expects: two photos of a birthday cake became "Friends gathered around the sweet
+   **Nothing is invented.** A 2B model told to be warm filled in the humans it
+   expected: two photos of a birthday cake became "Friends gathered around the sweet
    treats". So the rule is hard — **only people a photo line mentions may appear,
    described as it describes them; never friends, family, guests, or a crowd that is
-   not there**. Warmth comes
-   from the real place, light, season, and occasion. Tags are hints, not words to
+   not there**. The facts come
+   from the real place, season, date, and occasion. Tags are hints, not words to
    quote: a `summer` tag on a November day loses to the date. The one thing the model
    may add from its own knowledge is a **short, well-known touch about a place the
    summaries already name** (its mountains, its old town) — the thing a bigger model
