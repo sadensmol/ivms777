@@ -73,6 +73,14 @@ def test_the_voice_and_the_score_agree_about_the_day():
     assert pick_speaker("ru", GRIEF) in [sp.name for sp in offered("ru") if sp.register == "deep"]
 
 
+def test_a_forced_energy_picks_the_register_over_the_tags():
+    # A tribute is lively whatever its photographs say (§11.1): the narrator follows.
+    bright = {lang: [sp.name for sp in offered(lang) if sp.register == "bright"]
+              for lang in ("ru", "en")}
+    assert pick_speaker("ru", GRIEF, energy=mood.HIGH) in bright["ru"]
+    assert pick_speaker("en", GRIEF, energy=mood.HIGH) in bright["en"]
+
+
 def test_the_speaker_table_comes_from_the_catalog():
     # No list of names lives in `feed/voice.py`: a voice added to the catalog is
     # castable the moment it is declared (CLAUDE.md § "A model's own metadata").

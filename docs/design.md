@@ -286,6 +286,10 @@ library.
   language or error), cannot cancel it, and cannot replace it — its own Generate or
   rephrase is refused with "another account is …" until that job ends. The hearing
   state and its Cancel answer only for the account's own voice (404 otherwise).
+- **A tribute job** (§11) belongs to the account that asked for it. One runs at a time.
+  A second Create of the same account replaces its own job; another account's Create
+  waits in line (one per account, in the order asked) and never cancels it. Progress,
+  Cancel and a failed tribute's note show and act only on the account's own job.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
 
@@ -1217,7 +1221,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   `image_embed` model's `dim` — a switch to a different width **drops and recreates
   the vec0 table** rather than migrating it (§4.1).
 - **`groups` / `group_photos`** — a many-to-many junction backing Memories, so a
-  photo may belong to any number of memories (§11).
+  photo may belong to any number of memories (§11). A memory's `params` hold its build
+  `signature`, its `kind` (`event`, `theme` or `tribute`) and its Russian `texts`. A
+  **tribute** (§11) is a `groups(kind='memory')` row with `params.kind = "tribute"`,
+  `params.person_id` (the `people` id it is about) and `params.person_name` (the name it
+  was told with, kept when the person is deleted). No schema change: it is one more
+  memory, so its film, notes and narration drafts cascade from it like any memory's.
 - **`memory_presentations`** — one row per memory **per language** that has been
   prepared as a film (§11.1), keyed `(group_id, language)`: the `Edit` JSON, the
   storage keys of the two generated WAVs, and the library signature it was built
@@ -1321,6 +1330,13 @@ The library is one SQLite file. **The full DDL — every table and index, the
   cascades from `groups`, so §11's atomic memory swap drops the choice together with
   the films. Both NULL = the chosen saved voice was deleted: that film fails until the
   user picks again, and it never becomes Automatic.
+- **`memory_ideas`** — the film's idea for one memory (§11.1), keyed by `group_id`: one
+  line from the person that steers the next film's plot, tone and music, in any
+  language. No row = no idea. The Prepare and ↻ Regenerate forms write it before the build
+  starts (whitespace runs become single spaces, at most 1000 characters; an empty value
+  deletes the row), and every build reads it once. It is the memory's, not a language's:
+  both films read the same idea. `group_id` cascades from `groups`, so §11's atomic
+  memory swap drops it, and a retelling (in place) keeps it.
 - **`narration_drafts`** — the user's edited narration of one memory's film in one
   language (§11.1, §11.3), keyed `(group_id, language)`; no row = the film's own words.
   The first change to a passage seeds the row with ALL passages of the ready film and
@@ -2298,17 +2314,49 @@ the agent's; the pooling only bounds context, and its expand tools route through
 one retriever core (§9.2). **Step-by-step mechanics, tools, and persistence are in
 [`docs/memories.md`](memories.md).**
 
+**Organize tells no story.** A memory's description is the top-level information of the
+grouping: one or two plain sentences that say what holds its photographs together — the
+occasion or the thread, where, and when ("Grandma's 80th birthday at the lake house,
+12 July 2025."). It has no feelings, no first person and no beginning or ending; the
+story belongs to the film (§11.1), which the person steers with its idea. The same rules
+of what is really there hold: no person, name or event that no photo line shows. A
+memory built before this keeps its description until it is rebuilt or retold.
+
 **Each memory is written in English and in Russian.** The agent writes the title and
 description in English. One more model call, through the models service, then writes
 the memory's Russian title and description from them, and the memory stores them with
 its settings (`params.texts.ru`). A failed or unusable call keeps the memory, in English
 only, and logs a warning that names it. Retelling one memory writes both again; a
-Russian text the retelling could not write reads in English. The film page shows them
+Russian text the retelling could not write reads in English. A memory with no text in
+a film's language — built before it had one, or whose call failed — gets it at the
+start of that language's film build (Prepare or Regenerate, stage "writing the
+title", §11.1): the same call, once, stored in `params.texts`. A failed call costs only
+the text: the film is still made, and the next build in that language tries again. It
+is stored only while the English title and description are still the ones it was
+written from, so a Retell during the call is never overwritten. The film page shows them
 in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
 the stage-2 plan keep the English title and description.
 
+**Tributes.** A **tribute** (Russian «Посвящение») is a funny, birthday-style story
+about ONE person — the hero of every line. It has its own **Tributes** entry in the
+dropdown. The owner picks a person there: anyone with a named face (§6) in at least two
+captioned photos and no tribute yet. A background job (stage, percent, Cancel; a second
+Create cancels the running job and runs next) takes that person's captioned photos —
+all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
+smallest context — and makes ONE model call for the title, the story and the photo
+order, through the models service. The title always names the person. One more call
+writes the Russian title and story, as for any memory. A failed or unusable answer
+stores nothing, and the page says that no tribute could be written for that person.
+The tribute is stored as one more memory of kind `tribute` (§6), so it plays, takes
+notes and is retold like a memory; it shares the memories' `memory-<index>` key order.
+**Rebuild memories never touches a tribute**: the swap, the stale signature and the
+Memories grid all leave tributes out. **Retell** of a tribute picks the person's photos
+again and writes it again as a tribute, in place; a person deleted since keeps the
+tribute's photos and the name it was told with. One tribute per person: Retell is how
+it is refreshed.
+
 **Memory composition flow.** The agent decides every membership; heuristics only
-bound context. Runs only over processed photos.
+bound context. Runs only over processed photos. A tribute is built on its own branch.
 
 ```mermaid
 flowchart TB
@@ -2320,6 +2368,11 @@ flowchart TB
     themes --> recon
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
+    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
+    tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
+    twrite --> tru["Russian title and story (params.texts.ru)"]
+    tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
+    tstore --> tui["/organize?by=tributes"]
 ```
 
 **Cost is bounded** (§9.1's batch, offline exception): agent loops are capped and the
@@ -2423,6 +2476,24 @@ whole difference between a film and a slideshow with a soundtrack near it.
    the first person. Each photograph line also carries **the people named in it**
    (`ShotSignal.people`, after the description) — a first-person teller has to know who
    was with them. A photograph with no named person keeps its bare description.
+
+   **The film's idea leads the story** (`feed/ideas.py`, `memory_ideas`, §6). The person
+   may give the film one idea on the Prepare and ↻ Regenerate forms — "grandma's 80th
+   birthday, make it funny, jazz piano" — in any language. The build reads it once, at
+   "writing the narration", and both story calls are shown it first, above the title,
+   the description, the notes and every label: it decides the plot, the angle and the
+   tone. A fact it states is true; events and people still come only from the
+   photographs and the notes, and a wish about the music or the voice is never read
+   aloud. The dressing call also answers `music_asked`: what the idea asks of the music,
+   as one English sentence, or empty. Nothing parses the idea: a model reads it, as it
+   reads a note (§11.3). `music_asked` leads every score section brief, before the
+   measured mood (`feed/score.py`, `mood.music_prompt`'s `asked`), so "jazz piano" is
+   not outvoted by a calm mood. The conductor is shown the idea with the notes, so a
+   wish about the effects or the pace reaches it. In an Automatic film the story pass
+   casts the narrator while it reads the idea; a chosen narrator stays. Every film
+   records the idea in `decisions["story"]["idea"]` (null when there was none) and
+   the asked music in `decisions["score"]["asked"]`. With no idea every prompt is as
+   before.
 4. **Audio** — narration (`POST /speak`) and the score (`POST /music`), both `BATCH`.
    **Narration is MANDATORY and music is not.** A film is a story being told; with no
    voice there is no film, only a slideshow. So a narration that cannot be written in
@@ -2612,7 +2683,12 @@ that click, so time spent idle on the title card or paused does not count.
 **Controls.** The page's controls sit in ONE header, the only fixed element among
 them: an action row (language, ↓ Download, ×) that wraps, and, on a ready film, a
 settings region below it with the ↻ Regenerate form, which scrolls inside its own
-bounded height. There are no fixed offsets between controls, so a wider control
+bounded height. Both film forms, Prepare and ↻ Regenerate, start with **The film's idea**:
+one field that holds the memory's stored idea, and under it buttons that fill it — each
+idea a stored film of this memory used (any language, newest first), and **The memory's
+plot**, the memory's description in the film's language. A button posts nothing; the
+form does. A post without the field keeps the stored idea; an idea over 1000 characters
+is refused with its length, and nothing is stored or started. There are no fixed offsets between controls, so a wider control
 pushes the others along instead of covering them. Each control fades on its own,
 never the header as a whole, so an exporting ↓ Download stays fully visible. The
 header's empty parts pass clicks through to the film (`docs/ui.md`).
@@ -2640,15 +2716,16 @@ no training wait are involved (§4.1).
 
 ```mermaid
 flowchart TB
-    trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice"] --> sig
+    trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice<br/>the film's idea (memory_ideas), stored by the form, read once"] --> memtext
+    memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
-    music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
+    music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
     beats["4c · Beats (PURE numpy, feed/beats.py)<br/>spectral flux → onset envelope → tempo → downbeats<br/>NO model"] --> cond
-    cond["5 · Conduct (model call 2, feed/conductor.py)<br/>briefed with: every photo's description + 10 tag dimensions +<br/>place/time/EXIF + people · every narration sentence's timing ·<br/>every downbeat · the whole effect library<br/>returns: WHEN each shot plays, with which effect + params<br/>never reorders a film with a script: the shots keep the told order<br/>repaired by director.with_arrangement · fallback = even + snapped"] --> persist
+    cond["5 · Conduct (model call 2, feed/conductor.py)<br/>briefed with: every photo's description + 10 tag dimensions +<br/>place/time/EXIF + people · every narration sentence's timing ·<br/>every downbeat · the whole effect library · the film's idea + the notes<br/>returns: WHEN each shot plays, with which effect + params<br/>never reorders a film with a script: the shots keep the told order<br/>repaired by director.with_arrangement · fallback = even + snapped"] --> persist
     persist["6 · Persist<br/>WAVs → data_dir/audio (content-addressed, §6.1)<br/>row → memory_presentations(group_id, language)<br/>saved film: voice check → WAVs → row in one transaction<br/>timeline.passages + script · a used draft is rebased in the same transaction"] --> play
     persist -- "a used saved voice was deleted (no WAV written)" --> failed
     play["/feed/{key}?lang=… — WebGL2 player<br/>CLOCK = the soundtrack's currentTime, never a timer<br/>36 shot effects + 14 transitions, one fragment shader<br/>NO model · NO ffmpeg · a LEAF under the memory grid (§13.1)"] --> save
@@ -2804,8 +2881,10 @@ With a draft (`feed/narration.py`):
   beats and the conductor run as for any film, and the conductor still reads the notes:
   an effect bracket reaches it. When the speech pairs with the shots, every shot keeps
   its narration time, so a timing note changes nothing. A note's words are never narrated
-  and change no word, voice or music of the draft. The stages, the progress bar and Cancel
-  are the same.
+  and change no word, voice or music of the draft. The film's idea changes none of its
+  words either: no story pass reads it, and both forms say "Your edited narration is
+  spoken as written: the idea changes none of its words." The conductor still reads the
+  idea, and the film records it. The stages, the progress bar and Cancel are the same.
 - **The draft is rebased, never consumed.** The new film gets its own passages (`n` from
   0) and times from its own audio. Its ready save runs in ONE `BEGIN IMMEDIATE`: the
   deleted-voice check (a saved-voice film) → the ready row → the rebase of the draft,
@@ -3039,7 +3118,8 @@ too. The card says
 what the button does, under it: it rewrites the title, description and photo order,
 makes no film, and deletes the films of the languages that have one (or "No film to
 delete."), and, when a draft exists, "Deletes your edited narration in: <Language>, …."
-The narrator choices in `memory_narrators` stay.
+The narrator choices in `memory_narrators` stay, and so does the film's idea
+(`memory_ideas`): a retelling neither reads nor changes it.
 
 **THE PHOTO ORDER BELONGS TO THE MEMORY.** It is decided once, by the memory-composing
 agent (`albums/compose.py`), which now returns an `order` alongside `keep`/`title`/
@@ -3239,6 +3319,13 @@ things obey it so the film cannot contradict itself:
 - **the pace** — how many beats a shot cycles through and how fast they hand over
   (`mood.PACE`), and which effects are reachable at all: `glitch` and `pulse` belong to
   a party, not to a hospital visit.
+
+**A tribute's film is always bright and funny** (§11). For a memory of kind `tribute`
+the energy is `high` whatever the photos' tags say — the score, its sampling, the pace,
+the effects and the narrator the film falls back to are those of a party — and the
+story pass is told, in the film's
+language, that this is a funny tribute to the named person, like a birthday toast. The
+film's recorded decisions name the tribute's person.
 
 ### 11.2 Taking the film with you
 
@@ -3645,9 +3732,16 @@ that the six top-level links swap without re-rendering the nav. The routes:
   answered with the layer and the People line, swapped in place. It works on every
   photo leaf, whatever its `ctx` (library, album, memory, similar, chat). All
   drill-down navigation obeys §13.1.
-- **`/organize`** — a principle dropdown (date grain / camera / place / memories) over
-  album cards; memories has the background Rebuild control; the last-opened view is
-  remembered. An **Organize files…** button turns the current principle into a
+- **`/organize`** — a principle dropdown (date grain / memories / tributes / camera /
+  place) over album cards; memories has the background Rebuild control; the last-opened
+  view is remembered. **Tributes** (`/organize?by=tributes`, §11) shows the tribute
+  cards — memory cards, with their films, notes and Retell — and above them a person
+  picker: each person with a named face in at least two captioned photos and no tribute
+  yet, with that number, and **Create tribute** (`POST /organize/tributes`). The job
+  shows its stage for the person and a percentage, polled from
+  `/organize/tributes/progress`, with **Cancel** (`POST /organize/tributes/cancel`).
+  With no one to offer, the page points to naming faces on `/people`. A tribute's film,
+  its Retell and a photo opened from its card all return to the Tributes grid. An **Organize files…** button turns the current principle into a
   stage-2 plan: `/organize/plan` previews the folder tree it would create, asks for
   confirmation, and downloads `ivms777-plan.json` (§12).
   A **memory card** lists one film per language: a link (▶ Play, Open or Prepare
@@ -3844,7 +3938,8 @@ blurbs and model notes of Settings. Counts take the Russian plural forms (1 фо
   a filter URL means the same in both languages.
 - **The memory title and description on the film page follow the film's language**
   (§11, §11.1): `/feed/{key}?lang=ru` shows the Russian title and description the memory
-  build wrote, and the English ones when the memory has none yet. Everywhere else — the
+  build or the Russian film build wrote, and the English ones when the memory has none
+  yet. Everywhere else — the
   Organize grid, chat memory search, the stage-2 plan — the memory text stays English.
 - **Not translated:** text a model wrote (photo titles and descriptions, memory titles
   and descriptions outside the film page, chat answers, narration — the film has its own language), text the

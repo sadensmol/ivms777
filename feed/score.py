@@ -98,6 +98,7 @@ def plan_sections(
     model_plan: tuple[tuple[int, str], ...] = (),
     hint: str = "",
     title: str = "",
+    asked: str = "",
 ) -> list[ScoreSection]:
     """The film's score, as 2-4 briefs with their own start and length.
 
@@ -105,7 +106,8 @@ def plan_sections(
     timings, so a section can only ever start where a sentence starts. `model_plan` is
     the story pass's `(passage index, brief)` plan, used where it is sane and repaired
     where it is not. `hint` is its film-wide sentence (`Story.music_prompt`), which
-    colours any section its plan said nothing about.
+    colours any section its plan said nothing about. `asked` is what the film's idea asks
+    of the music (`Story.music_asked`); it leads every brief.
     """
     runtime = max(MIN_SECTION_SECONDS, min(float(runtime), SCORE_MAX_SECONDS))
     starts = _starts(passages, runtime, model_plan)
@@ -117,7 +119,7 @@ def plan_sections(
         sections.append(ScoreSection(
             role=role,
             brief=_brief(signals, passages, at, end, energy, role,
-                         plan.get(at, "") or hint, title),
+                         plan.get(at, "") or hint, title, asked.strip()),
             at=at,
             seconds=round(end - at, 3),
         ))
@@ -190,12 +192,13 @@ def _plan_by_start(
 
 def _brief(
     signals: list[ShotSignal], passages: list[tuple[float, int]],
-    at: float, end: float, energy: str, role: str, asked: str, title: str,
+    at: float, end: float, energy: str, role: str, planned: str, title: str, asked: str,
 ) -> str:
-    """One section's brief: what the memory is, what is on screen HERE, what this
-    section does, and whatever the story pass asked for."""
+    """One section's brief: what the idea asked for, what the memory is, what is on
+    screen HERE, what this section does, and whatever the story pass planned."""
     here = _signals_between(signals, passages, at, end)
-    measured = mood.music_prompt(title, here or signals, hint=asked, energy_label=energy)
+    measured = mood.music_prompt(title, here or signals, hint=planned, asked=asked,
+                                 energy_label=energy)
     parts = [measured, _scene(here or signals), _ROLE_BRIEF[role]]
     return " ".join(part for part in parts if part).strip()
 

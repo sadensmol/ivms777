@@ -361,6 +361,14 @@ memory_narrators (
   CHECK (voice_id IS NULL OR preset_speaker IS NULL)
 );
 
+-- The film's idea for one memory (design §6, §11.1): one line from the person that steers the next film. No row = no idea.
+-- Written by the Prepare and ↻ Regenerate forms (normalised, at most 1000 characters; empty deletes it); read once per build.
+memory_ideas (
+  group_id   INTEGER PRIMARY KEY REFERENCES groups(id) ON DELETE CASCADE,
+  text       TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 -- The user's edited narration of one memory's film in one language (design §6, §11.3). No row = the film's own words.
 -- Seeded with ALL passages of the ready film on the first change, with every replay input, so a retry never needs that film.
 -- A film made from it REBASES it in the transaction of its ready save: the rows take that film's passages, times and script; the

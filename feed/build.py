@@ -24,7 +24,7 @@ from contextlib import contextmanager
 
 import httpx
 
-from albums.memory_store import current_signature
+from albums.memory_store import current_signature, tribute_person
 from feed.beats import bar_times, estimate_bpm, onset_envelope
 from feed.conductor import arrange
 from feed.director import (
@@ -35,8 +35,9 @@ from feed.director import (
     with_narration_timing,
     with_script,
 )
+from feed.ideas import read_idea
 from feed.language import DEFAULT
-from feed.mood import SAMPLING
+from feed.mood import HIGH, SAMPLING
 from feed.mood import energy as measure_energy
 from feed.narration import draft_story, read_draft, rebase_consumed, timeline_script
 from feed.notes import notes_for_prompt, read_notes
@@ -271,10 +272,18 @@ def build_presentation(
 
     step("reading your photos")
     title, description = _memory_row(conn, owner_id, group_id)
+    # A tribute is a funny story about one person (§11): its film is bright and lively
+    # whatever the photos' own tags say, and it is told as a tribute to them (§11.1).
+    # One energy for the whole film — pace, narrator and score — so it cannot contradict
+    # itself (§11.1); None lets each measure the photos' tags.
+    tribute = tribute_person(conn, group_id)
+    tribute_name = tribute[1] if tribute is not None else ""
+    forced_energy = HIGH if tribute is not None else None
     _mark_running(conn, group_id, language, current_signature(conn, owner_id))
     shot_signals = read_signals(conn, group_id)
     step("planning the shots")
-    edit = direct(shot_signals, base_seconds=base_seconds, max_shots=max_shots)
+    edit = direct(shot_signals, base_seconds=base_seconds, max_shots=max_shots,
+                  energy=forced_energy)
     photo_ids = [shot.photo_id for shot in edit.shots]
     # THE USER'S NARRATOR, when they chose one (D17, D18): a preset or one of their saved
     # voices. A saved-voice film is narrated by saved voices only. Neither choice ever
@@ -306,6 +315,9 @@ def build_presentation(
     # The viewer's notes, whole. Nothing is parsed out of them: every pass that can act
     # on an instruction is shown the note verbatim and reads it itself (§11.3).
     viewer_notes = read_notes(conn, group_id)
+    # THE FILM'S IDEA, read once: what the person wants this film to be (§11.1). It leads
+    # the story pass, the score and the conductor; with a draft it changes no word.
+    idea = read_idea(conn, group_id)
     # A note points at whatever was ON SCREEN when it was written, so the previous cut
     # is what turns "0:12" into "photograph 3" — which is what lets a fact attach to a
     # picture instead of to a moment (§11.3).
@@ -353,6 +365,8 @@ def build_presentation(
             speakers=automatic_for_prompt(language, saved_cast) if chosen is None else "",
             context_tokens=context_tokens,
             teller=teller,
+            idea=idea,
+            tribute=tribute_name,
         )
     # THE STORY IS THE FILM. The shot list is rebuilt from the script's passages, not
     # from the photo list: a shot is a passage, and a photograph is what illustrates it.
@@ -361,7 +375,9 @@ def build_presentation(
     decisions["story"] = {
         **({"source": "draft", "draft_revision": draft.revision} if draft is not None else {}),
         "context_tokens": context_tokens,
+        "idea": idea or None,
         "teller": teller or None,
+        "tribute": tribute_name or None,
         "passages": len(story.script),
         # Whether the final photographs keep the memory's order, "kept" or "broken". A
         # diagnostic: nothing acts on it (§11.1).
@@ -419,7 +435,8 @@ def build_presentation(
             passage_voices = _passage_voices(story, language, speaker, bracketed,
                                              saved=saved_cast)
         else:
-            speaker = preset_pick or pick_speaker(language, shot_signals)
+            speaker = preset_pick or pick_speaker(language, shot_signals,
+                                                  energy=forced_energy)
             passage_voices = _passage_voices(story, language, speaker, bracketed)
         narrator_asked_was_real = bool(preset_pick or saved_pick)
     # A saved pick follows every rule of a saved-voice film below, and never falls back
@@ -546,13 +563,15 @@ def build_presentation(
     # writes each brief from the photographs that stretch actually shows, because a
     # single prompt can only ever describe the average of the whole memory — which is
     # what made every film sound like one bed under different pictures.
-    energy = measure_energy(shot_signals)
+    energy = forced_energy or measure_energy(shot_signals)
     sections = plan_sections(
         shot_signals, _passages(segments, story.script, edit), runtime, energy,
         model_plan=story.score, hint=story.music_prompt, title=title,
+        asked=story.music_asked,
     )
     decisions["score"] = {
         "energy": energy,
+        "asked": story.music_asked or None,
         "seed": _seed(group_id, language, signature),
         **SAMPLING[energy],
         "sections": [{"role": s.role, "at": s.at, "seconds": s.seconds, "brief": s.brief}
@@ -596,9 +615,12 @@ def build_presentation(
                for i, _ in (story.script or [(n, "") for n in range(len(edit.shots))])],
         segments=segments, bars=bars, bpm=bpm, total_seconds=runtime,
         digest=digest(shot_signals),
-        # The notes themselves, whole: the conductor reads any instruction in them and
-        # places the effects and lengths it asks for.
-        directions=notes_for_prompt(viewer_notes, previous_seconds, photo_at=photo_at),
+        # The film's idea and the notes themselves, whole: the conductor reads any
+        # instruction in them and places the effects and lengths it asks for.
+        directions="\n".join(part for part in (
+            f"THE FILM'S IDEA, for the whole film: {idea}" if idea else "",
+            notes_for_prompt(viewer_notes, previous_seconds, photo_at=photo_at),
+        ) if part),
     ), keep_timing=aligned, keep_order=bool(story.script))
 
     step("saving the film")

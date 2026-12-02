@@ -8,16 +8,11 @@ its status call, fails for that file at once: no endless retry, no update notice
 
 import json
 import pathlib
-import shutil
 import subprocess
-
-import pytest
 
 UPLOAD_JS = pathlib.Path(__file__).resolve().parent.parent / "web" / "static" / "upload.js"
 NODE_TIMEOUT_S = 30
 CANNOT_SEND = "the browser could not send this file"
-
-needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 
 HARNESS = r"""
 const SCENARIO = /* SCENARIO */;
@@ -66,7 +61,6 @@ def _run(scenario: dict) -> dict:
     return json.loads(result.stdout)
 
 
-@needs_node
 def test_a_file_the_browser_cannot_send_fails_alone_without_the_update_notice():
     log = _run({"uploads": ["refused-by-browser"], "downAgain": False})
 
@@ -75,7 +69,6 @@ def test_a_file_the_browser_cannot_send_fails_alone_without_the_update_notice():
     assert log["markAway"] == 0
 
 
-@needs_node
 def test_a_proxy_error_while_the_app_answers_fails_the_file_without_the_update_notice():
     log = _run({"uploads": [502], "downAgain": False})
 
@@ -84,7 +77,6 @@ def test_a_proxy_error_while_the_app_answers_fails_the_file_without_the_update_n
     assert log["markAway"] == 0
 
 
-@needs_node
 def test_a_file_sent_during_a_restart_is_sent_again_when_the_app_is_back():
     log = _run({"uploads": ["down", 200], "downAgain": False})
 
@@ -93,7 +85,6 @@ def test_a_file_sent_during_a_restart_is_sent_again_when_the_app_is_back():
     assert log["markAway"] == 1
 
 
-@needs_node
 def test_an_app_that_never_stays_up_fails_the_file_after_a_bounded_wait():
     log = _run({"uploads": ["down"], "downAgain": True})
 
