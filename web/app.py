@@ -337,10 +337,13 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.inference_override = None
     app.state.memories_build_thread = None
     # The account whose memories `memories_building` builds (§3.2): only that account
-    # sees its progress. A build asked by another account meanwhile waits here and
-    # starts when the running one ends; it never cancels it.
+    # sees its progress. Builds asked by other accounts meanwhile wait here, one per
+    # account in the order asked, and start one by one; they never cancel the running one.
     app.state.memories_owner = settings.owner_id
-    app.state.memories_queued_owner = None
+    app.state.memories_waiting = []
+    # Guards the hand-over between the running long job and the waiting ones (§3.2):
+    # requests and finishing job threads change that state at the same time.
+    app.state.jobs_lock = threading.Lock()
 
     def queue_inference(responses: list[str]) -> None:
         from inference.fakes import FakeInferenceClient
@@ -380,6 +383,10 @@ def create_app(settings: Settings) -> FastAPI:
     # its film is set: progress, Cancel and "being made" show only for that account.
     app.state.feed_owner = settings.owner_id
     app.state.feed_queued_owner = settings.owner_id
+    # Films of further accounts that wait behind `feed_queued`, as (owner, key,
+    # language): one per account, in the order asked. Each one gets its turn; no
+    # account's request drops another account's waiting film (§3.2).
+    app.state.feed_waiting = []
     # One voice-model call at a time in this process: a film narration and a voice test
     # take turns on it (§2.16 E, D52).
     app.state.voice_calls = threading.Lock()
@@ -924,7 +931,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "total_photos": sum(a.size for a in albums),
                 "memories_stale": memories_stale,
                 "memories_building": (_memories_building_here()
-                                      or app.state.memories_queued_owner == current_owner()),
+                                      or current_owner() in app.state.memories_waiting),
             },
         )
         # Remember this choice for the next bare /organize load (one year).
@@ -945,12 +952,23 @@ def create_app(settings: Settings) -> FastAPI:
         # so it runs on a daemon thread; the thread gets its own DB connection via
         # the thread-local AppContext.conn.
         owner_id = current_owner()
-        if not app.state.memories_building:
-            _start_memories(owner_id)
-        elif app.state.memories_owner != owner_id:
-            # Another account's build runs: wait behind it, never cancel it (§3.2).
-            app.state.memories_queued_owner = owner_id
+        with app.state.jobs_lock:
+            if not app.state.memories_building:
+                _start_memories(owner_id)
+            elif app.state.memories_owner != owner_id \
+                    and owner_id not in app.state.memories_waiting:
+                # Another account's build runs: wait behind it and behind every
+                # account already waiting, never cancel it (§3.2).
+                app.state.memories_waiting.append(owner_id)
         return RedirectResponse("/organize?by=memories", status_code=303)
+
+    def _start_next_memories() -> None:
+        """On the finishing build's thread: start the build of the account that has
+        waited longest, if any."""
+        with app.state.jobs_lock:
+            app.state.memories_building = False
+            if app.state.memories_waiting:
+                _start_memories(app.state.memories_waiting.pop(0))
 
     def _start_memories(owner_id: int) -> None:
         ctx = context()
@@ -972,10 +990,7 @@ def create_app(settings: Settings) -> FastAPI:
                                force=True, progress=on_progress,
                                use_captions=ctx.settings.similar_use_captions)
             finally:
-                app.state.memories_building = False
-                queued, app.state.memories_queued_owner = app.state.memories_queued_owner, None
-                if queued is not None:
-                    _start_memories(queued)
+                _start_next_memories()
 
         thread = threading.Thread(target=run, daemon=True)
         app.state.memories_build_thread = thread
@@ -986,7 +1001,7 @@ def create_app(settings: Settings) -> FastAPI:
         # Polled by HTMX while a build runs. When it finishes, reload the page so
         # the freshly-built memories render (they are written atomically at the end).
         # A build of another account is not this account's: it reads as finished.
-        if app.state.memories_queued_owner == current_owner():
+        if current_owner() in app.state.memories_waiting:
             return HTMLResponse(
                 '<span hx-get="/organize/memories/progress" hx-trigger="every 1500ms"'
                 ' hx-swap="outerHTML">Waiting for another account\'s memories to finish…</span>'
@@ -1461,10 +1476,7 @@ def create_app(settings: Settings) -> FastAPI:
                 logger.exception("rebuilding memory %s failed", key)
             finally:
                 app.state.memories_progress = {"done": 1, "total": 1}
-                app.state.memories_building = False
-                queued, app.state.memories_queued_owner = app.state.memories_queued_owner, None
-                if queued is not None:
-                    _start_memories(queued)
+                _start_next_memories()
 
         thread = threading.Thread(target=run, daemon=True)
         app.state.memories_build_thread = thread
@@ -1517,16 +1529,12 @@ def create_app(settings: Settings) -> FastAPI:
         # cancel it somewhere else" — cancel the running one and QUEUE this one: the
         # finishing thread starts it. One click, and the limit is still one at a time.
         busy_key, busy_language = app.state.feed_building
+        with app.state.jobs_lock:
+            _queue_film(owner_id, key, language)
         if app.state.feed_owner != owner_id:
-            # Another account's film: queue behind it and never cancel it (§3.2). A
-            # third account's film already waiting keeps its turn.
-            if app.state.feed_queued is None or app.state.feed_queued_owner == owner_id:
-                app.state.feed_queued = (key, language)
-                app.state.feed_queued_owner = owner_id
+            # Another account's film: wait behind it and never cancel it (§3.2).
             return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
-        app.state.feed_queued = (key, language)
-        app.state.feed_queued_owner = owner_id
-        app.state.feed_run += 1        # stop the running one; ours is queued
+        app.state.feed_run += 1        # stop our own running one; ours is queued
         return RedirectResponse(
             f"/feed/{key}?lang={language}&busy={busy_key}:{busy_language}",
             status_code=303,
@@ -1537,18 +1545,45 @@ def create_app(settings: Settings) -> FastAPI:
             and app.state.feed_owner == current_owner()
 
     def _film_queued_here(key: str, language: str) -> bool:
-        return app.state.feed_queued == (key, language) \
-            and app.state.feed_queued_owner == current_owner()
+        owner_id = current_owner()
+        return (app.state.feed_queued == (key, language)
+                and app.state.feed_queued_owner == owner_id) \
+            or (owner_id, key, language) in app.state.feed_waiting
 
-    def _start_film(key: str, language: str, owner_id: int) -> None:
+    def _queue_film(owner_id: int, key: str, language: str) -> None:
+        """Hold one waiting film per account (call under `jobs_lock`). A new request
+        replaces only the account's own waiting film, in its place in the line."""
+        if app.state.feed_queued is None or app.state.feed_queued_owner == owner_id:
+            app.state.feed_queued = (key, language)
+            app.state.feed_queued_owner = owner_id
+            return
+        waiting = app.state.feed_waiting
+        for index, (waiting_owner, _, _) in enumerate(waiting):
+            if waiting_owner == owner_id:
+                waiting[index] = (owner_id, key, language)
+                return
+        waiting.append((owner_id, key, language))
+
+    def _take_queued_film() -> tuple[str, str, int] | None:
+        """Remove the next waiting film and move the line up (call under
+        `jobs_lock`). Returns (key, language, owner) or None."""
+        queued, owner_id = app.state.feed_queued, app.state.feed_queued_owner
+        app.state.feed_queued = None
+        if app.state.feed_waiting:
+            next_owner, next_key, next_language = app.state.feed_waiting.pop(0)
+            app.state.feed_queued = (next_key, next_language)
+            app.state.feed_queued_owner = next_owner
+        return None if queued is None else (*queued, owner_id)
+
+    def _start_film(key: str, language: str, owner_id: int) -> bool:
         """Begin one film on a daemon thread, and hand off to a queued one on the way
         out so a Regenerate pressed during a build is honoured without the request
         ever blocking. `owner_id` is explicit: the hand-off runs on the finishing
-        thread, which has no request."""
+        thread, which has no request. False when the memory is gone."""
         ctx = context()
         group_id = group_id_for_album_key(ctx.conn, owner_id, key)
         if group_id is None:  # the memory went away while the film waited
-            return
+            return False
         client = ctx.settings.build_models_client()
         model = planner_model()
         app.state.feed_run += 1
@@ -1593,14 +1628,16 @@ def create_app(settings: Settings) -> FastAPI:
                     app.state.voice_drain.wake()
                 except Exception:  # a cleanup must never block the queued film
                     logger.exception("waking the voice drain after %s (%s) failed", key, language)
-                queued, queued_owner = app.state.feed_queued, app.state.feed_queued_owner
-                app.state.feed_queued = None
-                if queued is not None:
-                    _start_film(*queued, queued_owner)
+                # The next waiting film whose memory still exists starts.
+                with app.state.jobs_lock:
+                    while (queued := _take_queued_film()) is not None:
+                        if _start_film(*queued):
+                            break
 
         thread = threading.Thread(target=run, daemon=True)
         app.state.feed_build_thread = thread
         thread.start()
+        return True
 
     @app.get("/feed/{key}/prepare/progress", response_class=HTMLResponse)
     def feed_progress(key: str, lang: str | None = None) -> HTMLResponse:
@@ -1658,8 +1695,12 @@ def create_app(settings: Settings) -> FastAPI:
             app.state.feed_run += 1
             app.state.feed_building = None
             app.state.feed_progress = {}
-        if app.state.feed_queued_owner == owner_id:
-            app.state.feed_queued = None
+        with app.state.jobs_lock:
+            app.state.feed_waiting = [
+                film for film in app.state.feed_waiting if film[0] != owner_id
+            ]
+            if app.state.feed_queued is not None and app.state.feed_queued_owner == owner_id:
+                _take_queued_film()
         return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
 
     @app.get("/thumb/{photo_id}")

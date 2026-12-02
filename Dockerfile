@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Flat layout: each top-level package lives at the repo root.
 COPY config.py vocab.yaml ./
+COPY accounts ./accounts
 COPY albums ./albums
 COPY captioning ./captioning
 COPY chat ./chat

@@ -1,0 +1,172 @@
+"""Long jobs of several accounts (design §3.2): a waiting film or memories build of one
+account is never dropped by another account's request; each one gets its turn."""
+
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+
+from albums.memory_store import Memory, replace_memories
+from config import Settings
+from tests.factories import add_photo
+from web.app import create_app
+
+PASSWORD = "pass8chr"
+LOGINS = ("jobs_anna", "jobs_ben", "jobs_cleo")
+MEMORY = "memory-0"
+WAIT_S = 10
+
+
+class _Held:
+    """Stands in for a long job: records the account of every run, and holds the first
+    run until the test releases it, so the others must wait behind it."""
+
+    def __init__(self) -> None:
+        self.owners: list[tuple] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self._lock = threading.Lock()
+
+    def record(self, entry: tuple) -> None:
+        with self._lock:
+            first = not self.owners
+            self.owners.append(entry)
+        if first:
+            self.entered.set()
+            self.release.wait(WAIT_S)
+
+
+@pytest.fixture
+def app(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+        models_base_url="http://models.invalid:9000", require_login=True,
+    )
+    return create_app(settings)
+
+
+@pytest.fixture
+def accounts(app) -> list[TestClient]:
+    clients = []
+    for login in LOGINS:
+        client = TestClient(app, follow_redirects=False)
+        assert client.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+        clients.append(client)
+    return clients
+
+
+def _join_all(app, field: str) -> None:
+    # A finishing job starts the next one on a new thread: wait for the whole line.
+    while (thread := getattr(app.state, field)) is not None:
+        thread.join(WAIT_S)
+        if getattr(app.state, field) is thread:
+            return
+
+
+def test_every_account_waiting_for_memories_gets_its_build_in_turn(app, accounts, monkeypatch):
+    held = _Held()
+    monkeypatch.setattr(
+        "web.app.build_memories",
+        lambda conn, client, model, owner_id, **kw: held.record((owner_id,)),
+    )
+    anna, ben, cleo = accounts
+    try:
+        anna.post("/organize/memories/rebuild")
+        assert held.entered.wait(WAIT_S)
+        ben.post("/organize/memories/rebuild")
+        cleo.post("/organize/memories/rebuild")
+
+        ben_sees = ben.get("/organize/memories/progress").text
+        cleo_sees = cleo.get("/organize/memories/progress").text
+    finally:
+        held.release.set()
+        _join_all(app, "memories_build_thread")
+
+    assert "Waiting for another account" in ben_sees
+    assert "Waiting for another account" in cleo_sees
+    assert held.owners == [(1,), (2,), (3,)]
+
+
+def test_a_second_rebuild_of_a_waiting_account_keeps_one_place_in_line(app, accounts, monkeypatch):
+    held = _Held()
+    monkeypatch.setattr(
+        "web.app.build_memories",
+        lambda conn, client, model, owner_id, **kw: held.record((owner_id,)),
+    )
+    anna, ben, _ = accounts
+    try:
+        anna.post("/organize/memories/rebuild")
+        assert held.entered.wait(WAIT_S)
+        ben.post("/organize/memories/rebuild")
+        ben.post("/organize/memories/rebuild")
+    finally:
+        held.release.set()
+        _join_all(app, "memories_build_thread")
+
+    assert held.owners == [(1,), (2,)]
+
+
+@pytest.fixture
+def films(app, accounts, monkeypatch) -> _Held:
+    conn = app.state.context.conn
+    for owner_id in (1, 2, 3):
+        ids = [add_photo(conn, owner_id=owner_id, content_hash=f"o{owner_id}p{n}",
+                         shot_at=f"2025-07-12T1{n}:00:00") for n in range(3)]
+        replace_memories(conn, owner_id, [Memory("Beach day", "Warm.", ids, "sig")])
+    held = _Held()
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: object())
+    monkeypatch.setattr(
+        "web.app.build_presentation",
+        lambda conn, client, audio, owner_id, group_id, *, language, **kw:
+            held.record((owner_id, language)),
+    )
+    return held
+
+
+def test_a_waiting_film_of_another_account_keeps_its_turn_when_the_running_account_asks_again(
+        app, accounts, films):
+    anna, ben, _ = accounts
+    try:
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert films.entered.wait(WAIT_S)
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "ru"})
+
+        ben_sees = ben.get(f"/feed/{MEMORY}/prepare/progress?lang=en").text
+        anna_sees = anna.get(f"/feed/{MEMORY}/prepare/progress?lang=ru").text
+    finally:
+        films.release.set()
+        _join_all(app, "feed_build_thread")
+
+    assert "waiting for" in ben_sees
+    assert "waiting for" in anna_sees
+    assert films.owners == [(1, "en"), (2, "en"), (1, "ru")]
+
+
+def test_three_accounts_get_their_films_in_the_order_asked(app, accounts, films):
+    anna, ben, cleo = accounts
+    try:
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert films.entered.wait(WAIT_S)
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        cleo.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+    finally:
+        films.release.set()
+        _join_all(app, "feed_build_thread")
+
+    assert films.owners == [(1, "en"), (2, "en"), (3, "en")]
+
+
+def test_a_cancel_drops_only_the_accounts_own_waiting_film(app, accounts, films):
+    anna, ben, cleo = accounts
+    try:
+        anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        assert films.entered.wait(WAIT_S)
+        ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        cleo.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
+        ben.post(f"/feed/{MEMORY}/cancel", data={"lang": "en"})
+    finally:
+        films.release.set()
+        _join_all(app, "feed_build_thread")
+
+    assert films.owners == [(1, "en"), (3, "en")]

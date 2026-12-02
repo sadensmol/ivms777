@@ -269,9 +269,12 @@ library.
   same model choices, and any account may change them.
 - **Long jobs belong to one account.** The device still runs one film and one
   memories build at a time. Their progress, Cancel and "being made" show only for
-  the account that started them. Another account's request queues behind the
-  running job and never cancels it; within one account the old behaviour stays (a
-  new prepare cancels and replaces its own film).
+  the account that started them. Another account's request waits in line behind the
+  running job and never cancels it. The line holds one waiting job per account, in the
+  order asked; a new request of an account replaces only its own waiting job, in its
+  place, and Cancel drops only the account's own. Within one account the old behaviour
+  stays: a new prepare cancels its own running film, and its new film takes its turn
+  in the line.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
 
