@@ -68,6 +68,7 @@ from feed.voice import (
     resolve_saved,
     voice_label,
 )
+from i18n import COUNTDOWN_END, COUNTDOWN_MINUTES, COUNTDOWN_SECONDS, UserMessage
 from models.catalog import cloning_entry_for
 from storage.base import Storage
 from storage.keys import content_key
@@ -139,12 +140,14 @@ class _Ticking:
                 spent = time.monotonic() - started
                 share = min(spent / self._expect, 1.0)
                 left = self._expect - spent
+                # English, from the texts the page translates part by part (§13.2).
                 if left > 45:
-                    label = f"{self._stage} — about {round(left / 60) or 1} min left"
+                    countdown = COUNTDOWN_MINUTES.format(minutes=round(left / 60) or 1)
                 elif left > 5:
-                    label = f"{self._stage} — about {int(left)}s left"
+                    countdown = COUNTDOWN_SECONDS.format(seconds=int(left))
                 else:
-                    label = f"{self._stage} — nearly there"
+                    countdown = COUNTDOWN_END
+                label = f"{self._stage} — {countdown}"
                 # Stops just short of the next stage: only the work finishing may
                 # advance past this.
                 fraction = self._low + (self._high - self._low) * 0.97 * share
@@ -311,11 +314,12 @@ def build_presentation(
     # instead of being rejected whole — which is what an over-long listing did: llama-server
     # refused the call and the film failed for want of narration.
     context_tokens = _context_tokens(client)
-    photos = [s.description or s.caption for s in shot_signals[: len(edit.shots)]]
+    photos = [s.story_line() for s in shot_signals[: len(edit.shots)]]
     # THE USER'S EDITED NARRATION, when there is one: its words are the script, spoken as
     # written, and no story pass runs. Only each passage's photograph is asked for again
     # (§11.1 "Edited narration is spoken as written").
     draft = read_draft(conn, group_id, language)
+    teller = ""
     if draft is not None:
         story = match_photographs(client, planner_model, draft_story(draft, photo_ids), photos,
                                   len(edit.shots), context_tokens, cancelled)
@@ -325,6 +329,12 @@ def build_presentation(
         # `season_weather=snow`, the place and the hour — every label that turns a
         # description of pictures into a memory of an evening (§11.1). Plus a digest of
         # what the memory is as a WHOLE, which no per-photo line can carry.
+        # THE TELLER: a saved voice the user chose tells the story as its PERSON, never by
+        # the voice's own name. Automatic casts after the words, so its "I" stays unnamed
+        # (§11.1).
+        if saved_chosen and chosen.voice_id is not None:
+            chosen_voice = get_voice(conn, owner_id, chosen.voice_id)
+            teller = (chosen_voice.person_name or "") if chosen_voice is not None else ""
         story = write_story(
             client, planner_model, title=title, description=description, edit=edit,
             shots=[s.brief() for s in shot_signals[: len(edit.shots)]],
@@ -342,6 +352,7 @@ def build_presentation(
             # that story pass is shown no voice.
             speakers=automatic_for_prompt(language, saved_cast) if chosen is None else "",
             context_tokens=context_tokens,
+            teller=teller,
         )
     # THE STORY IS THE FILM. The shot list is rebuilt from the script's passages, not
     # from the photo list: a shot is a passage, and a photograph is what illustrates it.
@@ -350,6 +361,7 @@ def build_presentation(
     decisions["story"] = {
         **({"source": "draft", "draft_revision": draft.revision} if draft is not None else {}),
         "context_tokens": context_tokens,
+        "teller": teller or None,
         "passages": len(story.script),
         # Whether the final photographs keep the memory's order, "kept" or "broken". A
         # diagnostic: nothing acts on it (§11.1).
@@ -461,7 +473,7 @@ def build_presentation(
                 found = film_take(conn, owner_id, voice.id, language)
                 if found.problem is not None:
                     _fail(conn, group_id, language, signature, edit,
-                          _cannot_narrate(voice.name, found.problem, language), decisions)
+                          str(_cannot_narrate(voice.name, found.problem, language)), decisions)
                 try:
                     references[name] = reference_for(conn, voices, found.take)
                 except Exception as exc:  # a file the drain removed meanwhile, or unreadable
@@ -663,31 +675,34 @@ def _saved_cast(
     found = film_take(conn, owner_id, voice.id, language)
     if found.problem is not None:
         _fail(conn, group_id, language, signature, edit,
-              _cannot_narrate(voice.name, found.problem, language), decisions)
+              str(_cannot_narrate(voice.name, found.problem, language)), decisions)
     cast = castable_takes(conn, owner_id, language)
     if not any(candidate.id == voice.id for candidate, _ in cast):
         # A delete landed between the two reads: say what it is now.
         found = film_take(conn, owner_id, voice.id, language)
         if found.problem is not None:
             _fail(conn, group_id, language, signature, edit,
-                  _cannot_narrate(voice.name, found.problem, language), decisions)
+                  str(_cannot_narrate(voice.name, found.problem, language)), decisions)
         cast.append((voice, found.take))
     return cast
 
 
-def _cannot_narrate(name: str, problem: str, language: str) -> str:
+def _cannot_narrate(name: str, problem: str, language: str) -> UserMessage:
     """Why the saved voice `name` cannot narrate a `language` film, as `film_take`'s
-    problem names it (§11.1)."""
-    language_name = language_names.get(language, language)
+    problem names it (§11.1). A stored failure keeps its English text (`str()`)."""
+    film = language_names.get(language, language)
     if problem == "language":
-        return f"«{name}» has no {language_name} take yet. Record one under Voices, or choose another narrator."
+        return UserMessage("«{name}» has no {language} take yet. Record one under Voices, or "
+                           "choose another narrator.", name=name, language=film)
     if problem == "waiting":
-        return (f"The words of «{name}»'s {language_name} takes are not heard yet. Open «{name}» "
-                "under Voices and let it hear them, or choose another narrator.")
+        return UserMessage("The words of «{name}»'s {language} takes are not heard yet. Open "
+                           "«{name}» under Voices and let it hear them, or choose another "
+                           "narrator.", name=name, language=film)
     if problem == "unusable":
-        return (f"No {language_name} take of «{name}» has usable words. Record a take where you "
-                "speak, or choose another narrator.")
-    return f"The saved voice «{name}» is being deleted. Choose another narrator."
+        return UserMessage("No {language} take of «{name}» has usable words. Record a take where "
+                           "you speak, or choose another narrator.", name=name, language=film)
+    return UserMessage("The saved voice «{name}» is being deleted. Choose another narrator.",
+                       name=name)
 
 
 def _deleted_voice(conn: sqlite3.Connection, owner_id: int, used: dict) -> str | None:

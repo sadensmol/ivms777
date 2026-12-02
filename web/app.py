@@ -14,6 +14,7 @@ logger = logging.getLogger("ivms777.web")
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
@@ -23,6 +24,8 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from albums.by_date import DEFAULT_GRAIN, GRAIN_LABELS, ByDateOrganizer
 from albums.memories import MemoriesOrganizer
@@ -31,6 +34,7 @@ from albums.memory_store import (
     album_key_for_group,
     current_signature,
     group_id_for_album_key,
+    memory_text,
     stored_signature,
 )
 from albums.registry import ORGANIZERS, get_organizer
@@ -91,6 +95,7 @@ from feed.saved_voices import (
 )
 from feed.store import FilmState, film_narrator, film_states, read_presentation
 from feed.voice import offered, resolve
+from i18n import UserMessage, get_ui_language, job_stage_line, set_ui_language, translate
 from inference.prompts import (
     GUARDRAIL_REFUSAL,
     agentic_answer_messages,
@@ -123,6 +128,13 @@ from search.facets import (
     facet_counts,
     parse_filters,
 )
+from search.people import (
+    only_filler,
+    people_in_text,
+    person_filter,
+    person_photo_counts,
+    person_where,
+)
 from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
@@ -133,8 +145,15 @@ from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.notice import clear_update, planned_update
 from web.people_api import register as register_people_api
+from web.translation import (
+    StalePageLanguage,
+    facet_value,
+    tag_label,
+    template_context,
+    translation_context,
+)
 from web.upload_api import register as register_upload_api
-from web.voices_api import language_name
+from web.voices_api import language_label, language_name
 from web.voices_api import register as register_voices_api
 
 TEMPLATE_DIR = Path(__file__).parent / "templates"
@@ -179,11 +198,14 @@ class RephraseJobs:
     def start(self, key: str, ask: Ask) -> str:
         """Start a rephrase; a running one is replaced. Returns its job id at once."""
         job = secrets.token_hex(16)
+        # The job's messages speak the asking account's language; the thread has no
+        # request to read it from (§3.2, §13.2).
+        said = get_ui_language(self._context().conn, current_owner())
         with self.lock:
             self.run += 1
             self.state = {"job": job, "key": key, "language": ask.language,
                           "state": "running", "stage": "starting", "fraction": 0.0}
-            thread = threading.Thread(target=self._run, args=(self.run, ask), daemon=True)
+            thread = threading.Thread(target=self._run, args=(self.run, ask, said), daemon=True)
             self._threads = [held for held in self._threads if held.is_alive()] + [thread]
             thread.start()
         return job
@@ -225,7 +247,7 @@ class RephraseJobs:
     def _holds(self, key: str, job: str) -> bool:
         return self.state.get("job") == job and self.state.get("key") == key
 
-    def _run(self, run: int, ask: Ask) -> None:
+    def _run(self, run: int, ask: Ask, said: str) -> None:
         # `ctx.conn` is thread-local (web/deps.py), so this thread uses its own.
         ctx = self._context()
 
@@ -240,11 +262,11 @@ class RephraseJobs:
         except Cancelled:
             logger.info("rephrase of memory %s cancelled", ask.group_id)
         except (NarrationRefused, RephraseRefused) as refused:
-            self._finish(run, {"state": "failed", "error": refused.message})
+            self._finish(run, {"state": "failed", "error": refused.translated(said)})
         except Exception:  # a failed rephrase must never kill the app
             logger.exception("rephrase of memory %s failed", ask.group_id)
             self._finish(run, {"state": "failed",
-                               "error": "The AI did not answer. Nothing changed."})
+                               "error": translate(said, "The AI did not answer. Nothing changed.")})
         else:
             self._finish(run, {"state": "done", "result": proposal.as_json()})
 
@@ -297,7 +319,8 @@ SIMILAR_K = 12
 def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="ivms777")
     app.state.context = build_context(settings)
-    templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
+    templates = Jinja2Templates(directory=str(TEMPLATE_DIR),
+                                context_processors=[template_context])
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def _static_v(name: str) -> str:
@@ -309,6 +332,7 @@ def create_app(settings: Settings) -> FastAPI:
             return "0"
 
     templates.env.globals["static_v"] = _static_v
+    templates.env.globals["Markup"] = Markup
 
     # Load the taxonomy vocabulary once and seed the tag ids so the taxonomy stage
     # can reference them; seeding is idempotent.
@@ -317,6 +341,21 @@ def create_app(settings: Settings) -> FastAPI:
 
     def context() -> AppContext:
         return app.state.context
+
+    def ui_language() -> str:
+        ctx = context()
+        return get_ui_language(ctx.conn, current_owner())
+
+    app.add_middleware(StalePageLanguage, language=ui_language)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def translated_refusal(request: Request, exc: StarletteHTTPException) -> Response:
+        # A refusal raised as a `UserMessage` answers in the UI language (§13.2); its
+        # English text stays in the logs. Every other detail goes out as it was raised.
+        if isinstance(exc.detail, UserMessage):
+            exc = StarletteHTTPException(exc.status_code, detail=exc.detail.translated(
+                ui_language()), headers=exc.headers)
+        return await http_exception_handler(request, exc)
 
     def planner_model() -> str:
         """The model the `planner` slot holds RIGHT NOW (§4.1).
@@ -342,8 +381,9 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.memories_owner = settings.owner_id
     app.state.memories_waiting = []
     # Guards the hand-over between the running long job and the waiting ones (§3.2):
-    # requests and finishing job threads change that state at the same time.
-    app.state.jobs_lock = threading.Lock()
+    # requests and finishing job threads change that state at the same time. Re-entrant:
+    # a hand-over under the lock starts the next job, which takes it again.
+    app.state.jobs_lock = threading.RLock()
 
     def queue_inference(responses: list[str]) -> None:
         from inference.fakes import FakeInferenceClient
@@ -424,16 +464,19 @@ def create_app(settings: Settings) -> FastAPI:
     register_people_api(app, context, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
-        # EXIF facets AND model tags AND date range AND the optional dupes flag.
+        # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.
         facet_where, facet_params = build_where(parse_filters(params))
         tags_where, tags_params = tag_where(
             parse_tag_filters(params), ctx.settings.tag_score_min
         )
         date_frag, date_params = date_where(params)
-        where = facet_where + tags_where + date_frag
+        person_frag, person_params = person_where(
+            person_filter(ctx.conn, current_owner(), params)
+        )
+        where = facet_where + tags_where + date_frag + person_frag
         if params.get("dupes"):
             where += DUPES_ONLY
-        return where, [*facet_params, *tags_params, *date_params]
+        return where, [*facet_params, *tags_params, *date_params, *person_params]
 
     def _rows_in_order(ctx: AppContext, page_ids: list[int]) -> list:
         placeholders = ", ".join("?" for _ in page_ids)
@@ -488,7 +531,7 @@ def create_app(settings: Settings) -> FastAPI:
             key: ",".join(request.query_params.getlist(key)) for key in request.query_params
         }
 
-    KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned")
+    KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned", "person")
 
     def _query_string(params: dict[str, str]) -> str:
         keep = {
@@ -497,12 +540,12 @@ def create_app(settings: Settings) -> FastAPI:
         }
         return urlencode(keep)
 
-    def parsed_chips(params: dict[str, str]) -> list[dict]:
+    def parsed_chips(params: dict[str, str], language: str) -> list[dict]:
         # A removable chip per active predicate. Removing one drops that predicate
         # and keeps everything else (incl. planned=1), so nothing re-plans.
         def without(name: str, value: str | None = None) -> str:
             keep = dict(params)
-            if value is not None:  # multi-value f_/t_: drop just this one value
+            if value is not None:  # multi-value f_/t_/person: drop just this one value
                 rest = [v for v in keep[name].split(",") if v and v != value]
                 keep[name] = ",".join(rest) if rest else None
                 if keep[name] is None:
@@ -514,17 +557,37 @@ def create_app(settings: Settings) -> FastAPI:
                 if k.startswith(("f_", "n_", "t_")) or k in KEEP_KEYS
             })
 
+        # The chip SHOWS the filter in the UI language; its link keeps the English
+        # values, so removing it leaves the same URL in both languages (§13.2).
+        def label(name: str, value: str) -> str:
+            shown = translate(language, name, context="filter name")
+            return f"{shown}: {value}"
+
+        ctx = context()
+        people = {
+            row["id"]: row["name"]
+            for row in ctx.conn.execute(
+                "SELECT id, name FROM people WHERE owner_id = ?", (current_owner(),)
+            )
+        }
         chips: list[dict] = []
         for name, raw in params.items():
-            if name.startswith(("f_", "t_")):
+            if name == "person":
+                for person_id in person_filter(ctx.conn, current_owner(), params):
+                    shown = translate(language, "Person")
+                    chips.append({"label": f"{shown}: {people[person_id]}",
+                                  "remove": without(name, str(person_id))})
+            elif name.startswith(("f_", "t_")):
                 for value in raw.split(","):
                     if value:
-                        chips.append({"label": f"{name[2:]}: {value}",
+                        shown = (tag_label(language, value) if name.startswith("t_")
+                                 else facet_value(language, value))
+                        chips.append({"label": label(name[2:], shown),
                                       "remove": without(name, value)})
             elif name.startswith("n_"):
-                chips.append({"label": f"{name[2:]}: {raw}", "remove": without(name)})
+                chips.append({"label": label(name[2:], raw), "remove": without(name)})
             elif name in ("date_from", "date_to"):
-                chips.append({"label": f"{name}: {raw}", "remove": without(name)})
+                chips.append({"label": label(name, raw), "remove": without(name)})
         return chips
 
     def _sidebar() -> list[dict]:
@@ -537,6 +600,10 @@ def create_app(settings: Settings) -> FastAPI:
             ]
             groups.append({"title": title, "entries": [e for e in entries if e["values"]]})
         return [group for group in groups if group["entries"]]
+
+    def _people_sidebar() -> list:
+        ctx = context()
+        return person_photo_counts(ctx.conn, current_owner())
 
     def _tag_sidebar() -> list[dict]:
         ctx = context()
@@ -607,12 +674,22 @@ def create_app(settings: Settings) -> FastAPI:
         if query and not params.get("planned"):
             # Plan the free-text query once, then redirect to the materialized
             # filter params (§9.1). From there the page is param-driven and chips
-            # are removable without re-planning.
+            # are removable without re-planning. The owner's people names are taken
+            # out first, with no model, and become the person filter.
             ctx = context()
+            named = people_in_text(ctx.conn, current_owner(), query)
+            person = ",".join(str(person_id) for person_id in named.person_ids)
+            if person and only_filler(named.rest):
+                return RedirectResponse(
+                    "/library?" + urlencode({"person": person}), status_code=303
+                )
+            text = named.rest if person else query
             client, _ = ctx.settings.build_inference_client()
-            spec = plan(client, planner_model(), query,
+            spec = plan(client, planner_model(), text,
                         list(vocab.dimensions))
-            target = spec_to_params(spec, query=query, dimensions=list(vocab.dimensions))
+            target = spec_to_params(spec, query=text, dimensions=list(vocab.dimensions))
+            if person:
+                target["person"] = person
             return RedirectResponse("/library?" + urlencode(target), status_code=303)
         rows = fetch_page(0, params)
         return templates.TemplateResponse(
@@ -624,8 +701,9 @@ def create_app(settings: Settings) -> FastAPI:
                 "page_size": context().settings.page_size,
                 "query": _query_string(params),
                 "sidebar": _sidebar(),
+                "people_sidebar": _people_sidebar(),
                 "tag_sidebar": _tag_sidebar(),
-                "chips": parsed_chips(params),
+                "chips": parsed_chips(params, ui_language()),
                 "active": params,
             },
         )
@@ -668,6 +746,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     def _settings_view(select: str | None) -> dict:
         ctx = context()
+        language = ui_language()
         selected = model_slots.resolve_keys(ctx.conn, ctx.settings)
         downloads: dict[tuple[str, str], dict] = {}
         error = None
@@ -675,7 +754,8 @@ def create_app(settings: Settings) -> FastAPI:
             payload = ctx.settings.build_models_client().catalog()
             downloads = {(e["slot"], e["key"]): e["download"] for e in payload["entries"]}
         except Exception as exc:  # noqa: BLE001 - the popup still lists the catalog
-            error = f"the models service is unreachable ({type(exc).__name__})"
+            error = translate(language, "the models service is unreachable ({error})",
+                              error=type(exc).__name__)
         chosen_slot, _, chosen_key = (select or "").partition(":")
 
         sections = []
@@ -717,8 +797,8 @@ def create_app(settings: Settings) -> FastAPI:
             sections.append(
                 {
                     "slot": slot,
-                    "title": title,
-                    "blurb": blurb,
+                    "title": translate(language, title, context="slot"),
+                    "blurb": translate(language, blurb, context="slot"),
                     "switchable": switchable,
                     "entries": entries,
                     "confirm": _switch_confirm(slot, chosen_slot, chosen_key, switchable),
@@ -783,12 +863,30 @@ def create_app(settings: Settings) -> FastAPI:
             logger.warning("model slots stored but not pushed; the next poll retries")
         return _settings_response(request, None)
 
+    @app.get("/settings/language")
+    def current_ui_language() -> JSONResponse:
+        # A page restored from the bfcache asks this, and reloads when its own
+        # language is no longer the owner's (§13.2).
+        return JSONResponse({"language": ui_language()}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/settings/language")
+    def choose_ui_language(language: str = Form(...)) -> Response:
+        # Stored, then the page reloads at its own URL: HX-Refresh adds no history
+        # entry and keeps the query, filters and sort (design §13.2).
+        ctx = context()
+        try:
+            set_ui_language(ctx.conn, current_owner(), language)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return Response(status_code=204, headers={"HX-Refresh": "true"})
+
     @app.post("/settings/models/download", response_class=HTMLResponse)
     def download_model(
         request: Request, slot: str = Form(...), key: str = Form(...)
     ) -> HTMLResponse:
         if not model_catalog.has(slot, key):
-            raise HTTPException(status_code=400, detail=f"unknown model: {slot}/{key}")
+            raise HTTPException(status_code=400, detail=translate(
+                ui_language(), "unknown model: {slot}/{key}", slot=slot, key=key))
         try:
             context().settings.build_models_client().download(slot, key)
         except Exception as exc:  # noqa: BLE001 - shown in the fragment, blocks nothing
@@ -831,43 +929,51 @@ def create_app(settings: Settings) -> FastAPI:
         target = f"/photo/{photo_id}" + (f"?{back}" if back else "")
         return RedirectResponse(target, status_code=303)
 
-    def _film_block(key: str, states: dict[str, FilmState], drafts: list[str]) -> dict:
+    def _film_block(key: str, states: dict[str, FilmState], drafts: list[str],
+                    language: str) -> dict:
         """One memory card's film rows, its Retell note, and whether the block polls
         (§11.1, D36). The first matching state wins; the narrator comes from the film's
         own cast, never from the current choice. `drafts`: the languages with an edited
         narration, which a retelling also deletes (D118)."""
+
+        def names(codes) -> str:
+            return ", ".join(language_label(language, code) for code in codes)
+
         rows = []
         for code in LANGUAGES:
-            name = language_name(code)
+            name = language_label(language, code)
             state = states.get(code)
             if _film_building_here(key, code):
-                label, text = f"Open {name} film", "being made…"
+                label, text = translate(language, "Open {language} film", language=name), translate(language, "being made…")
             elif _film_queued_here(key, code):
-                label, text = f"Open {name} film", "waiting to be made…"
+                label, text = translate(language, "Open {language} film", language=name), translate(language, "waiting to be made…")
             elif state is not None and state.ready:
-                label = f"▶ Play {name} film"
+                label = translate(language, "▶ Play {language} film", language=name)
                 if state.narrator is None:
-                    text = "ready · voice not recorded"
+                    text = translate(language, "ready · voice not recorded")
                 else:
-                    chooser = "your choice" if state.narrator.chosen_by == "user" else "auto"
-                    text = f"ready · {state.narrator.name} ({chooser})"
+                    chooser = (translate(language, "your choice") if state.narrator.chosen_by == "user"
+                               else translate(language, "auto"))
+                    text = translate(language, "ready · {name} ({chooser})", name=state.narrator.name,
+                              chooser=chooser)
             elif state is None:
-                label, text = f"Prepare {name} film", "not made yet"
+                label, text = translate(language, "Prepare {language} film", language=name), translate(language, "not made yet")
             elif state.status == "failed":
-                label, text = f"Prepare {name} film", "the last try failed"
+                label = translate(language, "Prepare {language} film", language=name)
+                text = translate(language, "the last try failed")
             elif state.status == "running":
-                label, text = f"Prepare {name} film", "interrupted"
+                label, text = translate(language, "Prepare {language} film", language=name), translate(language, "interrupted")
             else:
-                label, text = f"Prepare {name} film", "no voice"
+                label, text = translate(language, "Prepare {language} film", language=name), translate(language, "no voice")
             rows.append({"href": f"/feed/{key}?lang={code}", "label": label, "state": text})
-        retell = "Rewrites the title, description and photo order. Makes no film. "
+        retell = translate(language, "Rewrites the title, description and photo order. Makes no film.") + " "
         if states:
-            retell += f"Deletes the films in: {', '.join(language_name(code) for code in states)}."
+            retell += translate(language, "Deletes the films in: {languages}.", languages=names(states))
         else:
-            retell += "No film to delete."
+            retell += translate(language, "No film to delete.")
         if drafts:
-            retell += (" Deletes your edited narration in: "
-                       f"{', '.join(language_name(code) for code in drafts)}.")
+            retell += " " + translate(language, "Deletes your edited narration in: {languages}.",
+                               languages=names(drafts))
         return {
             "rows": rows,
             "retell": retell,
@@ -889,7 +995,8 @@ def create_app(settings: Settings) -> FastAPI:
             if grain is None:
                 grain = request.cookies.get("organize_grain")
         organizer = get_organizer(by)
-        albums = organizer.organize(ctx.conn, current_owner(), grain)
+        language = ui_language()
+        albums = organizer.organize(ctx.conn, current_owner(), grain, language=language)
         # The grain sub-selector only applies to the date organizer.
         is_date = organizer.name == ByDateOrganizer.name
         active_grain = grain if grain in ByDateOrganizer.grains else DEFAULT_GRAIN
@@ -913,7 +1020,8 @@ def create_app(settings: Settings) -> FastAPI:
                     if found:
                         notes_by_key[album.key] = found
                     films_by_key[album.key] = _film_block(album.key, film_states(ctx.conn, group_id),
-                                                         draft_languages(ctx.conn, group_id))
+                                                         draft_languages(ctx.conn, group_id),
+                                                         language)
         response = templates.TemplateResponse(
             request,
             "organize.html",
@@ -993,8 +1101,12 @@ def create_app(settings: Settings) -> FastAPI:
                 _start_next_memories()
 
         thread = threading.Thread(target=run, daemon=True)
-        app.state.memories_build_thread = thread
-        thread.start()
+        # Started before it is published, and both under the lock: whoever waits on
+        # `memories_build_thread` never sees a thread that has not started, and the
+        # job it hands over to cannot be published before it.
+        with app.state.jobs_lock:
+            thread.start()
+            app.state.memories_build_thread = thread
 
     @app.get("/organize/memories/progress", response_class=HTMLResponse)
     def memories_progress() -> HTMLResponse:
@@ -1004,17 +1116,21 @@ def create_app(settings: Settings) -> FastAPI:
         if current_owner() in app.state.memories_waiting:
             return HTMLResponse(
                 '<span hx-get="/organize/memories/progress" hx-trigger="every 1500ms"'
-                ' hx-swap="outerHTML">Waiting for another account\'s memories to finish…</span>'
+                ' hx-swap="outerHTML">'
+                + html.escape(translate(ui_language(),
+                                        "Waiting for another account's memories to finish…"))
+                + '</span>'
             )
         if not _memories_building_here():
             return HTMLResponse("", headers={"HX-Refresh": "true"})
         prog = app.state.memories_progress
         total = prog["total"]
         pct = int(100 * prog["done"] / total) if total else 0
+        line = translate(ui_language(), "Building memories… {done}/{total} ({percent}%)",
+                         done=prog["done"], total=total, percent=pct)
         return HTMLResponse(
             '<span hx-get="/organize/memories/progress" hx-trigger="every 1500ms"'
-            ' hx-swap="outerHTML">'
-            f"Building memories… {prog['done']}/{total} ({pct}%)</span>"
+            f' hx-swap="outerHTML">{html.escape(line)}</span>'
         )
 
     # --- the memory film (§11.1). A LEAF under the memory grid (§13.1). ---------
@@ -1042,10 +1158,8 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         language = _language(lang)
         group_id = _memory_group(key)
-        row = ctx.conn.execute(
-            "SELECT name, COALESCE(description, '') AS description FROM groups WHERE id = ?",
-            (group_id,),
-        ).fetchone()
+        # The memory as written in the film's language, else in English (§13.2).
+        text = memory_text(ctx.conn, group_id, language)
         presentation = read_presentation(ctx.conn, group_id, language)
         # The memory's own photographs, for the waiting screen: a film takes minutes,
         # most of it inside one MusicGen call, and a bar over an empty page is a long
@@ -1077,8 +1191,8 @@ def create_app(settings: Settings) -> FastAPI:
             "feed.html",
             {
                 "key": key,
-                "title": row["name"],
-                "description": row["description"],
+                "title": text.title,
+                "description": text.description,
                 "language": language,
                 # (code, label, done): ✓ on each language whose film plays now (D36).
                 "languages": [
@@ -1150,16 +1264,19 @@ def create_app(settings: Settings) -> FastAPI:
     def _blocked_label(voice: SavedVoice, problem: str, language: str) -> str:
         """The picker label of a saved voice that cannot narrate a `language` film, as
         `film_take`'s problem names it (§11.1)."""
-        name = voice.name
+        ui = ui_language()
+        name, film = voice.name, language_label(ui, language)
         if problem == "language":
-            return f"«{name}» — no {language_name(language)} take"
+            return translate(ui, "«{name}» — no {language} take", name=name, language=film)
         if problem == "waiting" and app.state.voice_hearings.hears(voice.id):
-            return f"«{name}» — hearing its words"
+            return translate(ui, "«{name}» — hearing its words", name=name)
         if problem == "waiting":
-            return f"«{name}» — words not heard yet (open it under Voices)"
+            return translate(ui, "«{name}» — words not heard yet (open it under Voices)",
+                             name=name)
         if problem == "unusable":
-            return f"«{name}» — no {language_name(language)} take with usable words"
-        return f"«{name}» — being deleted"
+            return translate(ui, "«{name}» — no {language} take with usable words",
+                             name=name, language=film)
+        return translate(ui, "«{name}» — being deleted", name=name)
 
     def _narrator_picker(ctx: AppContext, group_id: int, language: str) -> dict:
         """The narrator select of both feed forms (§11.1, D78): the presets of the
@@ -1170,6 +1287,7 @@ def create_app(settings: Settings) -> FastAPI:
         language here. Decided from the catalog, this app's profile and the stored takes —
         no call to the models service."""
         owner_id = current_owner()
+        ui = ui_language()
         clones = cloning_entry_for(ctx.settings.profile, language) is not None
         cast = castable_takes(ctx.conn, owner_id, language) if clones else []
         narrating = {voice.id for voice, _ in cast}
@@ -1181,7 +1299,8 @@ def create_app(settings: Settings) -> FastAPI:
         ]
         picker = {
             "presets": [(f"preset:{speaker.name}",
-                         f"{speaker.name} — {speaker.gender}, {speaker.register}: {speaker.note}")
+                         (f"{speaker.name} — {translate(ui, speaker.gender, context='voice')}, "
+                          f"{translate(ui, speaker.register, context='voice')}: {speaker.note}"))
                         for speaker in offered(language)],
             "saved": [(str(voice.id), voice.name) for voice, _ in cast],
             "saved_blocked": blocked,
@@ -1200,16 +1319,18 @@ def create_app(settings: Settings) -> FastAPI:
             value = f"preset:{choice.preset_speaker}"
             return picker | {"selected": value, "unavailable": (
                 "preset", value,
-                f"«{choice.preset_speaker}» — not offered for {language_name(language)} films")}
+                translate(ui, "«{name}» — not offered for {language} films",
+                          name=choice.preset_speaker, language=language_label(ui, language)))}
         voice = (get_voice(ctx.conn, owner_id, choice.voice_id)
                  if choice.voice_id is not None else None)
         if voice is None:
-            unavailable = ("deleted", "A deleted saved voice")
+            unavailable = ("deleted", translate(ui, "A deleted saved voice"))
         elif voice.deleting:
-            unavailable = (str(voice.id), f"«{voice.name}» — being deleted")
-        elif not clones:
             unavailable = (str(voice.id),
-                           f"«{voice.name}» — voice copy is not available on this device")
+                           translate(ui, "«{name}» — being deleted", name=voice.name))
+        elif not clones:
+            unavailable = (str(voice.id), translate(
+                ui, "«{name}» — voice copy is not available on this device", name=voice.name))
         elif voice.id not in narrating:
             # The stored choice stays selected, once, with the label of its disabled option.
             problem = film_take(ctx.conn, owner_id, voice.id, language).problem
@@ -1239,19 +1360,20 @@ def create_app(settings: Settings) -> FastAPI:
                 set_narrator(ctx.conn, group_id, language, preset_speaker=found)
                 return
             if name and any(resolve(code, name) for code in LANGUAGES if code != language):
-                raise HTTPException(status_code=409, detail=(
-                    f"«{name}» cannot narrate in {language_name(language)}. "
-                    "Choose another narrator."))
-            raise HTTPException(status_code=404, detail="Unknown preset voice.")
+                raise HTTPException(status_code=409, detail=UserMessage(
+                    "«{name}» cannot narrate in {language}. Choose another narrator.",
+                    name=name, language=language_name(language)))
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown preset voice."))
         if narrator == "deleted":
-            raise HTTPException(status_code=409, detail=(
+            raise HTTPException(status_code=409, detail=UserMessage(
                 "The saved voice chosen for this film was deleted. Choose another narrator."))
         voice = get_voice(ctx.conn, owner_id, int(narrator)) if narrator.isascii() and narrator.isdigit() else None
         if voice is None:
-            raise HTTPException(status_code=404, detail="Unknown saved voice.")
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown saved voice."))
         if cloning_entry_for(ctx.settings.profile, language) is None:
-            raise HTTPException(status_code=409, detail=(
-                f"«{voice.name}» cannot narrate: voice copy is not available on this device."))
+            raise HTTPException(status_code=409, detail=UserMessage(
+                "«{name}» cannot narrate: voice copy is not available on this device.",
+                name=voice.name))
         problem = film_take(ctx.conn, owner_id, voice.id, language).problem
         if problem is not None:
             raise HTTPException(status_code=409,
@@ -1271,13 +1393,14 @@ def create_app(settings: Settings) -> FastAPI:
         again, so both say so.
         """
         if presentation.status == "running":
-            return ("The last run was interrupted before it finished — the app "
-                    "restarted, or it was stopped. Nothing was saved. Prepare it again.")
+            return translate(ui_language(), "The last run was interrupted before it finished "
+                             "— the app restarted, or it was stopped. Nothing was saved. "
+                             "Prepare it again.")
         if presentation.status == "failed":
             return presentation.error
         if presentation.narration_key is None:
-            return ("This film was made before narration became required, so it has no "
-                    "voice. Prepare it again to get one.")
+            return translate(ui_language(), "This film was made before narration became "
+                             "required, so it has no voice. Prepare it again to get one.")
         return None
 
     @app.post("/feed/{key}/note")
@@ -1334,7 +1457,8 @@ def create_app(settings: Settings) -> FastAPI:
             rows = change()
         except NarrationRefused as refused:
             return JSONResponse(
-                {"saved": False, "error": refused.code, "message": refused.message},
+                {"saved": False, "error": refused.code,
+                 "message": refused.translated(ui_language())},
                 status_code=_REFUSAL_STATUS[refused.code])
         return JSONResponse({"saved": True, **rows.as_json()})
 
@@ -1390,7 +1514,7 @@ def create_app(settings: Settings) -> FastAPI:
             patch = read_changes(changes)
         except RephraseRefused as refused:
             return JSONResponse({"saved": False, "error": "unreadable",
-                                 "message": refused.message}, status_code=400)
+                                 "message": refused.translated(ui_language())}, status_code=400)
         return _narration_reply(lambda: rewrite_passages(
             context().conn, group_id, _language(lang), patch,
             source=source, draft=draft, revision=revision))
@@ -1409,7 +1533,8 @@ def create_app(settings: Settings) -> FastAPI:
         if _film_building_here(key, language) or _film_queued_here(key, language):
             return JSONResponse(
                 {"error": "building",
-                 "message": "This film is being made. Ask again when it is ready."},
+                 "message": translate(ui_language(),
+                                      "This film is being made. Ask again when it is ready.")},
                 status_code=409)
         posted = (source, draft, revision)
         try:
@@ -1417,10 +1542,12 @@ def create_app(settings: Settings) -> FastAPI:
             ask = Ask(group_id, language, posted, clean_request(request),
                       read_history(history), read_changes(proposal), planner_model())
         except NarrationRefused as refused:
-            return JSONResponse({"error": refused.code, "message": refused.message},
+            return JSONResponse({"error": refused.code,
+                                 "message": refused.translated(ui_language())},
                                 status_code=_REFUSAL_STATUS[refused.code])
         except RephraseRefused as refused:
-            return JSONResponse({"error": "unreadable", "message": refused.message},
+            return JSONResponse({"error": "unreadable",
+                                 "message": refused.translated(ui_language())},
                                 status_code=400)
         return JSONResponse({"job": app.state.rephrases.start(key, ask)}, status_code=202)
 
@@ -1432,6 +1559,8 @@ def create_app(settings: Settings) -> FastAPI:
         state = app.state.rephrases.snapshot(key, job)
         if state is None:
             raise HTTPException(status_code=404)
+        # Sent already in the UI language: the panel shows the line as it is (§13.2).
+        state["stage"] = job_stage_line(ui_language(), state["stage"])
         result = state.get("result")
         if result is not None:
             base = result["base"]
@@ -1479,8 +1608,12 @@ def create_app(settings: Settings) -> FastAPI:
                 _start_next_memories()
 
         thread = threading.Thread(target=run, daemon=True)
-        app.state.memories_build_thread = thread
-        thread.start()
+        # Started before it is published, and both under the lock: whoever waits on
+        # `memories_build_thread` never sees a thread that has not started, and the
+        # job it hands over to cannot be published before it.
+        with app.state.jobs_lock:
+            thread.start()
+            app.state.memories_build_thread = thread
         # Back to the memory grid, which is where the button lives: the memory is what
         # changed, and its films are gone until it is prepared again.
         return RedirectResponse("/organize?by=memories", status_code=303)
@@ -1635,8 +1768,12 @@ def create_app(settings: Settings) -> FastAPI:
                             break
 
         thread = threading.Thread(target=run, daemon=True)
-        app.state.feed_build_thread = thread
-        thread.start()
+        # Started before it is published, and both under the lock: whoever waits on
+        # `feed_build_thread` never sees a thread that has not started, and the
+        # job it hands over to cannot be published before it.
+        with app.state.jobs_lock:
+            thread.start()
+            app.state.feed_build_thread = thread
         return True
 
     @app.get("/feed/{key}/prepare/progress", response_class=HTMLResponse)
@@ -1651,16 +1788,19 @@ def create_app(settings: Settings) -> FastAPI:
         # the page in a loop until our turn comes.
         if _film_queued_here(key, language):
             other = app.state.feed_building
+            ui = ui_language()
             if other is not None and app.state.feed_owner != current_owner():
-                waiting = "another account's film"
+                waiting = translate(ui, "another account's film")
             else:
-                waiting = html.escape(f"{other[0]}:{other[1]}") if other else "another film"
+                waiting = (f"{other[0]}:{other[1]}" if other
+                           else translate(ui, "another film"))
+            line = html.escape(translate(ui, "waiting for {film} to stop…", film=waiting))
             return HTMLResponse(
                 f'<div class="feed-progress" hx-get="/feed/{html.escape(key, quote=True)}'
                 f'/prepare/progress?lang={html.escape(language, quote=True)}"'
                 f' hx-trigger="every 1s" hx-swap="outerHTML">'
                 f'<div class="feed-bar"><span style="width: 0%"></span></div>'
-                f'<p class="feed-step">waiting for {waiting} to stop…</p></div>'
+                f'<p class="feed-step">{line}</p></div>'
             )
         state = app.state.feed_progress or {}
         # Escaped, and `percent` is coerced to an int, because this fragment is built
@@ -1668,7 +1808,8 @@ def create_app(settings: Settings) -> FastAPI:
         # here when it matches `feed_building` — which `_memory_group` validated — but
         # that is a guard in another function, and this must not depend on it.
         safe_key = html.escape(key, quote=True)
-        stage = html.escape(str(state.get("stage", "starting")))
+        ui = ui_language()
+        stage = html.escape(job_stage_line(ui, str(state.get("stage", "starting"))))
         percent = max(0, min(100, int(100 * float(state.get("fraction", 0.0)))))
         return HTMLResponse(
             f'<div class="feed-progress" hx-get="/feed/{safe_key}/prepare/progress'
@@ -1678,7 +1819,8 @@ def create_app(settings: Settings) -> FastAPI:
             f'<p class="feed-step">{stage} · {percent}%</p>'
             f'<form method="post" action="/feed/{safe_key}/cancel">'
             f'<input type="hidden" name="lang" value="{html.escape(language, quote=True)}">'
-            f'<button class="feed-cancel" type="submit">Cancel</button></form></div>'
+            f'<button class="feed-cancel" type="submit">{html.escape(translate(ui, "Cancel"))}'
+            '</button></form></div>'
         )
 
     @app.post("/feed/{key}/cancel")
@@ -1754,11 +1896,13 @@ def create_app(settings: Settings) -> FastAPI:
         # library (default). Returns its ordered ids, title, and description.
         ctx = context()
         owner = current_owner()
+        language = ui_language()
         if ctx_param and ctx_param.startswith("album:"):
             parts = ctx_param.split(":", 3)
             if len(parts) == 4:
                 _, by, grain, key = parts
-                for album in get_organizer(by).organize(ctx.conn, owner, grain or None):
+                for album in get_organizer(by).organize(ctx.conn, owner, grain or None,
+                                                         language=language):
                     if album.key == key:
                         return {"ids": album.photo_ids, "title": album.title,
                                 "description": album.description,
@@ -1791,9 +1935,11 @@ def create_app(settings: Settings) -> FastAPI:
                 if with_loose:
                     rows = rows + _similar_strip(ctx, origin["id"], loose=True)
                 ids = [r["id"] for r in rows]
-                label = origin["ai_title"] or origin["caption"] or f"photo #{origin['id']}"
+                label = (origin["ai_title"] or origin["caption"]
+                         or translate(language, "photo #{id}", id=origin["id"]))
                 return {
-                    "ids": ids, "title": f"Similar to {label}", "description": None,
+                    "ids": ids, "title": translate(language, "Similar to {label}", label=label),
+                    "description": None,
                     "origin_id": origin["id"],  # the photo this layer is similar to
                     # The base photo's own words, so the leaf can show what it is
                     # being compared TO right above the comparison table (§13).
@@ -1807,13 +1953,14 @@ def create_app(settings: Settings) -> FastAPI:
             # photos this chat session actually cited, and "close" returns to /chat.
             return {
                 "ids": _session_cited_ids(ctx.conn, owner),
-                "title": "Chat",
+                "title": translate(language, "Chat"),
                 "description": None,
             }
         query = params.get("q", "").strip()
         return {
             "ids": _ordered_ids(params),
-            "title": f"Search: {query}" if query else "Library",
+            "title": (translate(language, "Search: {query}", query=query) if query
+                      else translate(language, "Library")),
             "description": None,
         }
 
@@ -1834,7 +1981,8 @@ def create_app(settings: Settings) -> FastAPI:
         ids = collection["ids"]
         if photo_id not in ids:
             ids = _ordered_ids({})
-            collection = {"title": "Library", "description": None, "ids": ids}
+            collection = {"title": translate(ui_language(), "Library"), "description": None,
+                          "ids": ids}
             ctx_param = None
         return collection, ctx_param, ids
 
@@ -1977,12 +2125,13 @@ def create_app(settings: Settings) -> FastAPI:
                 min_cosine=ctx.settings.similar_min_cosine,
                 caption_min=ctx.settings.similar_caption_min,
                 use_captions=ctx.settings.similar_use_captions,
+                language=ui_language(),
             )
 
         keep = {
             k: v for k, v in params.items()
             if k == "ctx" or k.startswith(("f_", "n_", "t_"))
-            or k in ("q", "sort", "dupes", "date_from", "date_to", "planned")
+            or k in KEEP_KEYS
         }
         return templates.TemplateResponse(
             request,
@@ -2094,7 +2243,8 @@ def create_app(settings: Settings) -> FastAPI:
             if album is None:
                 continue
             cards.append(templates.env.get_template("_album_card.html").render(
-                album=album, ctx=f"ctx=chat-memory:{key}"
+                translation_context(ui_language()) | {"album": album,
+                                                      "ctx": f"ctx=chat-memory:{key}"}
             ))
         return "\n".join(cards) if cards else None
 
@@ -2234,6 +2384,14 @@ def create_app(settings: Settings) -> FastAPI:
                 decision = None
                 if prefs.guardrails or prefs.direct_answers:
                     decision = route(client, model, q)
+                # A question naming one of the owner's people is about the library
+                # (§10 *Chat by person*): never refused, and a `none` route searches
+                # that person's photos. The photo search reads the whole question,
+                # because the router's short query can drop the name.
+                if (decision is not None
+                        and decision["tool"] in ("none", "search_library")
+                        and people_in_text(ctx.conn, owner_id, q).person_ids):
+                    decision = {"tool": "search_library", "query": q}
                 # Guardrails ON (§10): a message the router sends to `none` is off-topic —
                 # refuse with a fixed redirect, no generation, no search. Opt-in; off by
                 # default so chat stays a general assistant. App-specific questions (counts,
@@ -2282,10 +2440,14 @@ def create_app(settings: Settings) -> FastAPI:
                     # model: guardrails guarantees it by policy, and "find/show me
                     # photos of X" says it outright. Both license waking SigLIP
                     # first; a general question still never loads it.
+                    # A question naming a person asks for that person's photos too
+                    # (§10 *Chat by person*), whatever the model then decides.
+                    asks_photos = (is_photo_show(q)
+                                   or bool(people_in_text(ctx.conn, owner_id, q).person_ids))
                     block, grounded = agentic_gather(
                         ctx.conn, embedder, client, model, owner_id, q,
-                        prime=prefs.guardrails or is_photo_show(q),
-                        prime_as_evidence=is_photo_show(q),
+                        prime=prefs.guardrails or asks_photos,
+                        prime_as_evidence=asks_photos,
                     )
                     messages = (
                         agentic_answer_messages(q, block) if grounded

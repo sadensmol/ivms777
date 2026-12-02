@@ -1,10 +1,10 @@
-{% set heading = "Create account" %}
-{% set intro = ("This is the first account on this device: it takes over the library that is already here."
+{% set heading = t("Create account") %}
+{% set intro = (t("This is the first account on this device: it takes over the library that is already here.")
                 if first else None) %}
 {% set action = "/signup" %}
-{% set submit = "Create account" %}
+{% set submit = t("Create account") %}
 {% set password_autocomplete = "new-password" %}
-{% set switch_text = "Already have an account?" %}
+{% set switch_text = t("Already have an account?") %}
 {% set switch_href = "/login" %}
-{% set switch_link = "Log in" %}
+{% set switch_link = t("Log in") %}
 {% include "_account_form.html" %}

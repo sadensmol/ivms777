@@ -7,13 +7,13 @@
      data-epoch="{{ preview.epoch }}" data-completed="{{ preview.completed }}"
      data-voice-id="{{ preview.voice_id or '' }}" data-language="{{ preview.language or '' }}">
   {% if preview.state == 'running' %}
-    <p class="preview-what">Testing «{{ preview_voice }}» ({{ language_names.get(preview.language, preview.language) }}): “{{ preview.text }}”</p>
-    <p class="preview-other" hidden>Testing «{{ preview_voice }}» · {{ preview.percent }}%</p>
+    <p class="preview-what">{{ t("Testing «{name}» ({language}): “{text}”", name=preview_voice, language=language_names.get(preview.language, preview.language), text=preview.text) }}</p>
+    <p class="preview-other" hidden>{{ t("Testing «{name}»", name=preview_voice) }} · {{ preview.percent }}%</p>
     <div class="preview-bar"><span style="width: {{ preview.percent }}%"></span></div>
-    <p class="preview-step">{{ preview.stage }} · {{ preview.percent }}%</p>
-    <button type="button" class="preview-cancel">Cancel</button>
+    <p class="preview-step">{{ stage_line(preview.stage) }} · {{ preview.percent }}%</p>
+    <button type="button" class="preview-cancel">{{ t("Cancel") }}</button>
   {% elif preview.state == 'failed' %}
     <p class="preview-error">{{ preview.error }}</p>
-    <button type="button" class="preview-dismiss">Close</button>
+    <button type="button" class="preview-dismiss">{{ t("Close") }}</button>
   {% endif %}
 </div>

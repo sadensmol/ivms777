@@ -2,6 +2,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from i18n import DEFAULT as DEFAULT_LANGUAGE
+
 
 @dataclass(frozen=True)
 class Album:
@@ -31,8 +33,11 @@ class Organizer(Protocol):
     label: str     # dropdown label, e.g. "By date"
 
     def organize(
-        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None
+        self, conn: sqlite3.Connection, owner_id: int, grain: str | None = None,
+        *, language: str = DEFAULT_LANGUAGE,
     ) -> list[Album]:
         """Group the library into albums. `grain` is an organizer-specific
-        sub-option (only ByDateOrganizer uses it); others ignore it."""
+        sub-option (only ByDateOrganizer uses it); others ignore it. `language` is
+        the UI language of the titles and descriptions (design §13.2); the stage-2
+        plan never passes it, so its folder names stay English."""
         ...

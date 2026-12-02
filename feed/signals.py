@@ -45,6 +45,12 @@ class ShotSignal:
     facets: dict[str, str] | None = None   # EXIF, as `FACETS` names them
     people: tuple[str, ...] = ()           # names of the people recognised in the photo (§11.1)
 
+    def story_line(self) -> str:
+        """The story writer's line: what the photograph shows, then who is in it, so a
+        first-person teller knows who was there (§11.1)."""
+        shown = self.description or self.caption
+        return f"{shown} (people: {', '.join(self.people)})" if self.people else shown
+
     def brief(self) -> str:
         """One line describing this photograph to the conductor.
 

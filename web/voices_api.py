@@ -77,10 +77,12 @@ from feed.voice_preview import (
     preview_text,
     run_preview,
 )
+from i18n import UserMessage, get_ui_language, translate
 from ingest.people import PersonError, PersonNameTaken, PersonNotFound, get_person, list_people
 from models.catalog import adapter_entry_for, cloning_entry_for, cloning_languages, transcriber_for
 from web.accounts_api import current_owner
 from web.deps import AppContext
+from web.translation import translation_context
 from web.upload_api import FREE_SPACE_FLOOR
 
 logger = logging.getLogger("ivms777.voices")
@@ -116,10 +118,22 @@ def language_name(code: str) -> str:
     return LANGUAGE_NAMES.get(code, code)
 
 
+def language_label(ui_language: str, code: str) -> str:
+    """A film language's name in the UI language (design §13.2)."""
+    return translate(ui_language, language_name(code), context="language")
+
+
 def clock(seconds: float) -> str:
     """`m:ss` of a take or of the takes of one language."""
     whole = round(seconds)
     return f"{whole // 60}:{whole % 60:02d}"
+
+
+def said_in(ctx: AppContext, voice_id: int) -> str:
+    """The UI language a job's message is written in when the job ends (design §13.2):
+    the language of the account the voice belongs to, because a job thread has no
+    request to take it from (§3.2)."""
+    return get_ui_language(ctx.conn, _owner_of(ctx, voice_id))
 
 
 def percent(fraction: float | None) -> int:
@@ -149,7 +163,7 @@ def _owner_of(ctx: AppContext, voice_id: int) -> int:
     return _GONE if owner_id is None else owner_id
 
 
-def _recordings(voice: SavedVoice, languages: tuple[str, ...]) -> list[dict]:
+def _recordings(voice: SavedVoice, languages: tuple[str, ...], ui: str) -> list[dict]:
     """The Recordings tab (K1, D101): per language voice copy speaks here, also with no
     takes, the recording kit by style with the takes on each kit text; then "Other takes"
     (uploads and recordings with no kit text). A language voice copy does not speak here
@@ -171,7 +185,7 @@ def _recordings(voice: SavedVoice, languages: tuple[str, ...]) -> list[dict]:
         kept = [take for take in takes if not take.deleting]
         sections.append({
             "code": code,
-            "name": language_name(code),
+            "name": language_label(ui, code),
             "recordable": recordable,
             "kit_done": sum(1 for found in on_text.values() if any(not t.deleting for t in found)),
             "kit_total": len(kit),
@@ -182,7 +196,7 @@ def _recordings(voice: SavedVoice, languages: tuple[str, ...]) -> list[dict]:
     return sections
 
 
-def _test_texts(voice: SavedVoice, languages: list[str]) -> list[tuple[str, str, str, str]]:
+def _test_texts(voice: SavedVoice, languages: list[str], ui: str) -> list[tuple[str, str, str, str]]:
     """The Test tab's recordings, `(value, language, label, words)`: per language every
     heard take, newest first (D101). The label names the words, so takes can be told
     apart; the option carries them whole."""
@@ -193,7 +207,8 @@ def _test_texts(voice: SavedVoice, languages: list[str]) -> list[tuple[str, str,
                 words = take.transcript
                 if len(words) > TAKE_LABEL_CHARS:
                     words = f"{words[:TAKE_LABEL_CHARS].rstrip()}…"
-                texts.append((f"take:{take.id}", code, f"Take #{take.id} — {words}",
+                texts.append((f"take:{take.id}", code,
+                              translate(ui, "Take #{id} — {words}", id=take.id, words=words),
                               take.transcript))
     return texts
 
@@ -360,10 +375,11 @@ class VoicePreviews:
         except Cancelled:
             logger.info("voice test of voice %s cancelled", job.voice_id)
         except PreviewFailed as error:
-            self._fail(run, job, str(error))
+            self._fail(run, job, error.translated(said_in(ctx, job.voice_id)))
         except Exception as error:  # a failed test must never kill the app
             logger.exception("voice test of voice %s failed", job.voice_id)
-            self._fail(run, job, f"The test failed ({_reason(error)}).")
+            self._fail(run, job, translate(said_in(ctx, job.voice_id), "The test failed ({reason}).",
+                                           reason=_reason(error)))
         finally:
             # A replaced test WAV, a replaced blob or a write-ahead row waits in the outbox.
             try:
@@ -492,10 +508,11 @@ class VoiceHearings:
             except Cancelled:
                 logger.info("hearing the words of voice %s cancelled", voice_id)
             except HearingFailed as failed:
-                error = str(failed)
+                error = failed.translated(said_in(ctx, voice_id))
             except Exception as failed:  # a failed pass must never kill the app or the job
                 logger.exception("hearing the words of voice %s failed", voice_id)
-                error = f"Hearing the words failed ({_reason(failed)})."
+                error = translate(said_in(ctx, voice_id), "Hearing the words failed ({reason}).",
+                                  reason=_reason(failed))
             with self.lock:
                 if self.passes == this_pass:
                     self.current = None
@@ -727,11 +744,13 @@ class VoiceBakeJobs:
             else:
                 self._end(run, voice_id, {"state": "failed", "error": str(busy)})
         except VoiceError as error:   # BakeBlocked, BakeFailed, VoiceDeleting: the page shows why
-            self._end(run, voice_id, {"state": "failed", "error": str(error)})
+            self._end(run, voice_id, {"state": "failed",
+                                      "error": error.translated(said_in(ctx, voice_id))})
         except Exception as error:  # a failed bake must never kill the app
             logger.exception("voice bake of voice %s failed", voice_id)
             self._end(run, voice_id, {"state": "failed",
-                                      "error": f"The bake failed ({_reason(error)})."})
+                                      "error": translate(said_in(ctx, voice_id), "The bake failed ({reason}).",
+                                                         reason=_reason(error))})
         finally:
             # A replaced voice model file waits in the outbox.
             try:
@@ -786,14 +805,18 @@ def register(
     app.state.await_voice_hearing = hearings.join
     templates.env.filters["clock"] = clock
 
+    def _language(ctx: AppContext) -> str:
+        return get_ui_language(ctx.conn, current_owner())
+
     def _cards_context(ctx: AppContext, created: int | None = None) -> dict:
         voices = list_voices(ctx.conn, current_owner())
-        return {
+        language = _language(ctx)
+        return translation_context(language) | {
             "voices": voices,
-            "ready": {voice.id: [language_name(code) for code in LANGUAGES
+            "ready": {voice.id: [language_label(language, code) for code in LANGUAGES
                                  if film_take(ctx.conn, current_owner(), voice.id, code).take]
                       for voice in voices if not voice.deleting},
-            "all_languages": [(code, language_name(code)) for code in LANGUAGES],
+            "all_languages": [(code, language_label(language, code)) for code in LANGUAGES],
             "created": created,
         }
 
@@ -803,13 +826,17 @@ def register(
     def _preview_context(ctx: AppContext, preview: dict) -> dict:
         voice = (get_voice(ctx.conn, current_owner(), preview["voice_id"])
                  if preview["voice_id"] is not None else None)
-        return {"preview": preview, "language_names": LANGUAGE_NAMES,
-                "preview_voice": voice.name if voice is not None else ""}
+        language = _language(ctx)
+        return translation_context(language) | {
+            "preview": preview,
+            "language_names": {code: language_label(language, code) for code in LANGUAGE_NAMES},
+            "preview_voice": voice.name if voice is not None else ""}
 
     def _voice_context(ctx: AppContext, voice: SavedVoice, languages: tuple[str, ...]) -> dict:
         """The header and the Test tab of one voice (§11.1): per language the take films
         and tests speak from, or why there is none."""
         owner_id = current_owner()
+        ui = _language(ctx)
         takes = [take for take in voice.examples if not take.deleting]
         found = {code: film_take(ctx.conn, owner_id, voice.id, code) for code in LANGUAGES}
         ready_lines = []
@@ -817,16 +844,18 @@ def register(
             of_language = [take for take in reversed(takes) if take.language == code]
             if not of_language and code not in languages:
                 continue
-            name, take = language_name(code), found[code].take
+            name, take = language_label(ui, code), found[code].take
             if take is None:
-                ready_lines.append((f"{name} · {READY_PROBLEMS[found[code].problem]}", False))
+                problem = translate(ui, READY_PROBLEMS[found[code].problem])
+                ready_lines.append((f"{name} · {problem}", False))
                 continue
-            line = f"{name} · films and tests speak from take #{take.id}"
+            line = f"{name} · " + translate(ui, "films and tests speak from take #{id}",
+                                            id=take.id)
             newest = of_language[0]
             if newest.id != take.id and newest.words_state == "waiting":
-                line = f"{line} · take #{newest.id} waits for its words"
+                line += " · " + translate(ui, "take #{id} waits for its words", id=newest.id)
             elif newest.id != take.id:
-                line = f"{line} · take #{newest.id} has no usable words"
+                line += " · " + translate(ui, "take #{id} has no usable words", id=newest.id)
             ready_lines.append((line, True))
         tested = [code for code in languages if found[code].take is not None]
         test = voice_test(ctx.conn, owner_id, voice.id)
@@ -839,10 +868,11 @@ def register(
             "waiting_takes": any(take.words_state == "waiting" for take in takes),
             "hearing_here": hearings.hears(voice.id),
             "hear_offered": transcriber_for(ctx.settings.profile) is not None,
-            "hear_not_offered": HEAR_NOT_OFFERED,
+            "hear_not_offered": translate(ui, HEAR_NOT_OFFERED),
             "test_ready": bool(tested),
-            "test_languages": [(code, language_name(code), found[code].take.id) for code in tested],
-            "test_texts": _test_texts(voice, tested),
+            "test_languages": [(code, language_label(ui, code), found[code].take.id)
+                               for code in tested],
+            "test_texts": _test_texts(voice, tested, ui),
             "test": test,
             "test_take_now": now.id if now is not None else None,
             "test_older_takes": (test is not None and test.likeness is not None
@@ -857,17 +887,18 @@ def register(
         hearing = hearings.view(voice_id)
         voice = get_voice(ctx.conn, current_owner(), voice_id)
         if voice is None:
-            raise HTTPException(status_code=404, detail="Unknown saved voice.")
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown saved voice."))
         languages = cloning_languages(ctx.settings.profile)
+        ui = _language(ctx)
         return _preview_context(ctx, preview) | {
             "voice": voice,
             "hearing": hearing,
             "tab": tab,
-            "tabs": TABS,
+            "tabs": [(key, translate(ui, label, context="voice tab")) for key, label in TABS],
             "available": bool(languages),
-            "not_available": NOT_AVAILABLE,
-            "languages": [(code, language_name(code)) for code in languages],
-            "recordings": _recordings(voice, languages),
+            "not_available": translate(ui, NOT_AVAILABLE),
+            "languages": [(code, language_label(ui, code)) for code in languages],
+            "recordings": _recordings(voice, languages, ui),
             "other_people": [person for person in list_people(ctx.conn, current_owner())
                              if person.id != voice.person_id],
         } | ({} if voice.deleting else _voice_context(ctx, voice, languages))
@@ -881,21 +912,22 @@ def register(
         )
 
     def _hearing_fragment(voice_id: int) -> str:
-        return templates.get_template("_voice_hearing.html").render({"hearing": hearings.view(voice_id)})
+        return templates.get_template("_voice_hearing.html").render(
+            translation_context(_language(context())) | {"hearing": hearings.view(voice_id)})
 
     def _voice_or_404(ctx: AppContext, voice_id: int):
         voice = get_voice(ctx.conn, current_owner(), voice_id)
         if voice is None:
-            raise HTTPException(status_code=404, detail="Unknown saved voice.")
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown saved voice."))
         return voice
 
     def _refuse(error: VoiceError) -> HTTPException:
         status = 409 if isinstance(error, VoiceNameTaken | VoiceDeleting) else 400
-        return HTTPException(status_code=status, detail=str(error))
+        return HTTPException(status_code=status, detail=error)
 
     def _refuse_person(error: PersonError) -> HTTPException:
         status = 409 if isinstance(error, PersonNameTaken) else 400
-        return HTTPException(status_code=status, detail=str(error))
+        return HTTPException(status_code=status, detail=error)
 
     def _person_id(value: str) -> int | None:
         # The form's empty value is "a new person with the voice's name" (D8).
@@ -904,7 +936,7 @@ def register(
         try:
             return int(value)
         except ValueError as error:
-            raise HTTPException(status_code=400, detail="This person does not exist.") from error
+            raise HTTPException(status_code=400, detail=UserMessage("This person does not exist.")) from error
 
     @app.get("/organize/voices")
     def voices_moved() -> RedirectResponse:
@@ -927,7 +959,7 @@ def register(
             "voices.html",
             _cards_context(ctx) | {
                 "available": bool(cloning_languages(ctx.settings.profile)),
-                "not_available": NOT_AVAILABLE,
+                "not_available": translate(_language(ctx), NOT_AVAILABLE),
                 "people": list_people(ctx.conn, current_owner()),
                 "chosen_person_id": chosen.id if chosen else None,
                 "new_name": chosen.name if chosen and not chosen.voice_names else "",
@@ -942,16 +974,16 @@ def register(
     def voices_create(name: str = Form(default=""), person_id: str = Form(default="")) -> HTMLResponse:
         ctx = context()
         if not cloning_languages(ctx.settings.profile):
-            raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
+            raise HTTPException(status_code=409, detail=UserMessage(NOT_AVAILABLE))
         person = _person_id(person_id)
         try:
             voice = create_voice(ctx.conn, current_owner(), name, person)
         except VoiceError as error:
             raise _refuse(error) from error
         except PersonNameTaken as error:
-            raise HTTPException(
-                status_code=409, detail=f"{error} Pick them as the voice's person."
-            ) from error
+            raise HTTPException(status_code=409, detail=UserMessage(
+                "A person named «{name}» already exists. Pick them as the voice's person.",
+                **error.params)) from error
         except PersonError as error:
             raise _refuse_person(error) from error
         return HTMLResponse(_cards(ctx, created=voice.id))
@@ -1006,17 +1038,18 @@ def register(
         ctx = context()
         voice = _voice_or_404(ctx, voice_id)
         if voice.deleting:
-            raise HTTPException(status_code=409, detail="This voice is being deleted.")
+            raise HTTPException(status_code=409, detail=UserMessage("This voice is being deleted."))
         entry = cloning_entry_for(ctx.settings.profile, language)
         if entry is None:
-            raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
+            raise HTTPException(status_code=409, detail=UserMessage(NOT_AVAILABLE))
         problem = film_take(ctx.conn, current_owner(), voice.id, language).problem
         if problem is not None:
             raise HTTPException(status_code=409, detail=_cannot_test(problem, language))
         free = ctx.voices.free_bytes()
         if free < FREE_SPACE_FLOOR:
             raise HTTPException(
-                status_code=507, detail=f"only {free // (1024 * 1024)} MB free on the server"
+                status_code=507, detail=UserMessage("only {size} MB free on the server",
+                                         size=free // (1024 * 1024))
             )
         try:
             words = preview_text(voice, language, text_kind, text_id, text)
@@ -1031,11 +1064,11 @@ def register(
         _voice_or_404(ctx, voice_id)
         test = voice_test(ctx.conn, current_owner(), voice_id)
         if test is None:
-            raise HTTPException(status_code=404, detail="This voice has no test yet.")
+            raise HTTPException(status_code=404, detail=UserMessage("This voice has no test yet."))
         try:
             data = read_test_audio(ctx.voices, test)
         except FileNotFoundError as error:
-            raise HTTPException(status_code=404, detail="This voice has no test yet.") from error
+            raise HTTPException(status_code=404, detail=UserMessage("This voice has no test yet.")) from error
         return Response(data, media_type="audio/wav")
 
     @app.post("/voices/{voice_id}/hear", response_class=HTMLResponse)
@@ -1043,7 +1076,7 @@ def register(
         ctx = context()
         voice = _voice_or_404(ctx, voice_id)
         if voice.deleting:
-            raise HTTPException(status_code=409, detail="This voice is being deleted.")
+            raise HTTPException(status_code=409, detail=UserMessage("This voice is being deleted."))
         if transcriber_for(ctx.settings.profile) is None:
             raise HTTPException(status_code=409, detail=HEAR_NOT_OFFERED)
         hearings.start(voice_id)
@@ -1067,7 +1100,7 @@ def register(
         _voice_or_404(ctx, voice_id)
         person = _person_id(person_id)
         if person is None:
-            raise HTTPException(status_code=400, detail="Pick the person to move the voice to.")
+            raise HTTPException(status_code=400, detail=UserMessage("Pick the person to move the voice to."))
         try:
             move_voice(ctx.conn, current_owner(), voice_id, person)
         except VoiceError as error:
@@ -1082,7 +1115,7 @@ def register(
         # fast the drain is. No drain runs inside the request (D33).
         ctx = context()
         if not request_voice_deletion(ctx.conn, current_owner(), voice_id):
-            raise HTTPException(status_code=404, detail="Unknown saved voice.")
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown saved voice."))
         # Its running bake stores nothing: the cancel request is written before the reply.
         bakes.cancel_voice(voice_id)
         body = _body(ctx, voice_id)
@@ -1102,17 +1135,19 @@ def register(
             _voice_or_404(ctx, voice_id)
             languages = cloning_languages(ctx.settings.profile)
             if not languages or (language in LANGUAGES and language not in languages):
-                raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
+                raise HTTPException(status_code=409, detail=UserMessage(NOT_AVAILABLE))
             free = ctx.voices.free_bytes()
             if free < FREE_SPACE_FLOOR:
                 raise HTTPException(
-                    status_code=507, detail=f"only {free // (1024 * 1024)} MB free on the server"
+                    status_code=507, detail=UserMessage("only {size} MB free on the server",
+                                         size=free // (1024 * 1024))
                 )
             data = file.file.read(MAX_BYTES + 1)
             if len(data) > MAX_BYTES:
                 raise HTTPException(
                     status_code=413,
-                    detail=f"The example is larger than {MAX_BYTES // (1024 * 1024)} MiB.",
+                    detail=UserMessage("The example is larger than {size} MiB.",
+                                       size=MAX_BYTES // (1024 * 1024)),
                 )
             try:
                 add_example(
@@ -1139,7 +1174,7 @@ def register(
     def voices_delete_example(voice_id: int, example_id: int) -> HTMLResponse:
         ctx = context()
         if not request_example_deletion(ctx.conn, current_owner(), voice_id, example_id):
-            raise HTTPException(status_code=404, detail="Unknown example.")
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown example."))
         body = _body(ctx, voice_id)
         drain.schedule()
         return HTMLResponse(body)
@@ -1150,11 +1185,11 @@ def register(
         voice = _voice_or_404(ctx, voice_id)
         example = next((e for e in voice.examples if e.id == example_id), None)
         if example is None or example.deleting:
-            raise HTTPException(status_code=404, detail="Unknown example.")
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown example."))
         try:
             data = read_example_audio(ctx.voices, example)
         except FileNotFoundError as error:
-            raise HTTPException(status_code=404, detail="Unknown example.") from error
+            raise HTTPException(status_code=404, detail=UserMessage("Unknown example.")) from error
         return Response(data, media_type="audio/wav")
 
     # The start-up run: intents left by a stopped process drain without a request.

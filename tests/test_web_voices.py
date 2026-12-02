@@ -1837,7 +1837,9 @@ def _node(scenario: str) -> dict:
     functions = "\n".join(f"{_js_function(source, head)}\n}}" for head in PURE)
     dom = "\n".join(f"{_js_function(source, head)}\n}}" for head in DOM)
     harness = HARNESS.replace("/* DOM */", dom)
-    script = f"{functions}\n{harness}\n(async () => {{\n{scenario}\n}})();"
+    # The page loads the UI-language lookup before voices.js (design §13.2).
+    lookup = pathlib.Path("web/static/i18n.js").read_text()
+    script = f"{lookup}\n{functions}\n{harness}\n(async () => {{\n{scenario}\n}})();"
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30,
                           check=False)
     assert done.returncode == 0, done.stderr
@@ -2293,6 +2295,8 @@ def test_a_pending_voice_leaf_shows_deleting_and_no_tabs(queued):
 
 
 def _node_run(script: str) -> dict:
+    # The page loads the UI-language lookup before voices.js (design §13.2).
+    script = f"{pathlib.Path('web/static/i18n.js').read_text()}\n{script}"
     done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30,
                           check=False)
     assert done.returncode == 0, done.stderr
@@ -2440,11 +2444,11 @@ def test_a_nav_click_asks_before_it_discards_a_recording_and_close_knows_the_gri
     confirm = confirm[:confirm.index("\n  });\n")]
     assert "source.closest('nav.nav')" in confirm and "source.closest('#settings-open')" in confirm
     assert confirm.index("leaveNeedsConfirm(recorderState())") < confirm.index("event.preventDefault()")
-    assert confirm.index("confirm(DISCARD)") < confirm.index("life.unmount()") < confirm.index(
+    assert confirm.index("confirm(t(DISCARD))") < confirm.index("life.unmount()") < confirm.index(
         "event.detail.issueRequest(true)")
     assert "const DISCARD = 'Discard the recording you have not saved?';" in source
     close = _js_function(source, "function close()")
-    assert close.index("leaveNeedsConfirm(recorderState()) && !confirm(DISCARD)") < close.index(
+    assert close.index("leaveNeedsConfirm(recorderState()) && !confirm(t(DISCARD))") < close.index(
         "history.back()")
     assert "page.hasAttribute('data-from-grid')" in close
     assert "location.replace('/voices')" in close

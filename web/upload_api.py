@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger("ivms777.upload")
 
+from i18n import UserMessage
 from ingest.receive import (
     HashMismatchError,
     UnreadableImageError,
@@ -55,7 +56,7 @@ def register(
             (upload_id, current_owner()),
         ).fetchone()
         if row is None:
-            raise HTTPException(status_code=404, detail="unknown upload")
+            raise HTTPException(status_code=404, detail=UserMessage("unknown upload"))
 
     @app.post("/api/upload/start")
     def start(payload: StartRequest) -> dict:
@@ -64,7 +65,8 @@ def register(
         if free < FREE_SPACE_FLOOR:
             raise HTTPException(
                 status_code=507,
-                detail=f"only {free // (1024 * 1024)} MB free on the server",
+                detail=UserMessage("only {size} MB free on the server",
+                                   size=free // (1024 * 1024)),
             )
         cursor = ctx.conn.execute(
             "INSERT INTO uploads(owner_id, root_label, started_at) VALUES (?, ?, ?)",

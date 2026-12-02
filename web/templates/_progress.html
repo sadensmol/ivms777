@@ -2,22 +2,22 @@
      hx-trigger="every 2s, refresh" hx-swap="outerHTML">
   {% for stage, counts, speed in stages %}
     <div class="progress-row">
-      <span>{{ stage.replace('_', ' ') }}</span>
+      <span>{{ t(stage.replace('_', ' '), context="stage") }}</span>
       <span class="progress-counts">
-        {{ counts['done'] }} done · {{ counts['pending'] }} pending
-        {% if speed %}<span class="progress-speed" title="recent throughput — last speed persists across restarts">· {{ speed }}</span>{% endif %}
-        {% if counts['failed'] %}<span class="failed">· {{ counts['failed'] }} failed</span>{% endif %}
+        {{ t("{done} done · {pending} pending", done=counts['done'], pending=counts['pending']) }}
+        {% if speed %}<span class="progress-speed" title="{{ t("recent throughput — last speed persists across restarts") }}">· {{ speed }}</span>{% endif %}
+        {% if counts['failed'] %}<span class="failed">· {{ t("{count} failed", count=counts['failed']) }}</span>{% endif %}
       </span>
       <form method="post" action="/reprocess" class="reprocess-one"
-            {% if stage == 'caption' %}onsubmit="return confirm('Re-caption EVERY photo with the vision model? This runs the captioner over the whole library.');"{% endif %}>
+            {% if stage == 'caption' %}onsubmit="return confirm('{{ t("Re-caption EVERY photo with the vision model? This runs the captioner over the whole library.") }}');"{% endif %}>
         <input type="hidden" name="from_stage" value="{{ stage }}">
         <input type="hidden" name="to_stage" value="{{ stage }}">
-        <button type="submit" class="reprocess-btn{% if stage == 'caption' %} danger{% endif %}">Reprocess</button>
+        <button type="submit" class="reprocess-btn{% if stage == 'caption' %} danger{% endif %}">{{ t("Reprocess") }}</button>
       </form>
     </div>
   {% endfor %}
   {% if failures %}
-    <h3 class="failed">Failed files</h3>
+    <h3 class="failed">{{ t("Failed files") }}</h3>
     <ul>
       {% for failure in failures %}
         <li class="failed">{{ failure['path'] }} — {{ failure['stage'] }}: {{ failure['error'] }}</li>

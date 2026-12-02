@@ -29,8 +29,6 @@ API.
 
 ## 2. Non-goals (v1)
 
-- Search, filters and chat answers by person. Faces are found, grouped and named
-  (§4.1, §8, §13), but no query reads them yet; see `docs/roadmap.md`.
 - Per-user quotas, an admin role, password change or reset, account deletion and
   login rate limits (§3.2). HTTPS (the app stays on plain HTTP on the LAN, §3.2b).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
@@ -266,7 +264,9 @@ library.
   holds a random token; the database keeps only its SHA-256. A redeploy logs nobody
   out. Log out deletes the session row.
 - **Models are app-wide, not per account** (§4.1). Every account sees and uses the
-  same model choices, and any account may change them.
+  same model choices, and any account may change them. The UI language (§13.2) is per
+  account; a background job writes its messages in the language of the account it
+  works for. The login pages show the language of `config.owner_id`.
 - **Long jobs belong to one account.** The device still runs one film and one
   memories build at a time. Their progress, Cancel and "being made" show only for
   the account that started them. Another account's request waits in line behind the
@@ -572,11 +572,20 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
 - **Its use is declared, not chosen at the call site** (CLAUDE.md § "A model's own
   metadata is DECLARED"): `score_floor` 0.7 (a lower detection score is dropped),
   `match_threshold` 0.5 (the lowest cosine similarity that joins a face to a group,
-  §8), `input_edge` 640 (the long edge the worker shrinks a photo to before it sends
-  it) and `min_face_px` 32 (a smaller face side is dropped). The floor and the
+  §8), `input_edge` 1280 (the long edge the worker shrinks a photo to before it sends
+  it, and the side of the square the detector reads) and `min_face_px` 32 (a smaller
+  face side, in px of the image sent, is dropped). The edge is twice Immich's: a face
+  in a group photo is about 30 px at half that size, under the minimum, so it was never
+  found. The floor and the
   threshold are Immich's public defaults for this model, not tuned on this library;
   `config.py` lets an env value override the threshold and the minimum group size of
   "Faces to name" (2, §13).
+- **A change of the declared use scans each photo again, by itself.** The worker names
+  the detection settings in one stamp, `<key>@<revision>/<input_edge>/<score_floor>/<min_face_px>`
+  (`ingest/faces.py:face_scan`), and stores it on `photos.faces_scan` (§6). A photo
+  whose stamp differs from the declared one, or that has none, gets its `faces` job
+  queued again once (§8). So a photo scanned before a change (the smaller edge used
+  before 1280) gets the change, with no Reprocess click.
 - It is **no slot and no user choice**: `SLOTS`, `DEFAULTS`, `CATALOG` and the settings
   popup do not list it. `catalog.face_model_for(profile)` names the entry offered on a
   profile, else `None`.
@@ -1327,11 +1336,19 @@ The library is one SQLite file. **The full DDL — every table and index, the
   upright image (`box_x`, `box_y`, `box_w`, `box_h`), the detector `score`, the
   L2-normalised float32 `vector`, `model` = `<key>@<revision>`, and `pinned` = the
   owner moved it by hand ("Not this person"), so grouping never moves it again.
+  `photos.faces_scan` is the stamp of the detection settings the photo's faces were
+  found with (§4.1); NULL = scanned before the stamp existed. A new scan of a photo
+  keeps each old face it finds again (box overlap, intersection over union, of 0.5 or
+  more; each old face at most once): that row keeps its id, `group_id` and `pinned`
+  and takes the new box, score, vector and `model`. An old face the scan does not find
+  is deleted; a face found for the first time is inserted and grouped (§8).
   `photo_id` is `ON DELETE CASCADE` (a deleted photo takes its faces with it) and
   `group_id` is `ON DELETE SET NULL`. Both ids use `AUTOINCREMENT`, so a stale page
   never acts on a new group or face. A face group with no face is deleted by the
   folder-deletion drain (§3.2c). No file is stored for a face: a crop is cut from the
-  detail thumbnail when a page asks for it (§13).
+  detail thumbnail when a page asks for it (§13). Naming a face on the photo page's
+  faces layer (§13) attaches that face's whole group to the person; a face with no
+  group first gets a group of its own.
 - **`data_dir/voices`** — the saved-voice files: example WAVs, conditioning blobs,
   voice model files and test WAVs, content-addressed (`storage/keys.py`). It is a store of its own, apart from the film
   audio in `data_dir/audio`, so the film's orphan-audio prune never sees it.
@@ -1485,8 +1502,12 @@ The design decisions that matter:
   error or connect timeout, or a 503 (no face model, or its weights absent) — leaves
   the job pending with no attempt counted, stops the stage for this pass, and never
   fails the pass. A 500 or a read timeout can belong to one photo, so it fails that
-  job like any error (up to 3 attempts): one poison photo never stops later photos. A re-run replaces the photo's faces, so a
-  "Not this person" fix on that photo is lost; Reprocess is a manual action.
+  job like any error (up to 3 attempts): one poison photo never stops later photos. A
+  re-run keeps each face it finds again with its group, its person and its "Not this
+  person" pin (§6); only a face it no longer finds is lost. The backfill also queues
+  again, once, every photo whose `photos.faces_scan` stamp differs from the declared
+  detection settings (§4.1), with its attempts reset, and sets the stamp when it
+  queues the job; with no face model on the profile it only queues missing jobs.
 - **Grouping is nearest group by mean vector, one threshold.** Each new face joins
   the owner's group whose mean face vector has the highest cosine similarity with it,
   when that similarity reaches the entry's `match_threshold` (0.5, §4.1); else it
@@ -1713,7 +1734,7 @@ no catalog choice. The rules:
 - **A hot reload ends it**, like any child.
 - **Its cost is an estimate.** `cost_mb` 1000 with `cost_measured=False`: 182 MiB of
   ONNX files plus an unmeasured allowance for the torch runtime and the activations of
-  a 640 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
+  a 1280 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
   overrides it.
 
 **Residency is a claim about the world, not a note to self.** gemma lives in a
@@ -1838,6 +1859,11 @@ generation and contributions of the one core:
 - **EXIF facets** — exact filters over `photo_facets` (section 6.2), now the
   core's hard pre-filter (`_hard_filter`, §9.2): applied to the candidate list
   before any scoring, since they are cheap and exact.
+- **Person** — `person=<id>` (one or more ids of the owner's people, §6) is a hard
+  filter too: a photo is in only when it holds a face whose face group is attached to
+  **every** named person. `search/people.py` builds the one clause; the library's
+  filter clause and the core's `_hard_filter` both use it. A non-numeric, unknown or
+  another owner's id is ignored.
 - **Tag facets** — model-derived tag filters are no longer a pre-ranking SQL
   narrow; a sidebar/planner tag hint is a **soft** contribution
   (`_soft_tag_contributions`, §9.2) scored by `refine()`, never a gate.
@@ -1847,7 +1873,7 @@ generation and contributions of the one core:
   an embedding nor a caption.
 
 `/library` search calls `candidates()` directly for the fused ranking, then
-narrows that list by the sidebar's EXIF/tag filters — the same
+narrows that list by the sidebar's EXIF/tag/person filters — the same
 candidate-then-filter order the pre-core fusion always used, just generated by
 the shared core now, with no per-click LLM latency (§9.1). `similar`, chat, and
 memory call the fuller `refine(candidates())` for the graceful additive score.
@@ -1863,7 +1889,7 @@ flowchart TB
         s["seed → image-vector KNN ∪ shared-tag ∪ caption-meaning ∪ same-moment<br/>(moment needs no embedding — it alone survives tier 0)"]
     end
 
-    gen --> hard["2 · HARD pre-filter (_hard_filter)<br/>EXIF facets + explicit date (§6.2) — exact cut"]
+    gen --> hard["2 · HARD pre-filter (_hard_filter)<br/>EXIF facets + explicit date (§6.2) + person (faces of every named person) — exact cut"]
     hard --> score["3 · refine(): gated evidence (search/signals.py + search/scoring.py)<br/>tags ⊕ caption cosine ⊕ image cosine ⊕ moment ⊕ fused rank<br/>each gated then weighted · per-photo graceful skip · content gate<br/>composed by noisy-OR → a true 0–1 score"]
     score --> floorstep["4 · Optional floor (caller-set)<br/>similar: similar_score_min · search: none (rank, don't cut)<br/>chat ranks separately (§10: top-k + agent)"]
     floorstep --> out["ranked [{id, score, reasons}]"]
@@ -2003,6 +2029,16 @@ an agent loop for chat specifically — a wrong answer there is worse than a slo
 one — so chat may run a bounded multi-round retrieval loop. `/library` search
 stays a single call; chat does not.
 
+**Person names are matched before the planner, with no model.** `/library` first
+compares the typed words with the owner's people names (`search/people.py`
+`people_in_text`): case-blind, whole words, the longest name first, each name once.
+A name found becomes the `person=<id>` hard filter (§9) and is taken out of the text.
+When only names and photo words are left ("Anna", "photos of Anna and Bob"), the
+planner is not called: the redirect carries the person filter and no `q`, so the grid
+lists all of that person's photos. When other words are left ("Anna at the beach"),
+the planner reads only those words and the redirect adds the person filter. A name in
+another grammatical case (Russian "Ани") is not matched; the query then runs as before.
+
 The planner is strictly an enhancement. If it fails, times out, or returns
 invalid JSON, the raw query goes straight to semantic + keyword fusion. The UI
 shows the parsed filters as removable chips, so the interpretation is always
@@ -2033,7 +2069,7 @@ flowchart TB
         mem["Memories<br/>theme discovery + event context tools"] --> core
     end
     core["search/retriever.py · graceful additive core"]
-    core --> stores[("photo_vec · caption_vec · photo_tags · photo_facets · FTS")]
+    core --> stores[("photo_vec · caption_vec · photo_tags · photo_facets · FTS · faces → people")]
 ```
 
 **The single-pipeline invariant.** If a code review ever finds a second place
@@ -2102,6 +2138,30 @@ The same rule governs the fully-agentic loop: `agentic_gather(prime=…)` is pas
 message is about the user's own photos/memories. `search` is reserved for "show me my
 photos of X" — never for a count, never for general knowledge.
 
+#### Chat by person
+
+The owner's people names are matched in the question the same way as in `/library`
+(§9.1: no model, case-blind, whole words, longest first). A name never reaches SigLIP:
+it means nothing to the image model.
+
+- **Count.** "How many photos of Anna" (the counted subject is only names) is a direct
+  answer, "You have N photo(s) of Anna.", N being the photos that hold a face of the
+  person — of **every** named person for "Anna and Bob". The fully-agentic
+  `count_photos` tool counts the same way for a query of only names. Any other subject
+  keeps the keyword count.
+- **Photos.** Every chat photo search — `search_library`, the guardrails pre-search and
+  the fully-agentic `search` tool — that names a person searches only that person's
+  photos: the SigLIP hits for the rest of the question first (cut by the core's
+  `_hard_filter` with `person`), then the person's newest photos, up to the tool's
+  limit. Only names and photo words left → the newest photos, and SigLIP is not woken.
+  A named person with no photo grounds on "No photos matched.".
+- **Who is in it.** Each photo block of the grounding names the people recognised in it
+  (`people: Anna, Bob`), so the answer can say who is in a photo.
+- **On-topic.** A question that names a person of the owner is about the library: a
+  router `none` becomes the person photo search, and guardrails never refuse it. With
+  direct answers off, the fully-agentic loop gets the person's photos up front as
+  evidence (`prime_as_evidence`), whatever the model then decides.
+
 **Query text is lower-cased before SigLIP** (`search_photos`). Its text tower is
 trained on lower-case web captions and is case-sensitive in a way that misleads:
 an upper-case word reads as text *printed in* the image, so `DOG` returned documents
@@ -2121,7 +2181,7 @@ semantic tail degrades to plain fusion at every stage.
 ```mermaid
 flowchart TB
     quest["User question · /chat"] --> dpref{"chat_prefs.direct_answers?"}
-    dpref -->|on| direct{"Direct-DB answerable?<br/>direct_answer — total · subject FTS · memory count · memory show/list · periods<br/>conservative: declines when unsure"}
+    dpref -->|on| direct{"Direct-DB answerable?<br/>direct_answer — total · subject FTS · person count · memory count · memory show/list · periods<br/>conservative: declines when unsure"}
     dpref -->|off| lease2["Take CHAT lease"]
     direct -->|yes| dbans["Answer straight from SQLite<br/>NO model call · memory-show also renders the Organize card(s) (event: memory)<br/>covers link ctx=chat-memory:key → page within the memory, close → /chat"]
     direct -->|declines| gpre{"chat_prefs.guardrails ON?<br/>THE SigLIP GATE — does policy already know this is about photos?"}
@@ -2130,12 +2190,13 @@ flowchart TB
     prime --> route
     gpre -->|"OFF · direct on — gemma decides FIRST"| route{"Route — planner, temp 0, schema (plan 17)<br/>search_library · search_memories · none"}
     gpre -->|"OFF · direct off — gemma decides FIRST"| agentic
-    route -->|none & guardrails on & NOT app-topic| refuse["Refuse — fixed GUARDRAIL_REFUSAL<br/>NO model generation · NO search · persisted<br/>is_app_topic (counts/memories/albums/…) overrides → never refused"]
-    route -->|search_library| lib["SigLIP image↔text (search_photos)<br/>guardrails ON: REUSE the primed pool, never embed twice<br/>guardrails OFF: embed NOW — the first moment photos are known to be needed"]
+    route -->|none & guardrails on & NOT app-topic & names no person| refuse["Refuse — fixed GUARDRAIL_REFUSAL<br/>NO model generation · NO search · persisted<br/>is_app_topic (counts/memories/albums/…) overrides → never refused"]
+    route -->|search_library| lib["SigLIP image↔text (search_photos)<br/>names a person → only that person's photos: SigLIP hits for the rest first, then newest<br/>guardrails ON: REUSE the primed pool, never embed twice<br/>guardrails OFF: embed NOW — the first moment photos are known to be needed"]
     route -->|search_memories| mem["Memory search by name/theme (memories_for_show) · pure SQL"]
+    route -->|"none & names a person"| lib
     route -->|none| gen["General answer from the model's own knowledge<br/>SigLIP NEVER LOADED — no swap at all<br/>chat is NOT photo-limited · no search"]
-    agentic["Fully-agentic loop (direct OFF)<br/>prime=guardrails: pool retrieved up front ONLY under guardrails<br/>STEP 1 — about the user's OWN photos/memories? no → answer, NO tool, NO SigLIP<br/>yes → model calls REAL tools: count_photos · list_memories · count_periods · search<br/>search is the only SigLIP op, so it is last-resort: only to SHOW photos"] --> ground
-    lib --> ground["Answer grounded ONLY on results/facts<br/>id·date·caption·tags·EXIF · cite [photo:id]<br/>strict: never invent · honest-empty when none match"]
+    agentic["Fully-agentic loop (direct OFF)<br/>prime=guardrails: pool retrieved up front ONLY under guardrails<br/>STEP 1 — about the user's OWN photos/memories? no → answer, NO tool, NO SigLIP<br/>yes → model calls REAL tools: count_photos · list_memories · count_periods · search<br/>count_photos / search on a person's name → that person's photos<br/>a question naming a person: their photos primed as evidence up front<br/>search is the only SigLIP op, so it is last-resort: only to SHOW photos"] --> ground
+    lib --> ground["Answer grounded ONLY on results/facts<br/>id·date·caption·tags·EXIF·people · cite [photo:id]<br/>strict: never invent · honest-empty when none match"]
     mem --> ground
     ground --> ans["Stream SSE · temp 0 · cites render as thumbnails"]
     gen --> ans
@@ -2226,6 +2287,15 @@ the agent's; the pooling only bounds context, and its expand tools route through
 one retriever core (§9.2). **Step-by-step mechanics, tools, and persistence are in
 [`docs/memories.md`](memories.md).**
 
+**Each memory is written in English and in Russian.** The agent writes the title and
+description in English. One more model call, through the models service, then writes
+the memory's Russian title and description from them, and the memory stores them with
+its settings (`params.texts.ru`). A failed or unusable call keeps the memory, in English
+only, and logs a warning that names it. Retelling one memory writes both again; a
+Russian text the retelling could not write reads in English. The film page shows them
+in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
+the stage-2 plan keep the English title and description.
+
 **Memory composition flow.** The agent decides every membership; heuristics only
 bound context. Runs only over processed photos.
 
@@ -2237,7 +2307,7 @@ flowchart TB
     lib --> themes["3 · Discover themes (AGENT + RAG)<br/>propose thread → retrieve candidates → curate"]
     events --> recon["4 · Reconcile (AGENT)<br/>dedupe, merge fragments, final titles/covers<br/>keeps event⇆theme overlap"]
     themes --> recon
-    recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at"]
+    recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
 ```
 
@@ -2325,6 +2395,23 @@ whole difference between a film and a slideshow with a soundtrack near it.
    harmless: the matching call's per-photo briefs, the score and the conductor. Written **directly in the target language**, so it is also the translation — the shot lines
    are never the raw `ai_title`, which is object labelling ("Spray Bottle in Hand")
    and reads as such.
+
+   **The story is told in the first person, by someone who lived the moment.** A
+   memory is not a scene to describe: the writer is asked to be one of the people who
+   were there and to tell what happened, what it felt like and why it mattered, with an
+   ending that lands. It was previously told the memory was SOMEONE ELSE'S, to be told
+   back to the person who lived it, and it wrote as an outside viewer — "I tell what I
+   see". Feeling, thought and meaning are free; events, people, places and weather still
+   come only from the facts. **The teller is named only when the user chose a
+   saved voice as the narrator**: the teller is that voice's person (`people.name`, never
+   the voice's own name), and the instruction forbids speaking of them in the third person.
+   Automatic and a chosen preset have an unnamed "I", because Automatic casts its
+   narrator in this same call, after the words. The film records the teller in
+   `decisions["story"]["teller"]` (the name, or null). The "write more" follow-up keeps
+   the same first person and the same teller, and the one-sentence note rewrite keeps
+   the first person. Each photograph line also carries **the people named in it**
+   (`ShotSignal.people`, after the description) — a first-person teller has to know who
+   was with them. A photograph with no named person keeps its bare description.
 4. **Audio** — narration (`POST /speak`) and the score (`POST /music`), both `BATCH`.
    **Narration is MANDATORY and music is not.** A film is a story being told; with no
    voice there is no film, only a slideshow. So a narration that cannot be written in
@@ -2545,7 +2632,7 @@ flowchart TB
     trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3484,7 +3571,8 @@ safety rules live in [`docs/sync-cli.md`](sync-cli.md).** The design:
 ## 13. UI
 
 The app is a **persistent HTMX-boosted shell** — a fixed full-width nav with a live
-resource bar (RAM/CPU always, GPU and board temperatures where readable) over a
+resource bar (RAM/CPU always, GPU and board temperatures where readable), the ⚙
+**Settings** button and the **EN / RU** language switch right after it, over a
 single scrolling `<main>`
 that the six top-level links swap without re-rendering the nav. The routes:
 
@@ -3512,14 +3600,35 @@ that the six top-level links swap without re-rendering the nav. The routes:
   client-side hashing, transfer, and live per-stage processing progress with
   per-stage **Reprocess** buttons (§8).
 - **`/library`** — infinite-scroll grid with a faceted sidebar (model tags + EXIF
-  facets, apply-on-change), sort, search box, and parsed-filter chips (§9).
+  facets, apply-on-change), sort, search box, and parsed-filter chips (§9). The sidebar
+  opens with **People**: one checkbox (`person=<id>`) per person of the owner who is in
+  at least one photo, with the number of their photos, the most first; absent when no
+  named person is in a photo. Two checked people show only the photos that hold both.
+  A person filter shows the chip "Person: <name>", and like every filter it is kept by
+  the next page, the photo leaf's prev/next and its close (§13.1). A person's name typed
+  in the search box becomes that filter (§9.1).
 - **`/photo/{id}`** — the one **leaf** view: the photo shown inside the collection it
   was opened from (`ctx`), its AI title/description, tags, full EXIF (incl. the GPS
   coordinates, which live only here), source paths, the **People** line — the names of
   the people recognised in it (§6: the person's name in `people`, never a voice's),
   each once, as plain text, never a link (a link to a person would open a leaf from a
   leaf, §13.1) — and an async "similar" strip with
-  why-it-matched reasons (§9). All drill-down navigation obeys §13.1.
+  why-it-matched reasons (§9). Over the image sits the **faces layer**, loaded after
+  first paint from `GET /photo/{id}/faces` like the similar strip: a **Faces (N)**
+  button (N = the faces of the photo; no button for a photo with no face) shows and
+  hides one rectangle per face, placed by the face box (§6) as percentages of the image.
+  The choice is kept in the browser (local storage), so it holds on the next photo and
+  after a reload; with no stored choice the boxes are shown. A face whose group is
+  attached to a person shows the person's name as plain text, never a link (§13.1). A
+  face with no person shows **Add to person**, which opens a form in place: a select
+  of the owner's people with **Attach**, and a **New person** name with **Create** (the
+  person name rules of `/people`; a refusal shows its reason and writes nothing).
+  Naming a face names its whole face group (§6), the same action as on `/faces/{id}`;
+  the form says "This names all N faces of this group." when the group holds more than
+  one face. Each action is a POST to `/photo/{id}/faces/{face_id}/assign` or `/person`,
+  answered with the layer and the People line, swapped in place. It works on every
+  photo leaf, whatever its `ctx` (library, album, memory, similar, chat). All
+  drill-down navigation obeys §13.1.
 - **`/organize`** — a principle dropdown (date grain / camera / place / memories) over
   album cards; memories has the background Rebuild control; the last-opened view is
   remembered. An **Organize files…** button turns the current principle into a
@@ -3652,8 +3761,10 @@ that the six top-level links swap without re-rendering the nav. The routes:
   fullscreen player has no room for the nav, and the nav must not boost it.
 - **`/chat`** — the persisted conversation with streamed answers and thumbnail
   citations (§10).
-- **Settings (⚙, in the nav beside the resource bar)** — a modal `<dialog>` served
-  by `/settings/models`: one section per model slot (§4.1), the selectable catalog
+- **Settings (⚙, in the nav beside the resource bar)** — a modal `<dialog>`. It opens
+  with a **Language** section (English / Русский, the current one checked; the same
+  choice as the nav switch, §13.2), then the body served by `/settings/models`: one
+  section per model slot (§4.1), the selectable catalog
   entries as radios with the current one checked, each showing its download size,
   RAM cost (flagged when estimated), and either "on disk" or a live download bar.
   An entry that is **part** on disk says so and offers only the remainder — two
@@ -3671,6 +3782,60 @@ Organize → People → Voices** follows the workflow: bring photos in, browse, 
 reorganize — Organize feeds stage 2. People and their voices are resources of their own,
 so they sit last: People first, because a voice belongs to a person and the faces in
 the photos are named there.
+
+### 13.2 UI language — English or Russian
+
+Every fixed text the app shows exists in **English** (the default) and **Russian**:
+page titles, the nav, headings, buttons, labels, placeholders, hints, tooltips, empty
+states, confirmations, progress lines (a job's stage with its countdown or its take
+count), the resource bar, the text the page scripts
+build, the HTML fragments and the refusals the server sends, the Organize principle and
+grain names, the date album titles and descriptions ("Март 2024", "5 мар. 2024",
+"2 фотографии"), the facet, dimension and tag names of the library, and the slot titles,
+blurbs and model notes of Settings. Counts take the Russian plural forms (1 фотография,
+2 фотографии, 5 фотографий).
+
+- **One owner setting**, `ui_language` in `app_settings` (§6), beside the film language
+  and the model slots. No stored choice, or an unknown one, reads as English.
+- **Chosen in two places, one setting:** the **EN / RU** switch right after ⚙ in the nav,
+  and the **Language** section of the Settings dialog. Both `POST /settings/language`
+  (`language=en|ru`; an unknown one is a 400 that changes nothing); the answer is 204
+  with `HX-Refresh`, so the page reloads at the SAME URL — query, filters, sort, `ctx`
+  and scroll kept — and no history entry is added (§13.1 is untouched). Text typed and
+  not yet sent is lost on that reload.
+- **A page left in an older language moves to the current one — but never stops work
+  in it.** Every page sends the language it shows with each htmx request
+  (`X-UI-Language` on `<body>`). Only a **nav click** (a boosted link) from a page whose
+  language another tab changed meanwhile is marked (`X-UI-Language-Stale`): `i18n.js`
+  then loads the clicked URL in full instead of swapping a new-language `<main>` into an
+  old-language page. A **timed poll** (upload progress, a memory or film build, the
+  settings download bar, a voice job), a fragment and a POST are answered as usual and
+  never reload the page. A page the browser restores by itself — the bfcache on Back
+  (§13.1 close) or htmx's history cache — asks `GET /settings/language` and reloads at
+  the same URL when its language is no longer the owner's. While the page has **work in
+  flight** (`pageWork`: an upload being sent), neither the nav-click load nor the
+  restore reload happens; the page stays in its own language. A tab that is only looked
+  at keeps its language — and its polls may bring parts in the new one — until a nav
+  click, a Back or a reload.
+- **Independent of the film language** (§11.1). The UI language never picks the film's
+  language, and the film's Language selector never changes the UI.
+- **The English text is the key.** With English chosen every lookup returns its own
+  text, so the English UI needs no catalog. The Russian texts live in `i18n/ru.json`
+  (server) and `i18n/ru.scripts.json` (sent in the page, as JSON, to the page scripts,
+  which look texts up through `/static/i18n.js`).
+- **Display only for data the app filters on:** tag labels, dimension and facet names
+  are translated where they are shown; forms, links and URLs keep the English values, so
+  a filter URL means the same in both languages.
+- **The memory title and description on the film page follow the film's language**
+  (§11, §11.1): `/feed/{key}?lang=ru` shows the Russian title and description the memory
+  build wrote, and the English ones when the memory has none yet. Everywhere else — the
+  Organize grid, chat memory search, the stage-2 plan — the memory text stays English.
+- **Not translated:** text a model wrote (photo titles and descriptions, memory titles
+  and descriptions outside the film page, chat answers, narration — the film has its own language), text the
+  owner typed (names, notes), data (EXIF values, cameras, places, model names), errors a
+  job stored in the database, and the stage-2 plan document: `ivms777-plan.json` and the
+  folder names it gives stay English whatever the UI language (§12), so `ivms777-sync`
+  writes the same folders.
 
 ### 13.1 Navigation model (STRICT — every drill-down obeys this)
 
@@ -3706,7 +3871,9 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    another top-level grid, like a nav link, never a leaf-to-leaf move. Back from there
    returns to the person page. The voice page names its person as
    plain text, with no link to the person page, and the photo page's People line holds
-   no link either.
+   no link either. **The photo leaf's faces layer** (§13) is leaf state too: showing
+   or hiding it, opening an Add to person form, Attach and Create push no history and
+   leave the URL as it is; a name on a face is plain text, never a link.
 
 2. **The leaf records its grid in a `ctx` URL parameter** — never guessed:
    - `ctx=library` (plus `q`/`f_`/`n_`/`t_`/`sort`/`date_*`) → the library grid.
@@ -3773,7 +3940,10 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    an unsaved take asks first. The person leaf and the face-group leaf close the same
    way: × and Esc run `history.back()` when the page carries `data-from-grid` (same
    origin, path `/people`), else `location.replace("/people")`. They hold no level of
-   their own. Deleting a person closes the person leaf the same way.
+   their own. Deleting a person closes the person leaf the same way. The photo leaf
+   holds one level of its own: an open Add to person form of the faces layer (§13).
+   Esc closes the form first and only then closes the photo; while a field of the form
+   has focus, ← and → type in the field and never page.
 
 5. **Prev/next move only *within* the current layer's order** (owner-scoped),
    carrying `ctx` forward — never leaking into a sibling album/memory or the wider
@@ -3791,7 +3961,7 @@ must replace.
 
 The source uses a **flat layout**: each top-level package (`config`, `db`,
 `storage`, `inference`, `embedding`, `ingest`, `organize`, `search`, `albums`,
-`feed`, `audio`, `chat`, `web`) sits at the repo root — no wrapping package
+`feed`, `audio`, `chat`, `i18n`, `web`) sits at the repo root — no wrapping package
 directory. **The full annotated tree is in
 [`docs/code-layout.md`](code-layout.md).** Three boundaries the architecture leans
 on:

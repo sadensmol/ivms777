@@ -93,7 +93,7 @@ def test_backfill_queues_a_faces_job_for_every_photo_without_one(conn):
     enqueue(conn, first, "faces")
     conn.execute("UPDATE jobs SET status = 'done' WHERE photo_id = ?", (first,))
 
-    assert backfill_faces(conn) == 1
+    assert backfill_faces(conn, None) == 1
     assert _job(conn, first)["status"] == "done"
     second_job = _job(conn, second)
     assert second_job is not None and second_job["status"] == "pending"

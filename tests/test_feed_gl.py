@@ -153,6 +153,8 @@ async function boot({ held = null, images = 'load', film = 'ready' } = {}) {
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
+  // The page loads the UI-language lookup before the player (design §13.2).
+  vm.runInContext(fs.readFileSync(I18N_PATH, 'utf8'), sandbox);
   vm.runInContext(fs.readFileSync(PLAYER_PATH, 'utf8'), sandbox);
   sandbox.feedNotes = { all: () => [], open() {}, seek() {} };
 
@@ -224,6 +226,7 @@ async function boot({ held = null, images = 'load', film = 'ready' } = {}) {
 def _player(scenario: str) -> dict:
     """Run `scenario`, the body of an async function with `boot` in scope; it returns JSON."""
     constants = (f"const PLAYER_PATH = {json.dumps(str(PLAYER))};\n"
+                 f"const I18N_PATH = {json.dumps(str(PLAYER.parent / 'i18n.js'))};\n"
                  f"const FILM_SECONDS = {FILM_SECONDS};\nconst PLAY = {json.dumps(PLAY)};\n")
     script = (f"{constants}{HARNESS}\n(async () => {{\n{scenario}\n}})()"
               ".then((out) => console.log(JSON.stringify(out)))"

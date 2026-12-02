@@ -62,10 +62,22 @@ model; this file is the per-route detail. Section references point into
   N s…", "Applying a new version — reconnecting…", or "A new version is running" with
   **Reload**. It never reloads the page by itself.
 
-## Settings popup (⚙) — model slots
+## Language switch (EN / RU)
 
-A **⚙ button sits in the nav, immediately after the resource bar**, on every page.
-It opens a modal `<dialog>` whose body is fetched from `GET /settings/models` — an
+Right after ⚙ sit two small buttons, **EN** and **RU**; the current language is
+marked (`aria-pressed="true"`). Pressing the other one posts `language` to
+`POST /settings/language`, which stores the owner's UI language and answers 204 with
+`HX-Refresh`, so the page reloads at the same URL with no history entry (design §13.2).
+A page still showing the old language — another tab, or a page restored on Back — moves
+to the new one at its next nav click or on its restore; a poll never reloads it, and a
+page that is uploading stays as it is (design §13.2).
+
+## Settings popup (⚙) — language and model slots
+
+A **⚙ button ("Settings") sits in the nav, immediately after the resource bar**, on
+every page. It opens a modal `<dialog>`: first a **Language** section — English /
+Русский radios, the current one checked, posting to the same `POST /settings/language`
+as the switch — then the model body fetched from `GET /settings/models` — an
 overlay, not a route: no URL change, no history entry, so design §13.1 is untouched
 and Esc/backdrop/× just closes it.
 
@@ -121,6 +133,16 @@ and Esc/backdrop/× just closes it.
   swapping only the grid via HTMX so the sidebar and its scroll position stay put; a
   single **Clear all filters** button at the top resets them. Top bar has the search
   box and parsed-filter chips.
+  - **People** opens the sidebar (design §9, §13): a checkbox per person of the owner
+    who is in at least one photo (`<input name="person" value="<id>">`), the person's
+    name and the number of their photos, the most first; absent when no named person is
+    in a photo. Checked people are ANDed: the grid shows only photos that hold all of
+    them. Each shows a chip "Person: <name>" (Russian "Человек: <name>"); its × drops
+    only that person. `person` is kept like every filter param, so the next page, the
+    photo leaf's prev/next and close stay within it.
+  - A search that names a person of the owner (any case, whole words) becomes the
+    person filter: names and photo words only → no `q` and no planner call; other
+    words → the planner reads only those words (design §9.1).
 - `/photo/{id}` — a full-screen view of one photo, always shown **inside the
   collection it was opened from** (the library with its filters/search/sort, an
   Organize album, or a memory). `‹`/`›` buttons and the ← / → arrow keys page to the
@@ -140,7 +162,22 @@ and Esc/backdrop/× just closes it.
   one, a **People** line, and a "similar photos" strip. The People line names the
   people recognised in the photo (its faces whose group is attached to a person, design
   §6; the person's name in `people`, never a voice's), each name once, owner-scoped, as **plain text** — a link to a person would open a
-  leaf from a leaf (design §13.1). With no named person the line is absent. The photo itself and everything above render on
+  leaf from a leaf (design §13.1). With no named person the line is absent. Over the
+  image sits the **faces layer**, fetched after first paint from `GET /photo/{id}/faces`
+  (design §13): a **Faces (N)** button at the image's top-left corner shows and hides a
+  rectangle per face (absent when the photo has no face). The choice is stored in the
+  browser under `ivms777.facesLayer` and applies to the next photo and after a reload;
+  the boxes are shown by default, and a browser that refuses storage still toggles
+  them. A known face carries its person's name under the box, as plain text. An
+  unknown face carries **Add to person**: it opens a small form at the box with "This
+  is" (a select of the owner's people, by name, and **Attach**; absent when the owner
+  has no person) and **New person** (a name with the New person rules and **Create**).
+  When the face's group holds more than one face the form adds "This names all N faces
+  of this group.", because naming a face names its whole group. A refusal (an empty,
+  too long or taken name) shows its reason in the form and writes nothing. Attach and
+  Create post to `/photo/{id}/faces/{face_id}/assign` and `/person` and swap the layer
+  and the People line in place, with no history entry. Esc closes an open form before
+  it closes the photo, and ← / → do not page while a field of the form has focus. The photo itself and everything above render on
   first paint; the similar strip is the one expensive part (a full-library scan), so
   it loads **asynchronously** — the page ships a placeholder that fires
   `GET /photo/{id}/similar` on load and swaps in the finished strip (§9.2) — so opening

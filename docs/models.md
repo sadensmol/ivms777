@@ -981,16 +981,19 @@ of one person (design §4.1, §5.1 `/faces/detect`, §8, §8.1). One model does 
   a second GPU runtime beside torch, with no proven CUDA 13 build for JetPack 7 and only
   partial CoreML coverage. It is not in the voice gate and runs at BATCH.
 - **The declared use.** `score_floor` 0.7, `match_threshold` 0.5 (cosine similarity),
-  `input_edge` 640, `min_face_px` 32, `dim` 512. The floor and the threshold are
-  Immich's public defaults for this model, not tuned on this library. The worker shrinks
-  each photo to `input_edge` before it sends it; the child drops a face under the floor
-  or with a side under `min_face_px`, and returns each box in 0..1 of the image.
+  `input_edge` 1280, `min_face_px` 32, `dim` 512. The floor and the threshold are
+  Immich's public defaults for this model, not tuned on this library. The edge is twice
+  Immich's, so a face in a group photo (about 30 px at half the edge) reaches
+  `min_face_px`; the detector graph takes any input size (`[1, 3, ?, ?]`). The worker
+  shrinks each photo to `input_edge` before it sends it; the child drops a face under
+  the floor or with a side under `min_face_px` (px of the image sent), and returns each
+  box in 0..1 of the image.
 - **The reply.** Per face the box, the score and the L2-normalised vector, with
   `model` and `revision`. A vector that is not finite or has a zero norm is a model
   error. The `worker` stores the faces and groups them (design §8).
 - **The cost is an estimate; not measured.** `cost_mb` 1000 with `cost_measured=False`
   = 182 MiB of files + an unmeasured allowance for the torch runtime and the
-  activations of a 640 px image. `IVMS777_MODEL_COST_MB '{"faces": <measured>}'`
+  activations of a 1280 px image. `IVMS777_MODEL_COST_MB '{"faces": <measured>}'`
   overrides it.
 - **Unknown until run.** That `onnx2torch` converts the SCRFD graph and runs it right on
   `mps` and on jetson `cuda` is not proven. One real `POST /faces/detect` on one photo

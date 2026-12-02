@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from accounts.passwords import DUMMY_HASH, hash_password, password_matches
+from i18n import UserMessage
 
 MIN_PASSWORD_LENGTH = 8
 SESSION_DAYS = 30
@@ -25,7 +26,7 @@ class Account:
     login: str
 
 
-class SignupRefused(Exception):
+class SignupRefused(UserMessage):
     """The login or the password cannot make an account; the text says why."""
 
 
@@ -43,7 +44,7 @@ def create_account(conn: sqlite3.Connection, login: str, password: str) -> Accou
             "A login is 3 to 32 letters, digits, dots, dashes or underscores.")
     if len(password) < MIN_PASSWORD_LENGTH:
         raise SignupRefused(
-            f"The password needs at least {MIN_PASSWORD_LENGTH} characters.")
+            "The password needs at least {count} characters.", count=MIN_PASSWORD_LENGTH)
     try:
         cursor = conn.execute(
             "INSERT INTO accounts(login, password_hash, created_at) VALUES (?, ?, ?)",

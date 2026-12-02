@@ -3,7 +3,7 @@ let source = null;
 function citeHtml(id) {
   // ctx=chat makes the photo a leaf of the CHAT grid, so close returns to the
   // conversation, not the library (§13.1).
-  return `<a href="/photo/${id}?ctx=chat"><img class="cite" src="/thumb/${id}" alt="photo ${id}"></a>`;
+  return `<a href="/photo/${id}?ctx=chat"><img class="cite" src="/thumb/${id}" alt="${t("photo {id}", { id })}"></a>`;
 }
 
 function escapeHtml(text) {
@@ -158,7 +158,7 @@ function askLibrary(event) {
   });
 
   const finish = () => {
-    if (!started) turn.bubble.textContent = "(no answer)";
+    if (!started) turn.bubble.textContent = t("(no answer)");
     // A turn that errored never gets a `done` event, so stamp the time here rather
     // than leave it as the only message in the log without one.
     if (!turn.meta.textContent) turn.meta.textContent = clockNow();
@@ -174,7 +174,7 @@ function askLibrary(event) {
   source.addEventListener("thinking", (e) => {
     try {
       const took = formatElapsed(JSON.parse(e.data || "{}").elapsed_ms);
-      if (took) turn.think.textContent = "thought for " + took;
+      if (took) turn.think.textContent = t("thought for {took}", { took });
     } catch (_) { /* the timing line is best-effort */ }
   });
 

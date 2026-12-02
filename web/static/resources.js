@@ -13,10 +13,11 @@ async function tick() {
     // step: what the box is doing + what is loaded. e.g. "chat · siglip",
     // "captioning · caption", "idle · siglip", or just "idle" when nothing loaded.
     let step;
-    if (d.active) step = models ? `${d.active} · ${models}` : d.active;
-    else step = models ? `idle · ${models}` : "idle";
+    const active = d.active && t(d.active, { context: "activity" });
+    if (active) step = models ? `${active} · ${models}` : active;
+    else step = models ? `${t("idle")} · ${models}` : t("idle");
     document.getElementById("resbar").textContent =
-      `RAM ${gb(d.ram_used_mb)}/${gb(d.ram_total_mb)} GB` +
+      `${t("RAM")} ${gb(d.ram_used_mb)}/${gb(d.ram_total_mb)} ${t("GB")}` +
       ` · CPU ${pct(d.cpu_pct)}${deg(d.cpu_c)}` +
       ` · GPU ${pct(d.gpu_pct)}${deg(d.gpu_c)}` +
       ` · ${step}`;

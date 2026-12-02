@@ -3,15 +3,15 @@
    person's leaf. #}
 <div id="people-cards" class="voice-cards">
   {% if not people %}
-    <p class="hint">No people yet.</p>
+    <p class="hint">{{ t("No people yet.") }}</p>
   {% endif %}
   {% for person in people %}
     <a class="voice-card person-card" href="/people/{{ person.id }}" data-person-id="{{ person.id }}">
       <span class="voice-card-name">{{ person.name }}</span>
       {% if person.voice_names %}
-        <span class="voice-card-line">Voices: {{ person.voice_names|join(', ') }}</span>
+        <span class="voice-card-line">{{ t("Voices: {names}", names=person.voice_names|join(', ')) }}</span>
       {% endif %}
-      <span class="voice-card-line">{{ person.face_count }} face{{ '' if person.face_count == 1 else 's' }}</span>
+      <span class="voice-card-line">{{ tn("{count} face", "{count} faces", person.face_count) }}</span>
     </a>
   {% endfor %}
 </div>

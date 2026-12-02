@@ -28,10 +28,10 @@ from accounts.store import (
     has_accounts,
     start_session,
 )
+from i18n import get_ui_language, translate
 from web.deps import AppContext
 
 SESSION_COOKIE = "ivms777_session"
-LOGIN_REFUSED = "The login or the password is wrong."
 _PUBLIC_PATHS = frozenset({"/login", "/signup", "/api/status"})
 _PUBLIC_PREFIXES = ("/static/",)
 
@@ -122,6 +122,9 @@ def register(
     app.add_middleware(LoginGate, context=context)
     templates.env.globals["account_login"] = current_login
 
+    def _language() -> str:
+        return get_ui_language(context().conn, current_owner())
+
     def _form(request: Request, template: str, *, status: int = 200, **values) -> HTMLResponse:
         return templates.TemplateResponse(
             request, template,
@@ -151,8 +154,9 @@ def register(
         target = next or request.query_params.get("next", "")
         account = authenticate(context().conn, login.strip(), password)
         if account is None:
+            refusal = translate(_language(), "The login or the password is wrong.")
             return _form(request, "login.html", status=401, login=login.strip(),
-                         next=safe_next(target), error=LOGIN_REFUSED)
+                         next=safe_next(target), error=refusal)
         return _logged_in(account, target)
 
     @app.get("/signup", response_class=HTMLResponse)
@@ -168,7 +172,7 @@ def register(
             account = create_account(conn, login.strip(), password)
         except SignupRefused as refused:
             return _form(request, "signup.html", status=400, login=login.strip(),
-                         first=not has_accounts(conn), error=str(refused))
+                         first=not has_accounts(conn), error=refused.translated(_language()))
         return _logged_in(account, "/")
 
     @app.post("/logout")

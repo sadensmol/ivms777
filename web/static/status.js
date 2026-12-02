@@ -15,7 +15,7 @@
     if (withReload) {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = "Reload";
+      button.textContent = t("Reload");
       button.addEventListener("click", () => location.reload());
       bar.append(button);
     }
@@ -39,16 +39,16 @@
       status = await response.json();
     } catch (_) {
       away = true;
-      show("Applying a new version — reconnecting…", false);
+      show(t("Applying a new version — reconnecting…"), false);
       return;
     }
     if (pageVersion === null) pageVersion = status.version;
     backAgain();
     if (status.version !== pageVersion) {
-      show("A new version is running. Your work on this page is kept.", true);
+      show(t("A new version is running. Your work on this page is kept."), true);
     } else if (status.update_at) {
       const seconds = Math.max(0, Math.round((Date.parse(status.update_at) - Date.now()) / 1000));
-      show(`A new version will be applied in about ${seconds} s. Your work on this page is kept.`, false);
+      show(t("A new version will be applied in about {seconds} s. Your work on this page is kept.", { seconds }), false);
     } else {
       hide();
     }
@@ -62,7 +62,7 @@
     },
     markAway() {
       away = true;
-      show("Applying a new version — reconnecting…", false);
+      show(t("Applying a new version — reconnecting…"), false);
     },
   };
 

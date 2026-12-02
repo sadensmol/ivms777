@@ -1,24 +1,24 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="organize-head">
-  <h1>Organize</h1>
+  <h1>{{ t("Organize") }}</h1>
   <form method="get" action="/organize" class="organize-picker">
-    <label for="by">Organize photos</label>
+    <label for="by">{{ t("Organize photos") }}</label>
     <select id="by" name="by"
             onchange="location.href='/organize?by=' + encodeURIComponent(this.value)">
       {% for name, label in organizers %}
-        <option value="{{ name }}" {% if name == active %}selected{% endif %}>{{ label }}</option>
+        <option value="{{ name }}" {% if name == active %}selected{% endif %}>{{ t(label, context="organizer") }}</option>
       {% endfor %}
     </select>
     {% if grains %}
-      <label for="grain">grouped by</label>
+      <label for="grain">{{ t("grouped by") }}</label>
       <select id="grain" name="grain" onchange="this.form.submit()">
         {% for value, label in grains %}
-          <option value="{{ value }}" {% if value == active_grain %}selected{% endif %}>{{ label }}</option>
+          <option value="{{ value }}" {% if value == active_grain %}selected{% endif %}>{{ t(label, context="grain") }}</option>
         {% endfor %}
       </select>
     {% endif %}
-    <noscript><button type="submit">Go</button></noscript>
+    <noscript><button type="submit">{{ t("Go") }}</button></noscript>
   </form>
 </div>
 
@@ -26,20 +26,20 @@
   <div class="memories-bar">
     {% if memories_building %}
       <span class="muted" hx-get="/organize/memories/progress"
-            hx-trigger="load, every 1500ms" hx-swap="outerHTML">Building memories…</span>
+            hx-trigger="load, every 1500ms" hx-swap="outerHTML">{{ t("Building memories…") }}</span>
     {% else %}
       <form method="post" action="/organize/memories/rebuild">
-        <button type="submit">Rebuild memories</button>
+        <button type="submit">{{ t("Rebuild memories") }}</button>
       </form>
       {% if memories_stale %}
-        <span class="muted">library changed since the last build</span>
+        <span class="muted">{{ t("library changed since the last build") }}</span>
       {% endif %}
     {% endif %}
   </div>
 {% endif %}
 
 {% if albums %}
-  <p class="muted">{{ albums|length }} albums · {{ total_photos }} photos</p>
+  <p class="muted">{{ tn("{count} albums", "{count} albums", albums|length) }} · {{ tn("{count} photos", "{count} photos", total_photos) }}</p>
   <div class="albums">
     {% for album in albums %}
       {% set ctx = 'ctx=album:' + active + ':' + (active_grain or '') + ':' + album.key %}
@@ -52,7 +52,7 @@
     {% endfor %}
   </div>
 {% else %}
-  <p class="muted">No albums for this organization yet — upload photos, or try another type.</p>
+  <p class="muted">{{ t("No albums for this organization yet — upload photos, or try another type.") }}</p>
 {% endif %}
 {# Close on /feed is history.back(), so this grid returns from bfcache with the film
    rows as they were before the film was made. Refresh ONLY the film blocks, never the

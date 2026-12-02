@@ -23,6 +23,7 @@ COPY chat ./chat
 COPY db ./db
 COPY embedding ./embedding
 COPY feed ./feed
+COPY i18n ./i18n
 COPY inference ./inference
 COPY ingest ./ingest
 COPY models ./models

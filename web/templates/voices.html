@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Voices — ivms777{% endblock %}
+{% block title %}{{ t("Voices") }} — ivms777{% endblock %}
 {% block content %}
 {# Voices (design §6, §11.1, §13): a TOP-LEVEL grid (§13.1) — no ×, no ctx. A card is a
    plain link to its voice (a full navigation, the one grid→leaf push). Create answers
@@ -10,23 +10,23 @@
    "Record a voice") preselects that person, and names the voice after a person with no
    voice yet. "Faces to name" lives on /people. #}
 <div class="voices-shell voices-grid" id="voices-page">
-  <h1>Voices</h1>
+  <h1>{{ t("Voices") }}</h1>
   {% if not available %}
     <p class="voices-unavailable">{{ not_available }}</p>
   {% else %}
-    <p class="hint">A voice is a person's own voice. It can narrate a film in each language it has a take of.</p>
+    <p class="hint">{{ t("A voice is a person's own voice. It can narrate a film in each language it has a take of.") }}</p>
     <form class="voices-new js-voices-form" method="post" action="/voices">
-      <label for="voice-new-name">New voice</label>
+      <label for="voice-new-name">{{ t("New voice") }}</label>
       <input type="text" id="voice-new-name" name="name" maxlength="80" required
-             placeholder="Grandma" value="{{ new_name }}">
-      <label for="voice-new-person">Person</label>
+             placeholder="{{ t("Grandma") }}" value="{{ new_name }}">
+      <label for="voice-new-person">{{ t("Person") }}</label>
       <select id="voice-new-person" name="person_id">
-        <option value=""{% if chosen_person_id is none %} selected{% endif %}>New person with this name</option>
+        <option value=""{% if chosen_person_id is none %} selected{% endif %}>{{ t("New person with this name") }}</option>
         {% for person in people %}
           <option value="{{ person.id }}"{% if person.id == chosen_person_id %} selected{% endif %}>{{ person.name }}</option>
         {% endfor %}
       </select>
-      <button type="submit">Create</button>
+      <button type="submit">{{ t("Create") }}</button>
     </form>
   {% endif %}
 

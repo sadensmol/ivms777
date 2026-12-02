@@ -542,7 +542,7 @@
       if (body && typeof body.detail === 'string') { return body.detail; }
       if (body && body.detail) { return JSON.stringify(body.detail); }
     } catch (_) { /* not JSON */ }
-    return `The server refused this (${response.status}).`;
+    return t('The server refused this ({status}).', { status: response.status });
   }
 
   async function send(url, body) {
@@ -555,7 +555,7 @@
       response = await own.fetch(url, { method: 'POST', body });
       if (response.ok) { html = await response.text(); }
     } catch (_) {
-      if (own.alive()) { showError('The server did not answer. Try again.'); }
+      if (own.alive()) { showError(t('The server did not answer. Try again.')); }
       return false;
     }
     if (!response.ok) {
@@ -664,9 +664,9 @@
     live = session;
     openPanel(target, true);
     timer.textContent = clock(0);
-    pause.textContent = 'Pause';
+    pause.textContent = t('Pause');
     pause.disabled = true;
-    status.textContent = 'Waiting for the microphone…';
+    status.textContent = t('Waiting for the microphone…');
     // Echo cancellation is off, so a playing Original or Generated would be recorded.
     document.querySelectorAll('audio').forEach((audio) => audio.pause());
     let stream;
@@ -679,7 +679,7 @@
       if (live !== session) { return; }
       live = null;
       closePanel();
-      showError('The microphone is not available. Allow it, or upload a file instead.');
+      showError(t('The microphone is not available. Allow it, or upload a file instead.'));
       return;
     }
     if (live !== session) {
@@ -731,14 +731,14 @@
       recorder.pause();
       session.elapsed += performance.now() - session.spanStart;
       session.spanStart = null;
-      button.textContent = 'Resume';
-      status.textContent = 'Paused — the pause is not recorded.';
+      button.textContent = t('Resume');
+      status.textContent = t('Paused — the pause is not recorded.');
     } else if (recorder.state === 'paused') {
       // Echo cancellation is off, so audio started during the pause would be recorded.
       document.querySelectorAll('audio').forEach((audio) => audio.pause());
       recorder.resume();
       session.spanStart = performance.now();
-      button.textContent = 'Pause';
+      button.textContent = t('Pause');
       status.textContent = '';
     }
   }
@@ -790,7 +790,7 @@
     take = pending;
     if (source === 'uploaded') { placeRecorder(document.getElementById('voices'), recorderNode()); }
     openPanel(target, false);
-    recorderPart('.recorder-status').textContent = 'Preparing the example…';
+    recorderPart('.recorder-status').textContent = t('Preparing the example…');
     let context;
     let samples;
     try {
@@ -803,7 +803,7 @@
       if (take !== pending) { return; }
       take = null;
       closePanel();
-      showError('This file could not be read as audio.');
+      showError(t('This file could not be read as audio.'));
       return;
     } finally {
       if (context) { context.close(); }
@@ -815,12 +815,14 @@
     if (seconds < MIN_SECONDS || seconds > MAX_SECONDS) {
       take = null;
       closePanel();
-      showError(`The example must be ${MIN_SECONDS}-${MAX_SECONDS} seconds; this one is ${seconds.toFixed(2)} s.`);
+      showError(t('The example must be {min}-{max} seconds; this one is {seconds} s.',
+        { min: MIN_SECONDS, max: MAX_SECONDS, seconds: seconds.toFixed(2) }));
       return;
     }
     pending.wav = encodeWav(samples);
     pending.url = URL.createObjectURL(pending.wav);
-    recorderPart('.recorder-status').textContent = `${seconds.toFixed(1)} s — listen, then save or discard it.`;
+    recorderPart('.recorder-status').textContent = t('{seconds} s — listen, then save or discard it.',
+      { seconds: seconds.toFixed(1) });
     recorderPart('.recorder-preview').src = pending.url;
     recorderPart('.recorder-again').hidden = source !== 'recorded';
     recorderPart('.recorder-take').hidden = false;
@@ -933,7 +935,8 @@
     const count = panel.querySelector('.preview-count');
     count.hidden = !target;
     count.textContent = take
-      ? `Words of take #${target.textId}. Edit them to speak your own text.` : `${typed} / ${limit}`;
+      ? t('Words of take #{id}. Edit them to speak your own text.', { id: target.textId })
+      : `${typed} / ${limit}`;
     panel.querySelector('.preview-generate').disabled = !target || !target.ready
       || (!take && (!typed || typed > limit));
     const spoken = language && language.selectedIndex >= 0 ? language.options[language.selectedIndex].dataset.take : '';
@@ -1009,7 +1012,7 @@
   function showRestarted() {
     const line = document.createElement('p');
     line.className = 'preview-what';
-    line.textContent = 'The app restarted, so this test stopped. Generate it again.';
+    line.textContent = t('The app restarted, so this test stopped. Generate it again.');
     const box = jobBox();
     if (box) { box.replaceChildren(line); }
   }
@@ -1052,7 +1055,7 @@
       if (response.ok) { html = await response.text(); }
     } catch (_) {
       if (!own.alive() || s.generation() !== generation) { return; }
-      showError('The server did not answer. Try again.');
+      showError(t('The server did not answer. Try again.'));
       fetchStatus(own).then((fragment) => { if (own.alive()) { s.show(fragment, generation); } }, () => {});
       return;
     }
@@ -1176,7 +1179,7 @@
       response = await own.fetch(url, { method: 'POST' });
       if (response.ok) { html = await response.text(); }
     } catch (_) {
-      if (own.alive()) { showError('The server did not answer. Try again.'); }
+      if (own.alive()) { showError(t('The server did not answer. Try again.')); }
       return;
     }
     if (!response.ok) {
@@ -1188,7 +1191,7 @@
   }
 
   function close() {
-    if (leaveNeedsConfirm(recorderState()) && !confirm(DISCARD)) { return; }
+    if (leaveNeedsConfirm(recorderState()) && !confirm(t(DISCARD))) { return; }
     const page = pageNode();
     const fromGrid = !!page && page.hasAttribute('data-from-grid');
     life.unmount();
@@ -1336,7 +1339,7 @@
     if (!source.closest || !source.closest('nav.nav') || source.closest('#settings-open')) { return; }
     if (!leaveNeedsConfirm(recorderState())) { return; }
     event.preventDefault();
-    if (!confirm(DISCARD)) { return; }
+    if (!confirm(t(DISCARD))) { return; }
     life.unmount();
     event.detail.issueRequest(true);
   });

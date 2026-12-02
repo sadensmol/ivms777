@@ -7,14 +7,19 @@
        never a prior photo: every in-photo nav uses replace(), so history is just
        [grid, photo] and back() lands on the grid with scroll intact; origin_url
        is the deep-link fallback. #}
-    <a class="photo-close" href="{{ origin_url }}" title="Back"
+    <a class="photo-close" href="{{ origin_url }}" title="{{ t("Back") }}"
        onclick="return ivmsClose(event);">✕</a>
     {# Paging replaces the history entry so it never buries the grid, and stays
        within this collection by carrying the ctx query forward. #}
-    {% if prev_id %}<a class="photo-nav prev" href="/photo/{{ prev_id }}{{ q }}" title="Previous (←)"
+    {% if prev_id %}<a class="photo-nav prev" href="/photo/{{ prev_id }}{{ q }}" title="{{ t("Previous (←)") }}"
        onclick="location.replace(this.href);return false;">‹</a>{% endif %}
-    <img class="photo-full" src="/thumb/{{ photo['id'] }}?size=detail" alt="">
-    {% if next_id %}<a class="photo-nav next" href="/photo/{{ next_id }}{{ q }}" title="Next (→)"
+    {# The faces layer (§13) is fetched after first paint by photo-faces.js and replaces
+       #photo-faces; its boxes are percentages of this frame, which is the image's size. #}
+    <div class="photo-frame" data-photo-id="{{ photo['id'] }}">
+      <img class="photo-full" src="/thumb/{{ photo['id'] }}?size=detail" alt="">
+      <div id="photo-faces" class="photo-faces"></div>
+    </div>
+    {% if next_id %}<a class="photo-nav next" href="/photo/{{ next_id }}{{ q }}" title="{{ t("Next (→)") }}"
        onclick="location.replace(this.href);return false;">›</a>{% endif %}
   </div>
   <aside class="photo-panel">
@@ -29,12 +34,12 @@
                up to, so the thumbnail is the same move: same URL, REPLACE, so
                history stays [grid, photo] (§13.1). #}
             <a class="collection-origin" href="{{ origin_url }}"
-               title="Back to this photo" onclick="location.replace(this.href);return false;">
+               title="{{ t("Back to this photo") }}" onclick="location.replace(this.href);return false;">
               <img src="/thumb/{{ collection.origin_id }}" alt="">
             </a>
           {% endif %}
           <div>
-            <span class="muted">In</span> <strong>{{ collection.title }}</strong>
+            <span class="muted">{{ t("In", context="collection") }}</span> <strong>{{ collection.title }}</strong>
             {% if position and total %}<span class="muted"> · {{ position }} / {{ total }}</span>{% endif %}
           </div>
         </div>
@@ -47,7 +52,7 @@
              describes the memory rather than this picture — and it is the one thing
              here that came from the person rather than from the pipeline. #}
           <details class="photo-collection-notes">
-            <summary>{{ collection.notes|length }} note{{ '' if collection.notes|length == 1 else 's' }} for the film</summary>
+            <summary>{{ tn("{count} note for the film", "{count} notes for the film", collection.notes|length) }}</summary>
             <ul>
               {% for note in collection.notes %}
                 <li><span class="note-at">{{ note.stamp }}</span> {{ note.text }}</li>
@@ -60,13 +65,13 @@
              table that scores them — same Base | This order as its columns. #}
           <div class="compare-pair">
             <div class="compare-side">
-              <div class="compare-label">Base</div>
+              <div class="compare-label">{{ t("Base") }}</div>
               {% if collection.origin_title %}<div class="compare-title">{{ collection.origin_title }}</div>{% endif %}
               {% if collection.origin_description %}<p class="compare-desc">{{ collection.origin_description }}</p>{% endif %}
               {% if collection.origin_caption %}<p class="compare-caption">{{ collection.origin_caption }}</p>{% endif %}
             </div>
             <div class="compare-side">
-              <div class="compare-label">This</div>
+              <div class="compare-label">{{ t("This", context="compare") }}</div>
               {% if photo['ai_title'] %}<div class="compare-title">{{ photo['ai_title'] }}</div>{% endif %}
               {% if photo['ai_description'] %}<p class="compare-desc">{{ photo['ai_description'] }}</p>{% endif %}
               {% if photo['caption'] %}<p class="compare-caption">{{ photo['caption'] }}</p>{% endif %}
@@ -76,11 +81,11 @@
       </div>
     {% endif %}
     {% if similarity %}
-      <h3>Why similar — base vs this</h3>
+      <h3>{{ t("Why similar — base vs this") }}</h3>
       <table class="similarity">
-        <tr><th>Attribute</th><th>Base</th><th>This</th><th>Match</th></tr>
+        <tr><th>{{ t("Attribute") }}</th><th>{{ t("Base") }}</th><th>{{ t("This", context="compare") }}</th><th>{{ t("Match") }}</th></tr>
         {% for r in similarity %}
-          <tr><td>{{ r.param }}</td><td>{{ r.origin }}</td><td>{{ r.current }}</td>
+          <tr><td>{% if r.tag %}{{ filter_name(r.tag[0]) }}: {{ tag_label(r.tag[1]) }}{% else %}{{ t(r.param, context="similarity") }}{% endif %}</td><td>{{ r.origin }}</td><td>{{ r.current }}</td>
               <td class="why-pct">{{ r.match }}%</td></tr>
         {% endfor %}
       </table>
@@ -97,50 +102,49 @@
 
     {# The people recognised in the photo (§6, §13): plain text — a link to a person
        would open a leaf from a leaf (§13.1). #}
-    {% if people %}<p class="photo-people">People: {{ people|join(', ') }}</p>{% endif %}
+    <p id="photo-people" class="photo-people"{% if not people %} hidden{% endif %}>{% if people %}{{ t("People: {names}", names=people|join(', ')) }}{% endif %}</p>
 
-    <h3>AI</h3>
+    <h3>{{ t("AI") }}</h3>
     {% if embedded %}
-      <p>Embedded for semantic search ({{ photo['embedding_model'] }}).</p>
+      <p>{{ t("Embedded for semantic search ({model}).", model=photo['embedding_model']) }}</p>
     {% else %}
-      <p>Not yet embedded — it will appear in search once the embed stage runs.</p>
+      <p>{{ t("Not yet embedded — it will appear in search once the embed stage runs.") }}</p>
     {% endif %}
 
     {% if tags %}
       {% for dimension, items in tags.items() %}
-        <div class="tag-dim">{{ dimension.replace('_', ' ') }}</div>
+        <div class="tag-dim">{{ dimension_name(dimension) }}</div>
         <div class="tag-row">
-          {% for t in items %}
-            <span class="tag">{{ t['label'] }}
-              <span class="tag-score">{{ '%.2f'|format(t['score']) }}</span>
-              <span class="tag-source">{{ t['source'] }}</span>
+          {% for tag in items %}
+            <span class="tag">{{ tag_label(tag['label']) }}
+              <span class="tag-score">{{ '%.2f'|format(tag['score']) }}</span>
+              <span class="tag-source">{{ tag['source'] }}</span>
             </span>
           {% endfor %}
         </div>
       {% endfor %}
     {% endif %}
 
-    <h3>Reprocess this photo</h3>
+    <h3>{{ t("Reprocess this photo") }}</h3>
     <form method="post" action="/photo/{{ photo['id'] }}/reprocess" class="reprocess-one">
       <input type="hidden" name="back" value="{{ ctx_query }}">
-      <button type="submit" name="stage" value="taxonomy" class="reprocess-btn">Re-tag</button>
+      <button type="submit" name="stage" value="taxonomy" class="reprocess-btn">{{ t("Re-tag") }}</button>
       <button type="submit" name="stage" value="caption" class="reprocess-btn danger"
-              onclick="return confirm('Re-caption this photo with the vision model?');">Re-caption</button>
+              onclick="return confirm('{{ t("Re-caption this photo with the vision model?") }}');">{{ t("Re-caption") }}</button>
     </form>
-    <p class="hint">Re-runs the AI tags / caption for this one photo. Thumbnails and
-      embeddings are static (the bytes never change), so they are not re-run.</p>
+    <p class="hint">{{ t("Re-runs the AI tags / caption for this one photo. Thumbnails and embeddings are static (the bytes never change), so they are not re-run.") }}</p>
 
-    <h3>Files on disk{% if sources|length > 1 %} — {{ sources|length }} copies{% endif %}</h3>
+    <h3>{{ t("Files on disk") }}{% if sources|length > 1 %} — {{ tn("{count} copies", "{count} copies", sources|length) }}{% endif %}</h3>
     {% if wasted_bytes %}
-      <p class="wasted">{{ '%.1f'|format(wasted_bytes / 1048576) }} MB of redundant copies</p>
+      <p class="wasted">{{ t("{size} MB of redundant copies", size='%.1f'|format(wasted_bytes / 1048576)) }}</p>
     {% endif %}
     <ul>{% for s in sources %}<li>{{ s['rel_path'] }}</li>{% endfor %}</ul>
 
-    <h3>EXIF</h3>
+    <h3>{{ t("EXIF") }}</h3>
     <table class="exif">
       {% for f in facets %}
-        <tr><td>{{ f['key'] }}</td>
-            <td>{{ f['value_text'] if f['value_text'] is not none else f['value_num'] }}</td></tr>
+        <tr><td>{{ filter_name(f['key']) }}</td>
+            <td>{{ facet_value(f['value_text']) if f['value_text'] is not none else f['value_num'] }}</td></tr>
       {% endfor %}
     </table>
   </aside>
@@ -149,11 +153,11 @@
 {# The whole collection (memory/album) as a collage, the current photo highlighted.
    Each opens in place (replace) carrying ctx forward, so paging stays within the
    collection and "close" still lands on the grid (§13.1). #}
-<h3>{{ collection.title }} — {{ collection_grid|length }} photos</h3>
+<h3>{{ collection.title }} — {{ tn("{count} photos", "{count} photos", collection_grid|length) }}</h3>
 <div class="collection-collage">
   {% for pid in collection_grid %}
     <a class="collage-item{{ ' current' if pid == photo['id'] else '' }}"
-       href="/photo/{{ pid }}{{ q }}" title="Photo {{ pid }}"
+       href="/photo/{{ pid }}{{ q }}" title="{{ t("Photo {id}", id=pid) }}"
        onclick="location.replace(this.href);return false;">
       <img src="/thumb/{{ pid }}" loading="lazy" alt="">
     </a>
@@ -165,8 +169,8 @@
    finished strip from the fragment route (§9.2, §13). #}
 <div id="similar" hx-get="/photo/{{ photo['id'] }}/similar{{ ('?' + ctx_query) if ctx_query else '' }}"
      hx-trigger="load" hx-swap="outerHTML">
-  <h3>Similar photos</h3>
-  <p class="hint">Finding similar photos…</p>
+  <h3>{{ t("Similar photos") }}</h3>
+  <p class="hint">{{ t("Finding similar photos…") }}</p>
 </div>
 <script>
   // Close the leaf: go UP exactly ONE level (§13.1 rule 4). Normally that is the
@@ -187,10 +191,18 @@
     return false;
   }
   // Desktop keyboard paging: ← newer, → older (mirrors the ‹/› buttons); Esc closes.
+  // An open Add to person form of the faces layer is a level of this leaf: Esc closes it
+  // first, and the arrows never page out of a field being typed in (§13.1 rule 4).
   (function () {
     var prev = {{ prev_id or 'null' }}, next = {{ next_id or 'null' }};
     var q = "{{ ('?' + ctx_query) if ctx_query else '' }}";
     document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && window.photoFaces && window.photoFaces.escape()) { return; }
+      var tag = e.target && e.target.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+        if (e.key === "Escape") { ivmsClose(); }
+        return;
+      }
       // replace (not push) so "close" always returns to the grid, not the chain
       // of photos paged through; q keeps paging inside the same collection.
       if (e.key === "ArrowLeft" && prev) { location.replace("/photo/" + prev + q); }
@@ -199,4 +211,5 @@
     });
   })();
 </script>
+<script src="/static/photo-faces.js?v={{ static_v('photo-faces.js') }}" defer></script>
 {% endblock %}

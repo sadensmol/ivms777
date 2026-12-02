@@ -33,6 +33,7 @@ import numpy as np
 
 from feed.language import LANGUAGES
 from feed.story import _LANGUAGE_NAME as language_names
+from i18n import UserMessage
 from ingest import people
 from models import catalog
 from storage.base import Storage
@@ -235,8 +236,8 @@ SOURCES = ("recorded", "uploaded")
 TOKEN_PREFIX = "saved:"
 
 
-class VoiceError(ValueError):
-    """A message shown to the user as it is."""
+class VoiceError(UserMessage):
+    """A refusal shown to the user, in the UI language (design §13.2)."""
 
 
 class VoiceDeleting(VoiceError):
@@ -388,7 +389,7 @@ def _clean_name(name: str) -> str:
     if not clean:
         raise VoiceError("Give the voice a name.")
     if len(clean) > NAME_MAX:
-        raise VoiceError(f"A voice name can have at most {NAME_MAX} characters.")
+        raise VoiceError("A voice name can have at most {limit} characters.", limit=NAME_MAX)
     return clean
 
 
@@ -405,8 +406,9 @@ def _check_name_free(
         if row["id"] == own_id or row["name"].casefold() != folded:
             continue
         if row["deleting"]:
-            raise VoiceDeleting(f"The voice «{row['name']}» is being deleted. Try again in a moment.")
-        raise VoiceNameTaken(f"A saved voice named «{row['name']}» already exists.")
+            raise VoiceDeleting("The voice «{name}» is being deleted. Try again in a moment.",
+                                name=row["name"])
+        raise VoiceNameTaken("A saved voice named «{name}» already exists.", name=row["name"])
 
 
 def create_voice(
@@ -748,8 +750,8 @@ def _check_wav(data: bytes) -> None:
         raise VoiceError("This file is not a WAV file.") from error
     if comptype != "NONE" or width != 2 or channels != 1 or rate != SAMPLE_RATE:
         raise VoiceError(
-            f"The example must be mono 16-bit PCM at {SAMPLE_RATE} Hz;"
-            f" this file is {_describe(width, channels, rate, comptype)}."
+            "The example must be mono 16-bit PCM at {rate} Hz; this file is {found}.",
+            rate=SAMPLE_RATE, found=_describe(width, channels, rate, comptype)
         )
     if nframes <= 0:
         raise VoiceError("This WAV file holds no audio.")
@@ -761,9 +763,11 @@ def _measure(data: bytes) -> float:
     samples, rate = decode_wav(data)
     seconds = samples.size / rate
     if seconds < MIN_SECONDS:
-        raise VoiceError(f"The example must be at least {MIN_SECONDS:g} seconds; this one is {seconds:.2f} s.")
+        raise VoiceError("The example must be at least {limit} seconds; this one is {seconds} s.",
+                         limit=f"{MIN_SECONDS:g}", seconds=f"{seconds:.2f}")
     if seconds > MAX_SECONDS:
-        raise VoiceError(f"The example must be at most {MAX_SECONDS:g} seconds; this one is {seconds:.2f} s.")
+        raise VoiceError("The example must be at most {limit} seconds; this one is {seconds} s.",
+                         limit=f"{MAX_SECONDS:g}", seconds=f"{seconds:.2f}")
     rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
     if rms < SILENCE_RMS:
         raise VoiceError("The example is silent. Record or choose a clip with speech.")
@@ -794,7 +798,7 @@ def add_example(
     if kit_id is not None and kit_id not in RECORDING_PROMPTS[language]:
         raise VoiceError(f"Unknown reading text for {language_names[language]}: '{prompt_id}'.")
     if len(data) > MAX_BYTES:
-        raise VoiceError(f"The example is larger than {MAX_BYTES // (1024 * 1024)} MiB.")
+        raise VoiceError("The example is larger than {size} MiB.", size=MAX_BYTES // (1024 * 1024))
     _check_wav(data)
     seconds = _measure(data)
 
