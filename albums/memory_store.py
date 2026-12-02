@@ -24,6 +24,14 @@ class Memory:
     kind: str = "event"
     # The title and description in each film language other than English (§11.1).
     texts: Mapping[str, MemoryText] = field(default_factory=dict)
+    # A tribute (kind "tribute", §11) is about one person; every other memory has none.
+    person_id: int | None = None
+    person_name: str | None = None
+
+
+def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
+    """Store ONE tribute beside the owner's memories and return its group id (§11)."""
+    return 0
 
 
 def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:

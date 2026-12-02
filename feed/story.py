@@ -248,6 +248,7 @@ def write_story(
     notes: str = "", directions: str = "", speakers: str = "",
     context_tokens: int | None = None, photos: list[str] | None = None,
     facts: str = "", cancelled: Callable[[], bool] | None = None, teller: str = "",
+    tribute: str = "",
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
 
@@ -263,7 +264,9 @@ def write_story(
        sentence's photograph is then asked for again, on its own (`match_photographs`).
 
     The story is told in the first person. `teller` names who tells it — the person of
-    the saved voice the user chose as narrator; "" keeps the "I" unnamed.
+    the saved voice the user chose as narrator; "" keeps the "I" unnamed. `tribute` names
+    the person a tribute is about (§11.1): the story is told as a funny tribute to them;
+    "" for any other memory.
 
     Between the two, the story is checked and repaired against what was asked for — the
     film's language, its length, and every one of the viewer's notes.

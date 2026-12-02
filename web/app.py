@@ -148,6 +148,7 @@ from web.translation import (
     template_context,
     translation_context,
 )
+from web.tributes_api import register as register_tributes_api
 from web.upload_api import register as register_upload_api
 from web.voices_api import language_label, language_name
 from web.voices_api import register as register_voices_api
@@ -433,6 +434,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
+    register_tributes_api(app, context)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
         # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.
