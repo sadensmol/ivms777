@@ -280,6 +280,12 @@ library.
   that cannot start (its thread, its model client or a database read fails) is logged
   and skipped: the next waiting job starts, and with none the slot is free, so the
   page never shows a job that no thread runs.
+- **The voice test, the hearing of takes and the narration rephrase** run one at a
+  time per process, like the films. Each belongs to the account of its voice or
+  memory: another account sees no test of it (its page reads idle, with no words,
+  language or error), cannot cancel it, and cannot replace it — its own Generate or
+  rephrase is refused with "another account is …" until that job ends. The hearing
+  state and its Cancel answer only for the account's own voice (404 otherwise).
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
 
@@ -3597,12 +3603,17 @@ that the six top-level links swap without re-rendering the nav. The routes:
   waits 20 s, and only then restarts the containers. The new app clears the notice
   on start; a notice older than 5 minutes is ignored. The version is
   `IVMS777_VERSION` (the short git commit `make run-jetson` passes), else the app's
-  start time. An upload in progress survives the restart: `upload.js` holds a file
-  whose request got no answer (or a 502/503/504), waits until `/api/status` answers
-  again, and sends it again under the same upload id; a refusal (any other error) is
-  still reported as a failed file.
+  start time. An upload in progress survives the restart: when a file's request gets
+  no answer (or a 502/503/504) and `/api/status` fails too, `upload.js` shows the
+  notice, waits until the status call answers again, and sends the file again under
+  the same upload id (at most 5 outages per file). While the status call answers, the
+  failure is not an outage: the file is sent once more, then reported as a failed
+  file ("the browser could not send this file", or the proxy's status), and the
+  upload goes on — no endless retry and no notice. A refusal (any other error) is
+  reported as a failed file at once.
 - **`/upload`** — the folder list (add / delete-from-library, §3.2c), then
-  client-side hashing, transfer, and live per-stage processing progress with
+  client-side hashing, transfer, and live per-stage processing progress of the
+  account's own photos (counts, speed and failed files; never another account's) with
   per-stage **Reprocess** buttons (§8).
 - **`/library`** — infinite-scroll grid with a faceted sidebar (model tags + EXIF
   facets, apply-on-change), sort, search box, and parsed-filter chips (§9). The sidebar

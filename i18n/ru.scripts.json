@@ -68,6 +68,7 @@
  "photo {id}": "фотография {id}",
  "selection cleared": "выбор сброшен",
  "the app is applying a new version — the upload continues when it is back": "устанавливается новая версия приложения — загрузка продолжится, когда оно вернётся",
+ "the browser could not send this file": "браузер не смог отправить этот файл",
  "thought for {took}": "думал {took}",
  "upload failed: {reason}": "загрузка не удалась: {reason}",
  "uploading {done} / {total}": "загрузка {done} / {total}",

@@ -239,3 +239,36 @@ def stage_counts(conn: sqlite3.Connection, stage: str) -> dict[str, int]:
     ):
         counts[row["status"]] = row["n"]
     return counts
+
+
+def owner_stage_counts(conn: sqlite3.Connection, owner_id: int, stage: str) -> dict[str, int]:
+    """`stage_counts` over one account's photos only (§3.2): the upload page shows an
+    account its own work, never the device's."""
+    counts = dict.fromkeys(STATUSES, 0)
+    for row in conn.execute(
+        "SELECT j.status, count(*) AS n FROM jobs j JOIN photos p ON p.id = j.photo_id"
+        " WHERE j.stage = ? AND p.owner_id = ? GROUP BY j.status",
+        (stage, owner_id),
+    ):
+        counts[row["status"]] = row["n"]
+    return counts
+
+
+def owner_stage_speed(
+    conn: sqlite3.Connection, owner_id: int, stage: str, window: int = 50
+) -> float | None:
+    """`stage_speed` over one account's photos only (§3.2)."""
+    rows = conn.execute(
+        "SELECT j.updated_at FROM jobs j JOIN photos p ON p.id = j.photo_id"
+        " WHERE j.stage = ? AND j.status = 'done' AND j.updated_at IS NOT NULL"
+        " AND p.owner_id = ? ORDER BY j.updated_at DESC LIMIT ?",
+        (stage, owner_id, window),
+    ).fetchall()
+    if len(rows) < 2:
+        return None
+    newest = datetime.fromisoformat(rows[0]["updated_at"])
+    oldest = datetime.fromisoformat(rows[-1]["updated_at"])
+    span = (newest - oldest).total_seconds()
+    if span <= 0:
+        return None
+    return (len(rows) - 1) / span

@@ -22,6 +22,8 @@
  "Add a voice under <a href=\"/voices\">Voices</a>.": "Добавьте голос в разделе <a href=\"/voices\">Голоса</a>.",
  "Add to person": "Привязать к человеку",
  "Already have an account?": "Уже есть аккаунт?",
+ "Another account is rephrasing a narration. Ask again in a moment.": "Другой аккаунт сейчас переписывает рассказ. Попросите ещё раз чуть позже.",
+ "Another account is testing a voice. Test again when it ends.": "Другой аккаунт сейчас проверяет голос. Запустите проверку, когда она закончится.",
  "Answer counts, memories, and periods straight from the database (fast). Off = the model answers them agentically with count tools.": "Отвечать на вопросы о количестве, воспоминаниях и периодах прямо из базы (быстро). Выключено — модель отвечает сама с помощью инструментов подсчёта.",
  "Anything else in brackets is passed on as-is, so <code>[like a fairytale]</code> works too.": "Всё остальное в скобках передаётся как есть, поэтому <code>[like a fairytale]</code> тоже работает.",
  "Aperture, widest first": "Диафрагма, сначала открытые",

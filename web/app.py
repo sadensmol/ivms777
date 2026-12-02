@@ -106,10 +106,10 @@ from ingest.folders import enqueue_folder_deletion, list_folders
 from ingest.jobs import (
     STAGES,
     format_speed,
+    owner_stage_counts,
+    owner_stage_speed,
     reprocess,
     reprocess_one,
-    stage_counts,
-    stage_speed,
 )
 from ingest.people import people_in_photos
 from ingest.pipeline import drain_pass
@@ -195,15 +195,19 @@ class RephraseJobs:
         self.state: dict = {}
         self._threads: list[threading.Thread] = []
 
-    def start(self, key: str, ask: Ask) -> str:
-        """Start a rephrase; a running one is replaced. Returns its job id at once."""
+    def start(self, key: str, ask: Ask, owner_id: int) -> str | None:
+        """Start a rephrase for `owner_id`; a running one of the same account is replaced.
+        Returns its job id at once, or None while another account's rephrase runs: that
+        one is never replaced (§3.2)."""
         job = secrets.token_hex(16)
         # The job's messages speak the asking account's language; the thread has no
         # request to read it from (§3.2, §13.2).
-        said = get_ui_language(self._context().conn, current_owner())
+        said = get_ui_language(self._context().conn, owner_id)
         with self.lock:
+            if self.state.get("state") == "running" and self.state.get("owner") != owner_id:
+                return None
             self.run += 1
-            self.state = {"job": job, "key": key, "language": ask.language,
+            self.state = {"job": job, "key": key, "language": ask.language, "owner": owner_id,
                           "state": "running", "stage": "starting", "fraction": 0.0}
             thread = threading.Thread(target=self._run, args=(self.run, ask, said), daemon=True)
             self._threads = [held for held in self._threads if held.is_alive()] + [thread]
@@ -273,7 +277,7 @@ class RephraseJobs:
     def _finish(self, run: int, outcome: dict) -> None:
         with self.lock:
             if self.run == run:
-                kept = {name: self.state[name] for name in ("job", "key", "language")}
+                kept = {name: self.state[name] for name in ("job", "key", "language", "owner")}
                 self.state = kept | outcome
 
 
@@ -1572,7 +1576,14 @@ def create_app(settings: Settings) -> FastAPI:
             return JSONResponse({"error": "unreadable",
                                  "message": refused.translated(ui_language())},
                                 status_code=400)
-        return JSONResponse({"job": app.state.rephrases.start(key, ask)}, status_code=202)
+        job = app.state.rephrases.start(key, ask, current_owner())
+        if job is None:
+            return JSONResponse(
+                {"error": "busy",
+                 "message": translate(ui_language(),
+                                      "Another account is rephrasing a narration. Ask again in a moment.")},
+                status_code=409)
+        return JSONResponse({"job": job}, status_code=202)
 
     @app.get("/feed/{key}/narration/rephrase/{job}")
     def feed_narration_rephrase_state(key: str, job: str) -> JSONResponse:
@@ -2237,7 +2248,8 @@ def create_app(settings: Settings) -> FastAPI:
                 " (SELECT s.rel_path FROM photo_sources s WHERE s.photo_id = p.id"
                 "  ORDER BY s.id LIMIT 1) AS path"
                 " FROM jobs j JOIN photos p ON p.id = j.photo_id"
-                " WHERE j.status = 'failed' ORDER BY path LIMIT 50"
+                " WHERE j.status = 'failed' AND p.owner_id = ? ORDER BY path LIMIT 50",
+                (current_owner(),),
             )
         )
         last = ctx.conn.execute(
@@ -2250,7 +2262,9 @@ def create_app(settings: Settings) -> FastAPI:
         ).fetchone()["n"]
         return {
             "stages": [
-                (stage, stage_counts(ctx.conn, stage), format_speed(stage_speed(ctx.conn, stage)))
+                # The account's own work only (§3.2), never the device's.
+                (stage, owner_stage_counts(ctx.conn, current_owner(), stage),
+                 format_speed(owner_stage_speed(ctx.conn, current_owner(), stage)))
                 for stage in STAGES
             ],
             "failures": failures,

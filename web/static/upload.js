@@ -106,11 +106,28 @@ function hashAll(entries) {
 
 // The answers a proxy gives while the app restarts: not the file's fault.
 const AWAY_STATUSES = new Set([502, 503, 504]);
+// How often one request waits for the app to come back before it fails as it is.
+const MAX_OUTAGES = 5;
+
+// Whether the app answers its status call now: a failed request then was not an outage.
+async function appAnswers() {
+  try {
+    return (await fetch('/api/status', { cache: 'no-store' })).ok;
+  } catch (_) {
+    return false;
+  }
+}
 
 // A request that the app could not answer — a restart or a redeploy (§13) — waits
-// until the app is back and goes again, so an upload survives an update. A refusal
-// (any other status) is returned as it is.
+// until the app is back and goes again, so an upload survives an update. Only a real
+// outage waits: while the app answers its status call, the request is sent once more
+// (a restart that ended meanwhile), then fails as it is — a file the browser cannot
+// send (it changed or went away after it was picked) or an error a proxy keeps
+// answering never loops and never shows the update notice. A refusal (any other
+// status) is returned as it is.
 async function fetchThroughRestarts(url, options) {
+  let outages = 0;
+  let sentAgain = false;
   for (;;) {
     let response = null;
     try {
@@ -119,10 +136,18 @@ async function fetchThroughRestarts(url, options) {
       response = null;
     }
     if (response !== null && !AWAY_STATUSES.has(response.status)) return response;
-    if (!window.ivmsStatus) {
+    const fail = () => {
       if (response !== null) return response;
       throw new Error(`${url}: no answer`);
+    };
+    if (!window.ivmsStatus) return fail();
+    if (await appAnswers()) {
+      if (sentAgain) return fail();
+      sentAgain = true;
+      continue;
     }
+    if (outages >= MAX_OUTAGES) return fail();
+    outages += 1;
     say(t('the app is applying a new version — the upload continues when it is back'));
     window.ivmsStatus.markAway();
     await window.ivmsStatus.waitUntilBack();
@@ -140,14 +165,21 @@ async function postJSON(url, body) {
 }
 
 async function sendOne(uploadId, entry, hash) {
-  const response = await fetchThroughRestarts('/api/upload/file', () => {
-    const form = new FormData();
-    form.append('upload_id', uploadId);
-    form.append('rel_path', entry.relPath);
-    form.append('content_hash', hash);
-    form.append('file', entry.file, entry.file.name);
-    return { method: 'POST', body: form };
-  });
+  let response;
+  try {
+    response = await fetchThroughRestarts('/api/upload/file', () => {
+      const form = new FormData();
+      form.append('upload_id', uploadId);
+      form.append('rel_path', entry.relPath);
+      form.append('content_hash', hash);
+      form.append('file', entry.file, entry.file.name);
+      return { method: 'POST', body: form };
+    });
+  } catch (_) {
+    // The browser could not send this file: it fails alone, the upload goes on.
+    noteFailure(entry.relPath, t('the browser could not send this file'));
+    return;
+  }
   if (!response.ok) {
     const detail = await response.json().catch(() => ({ detail: response.status }));
     noteFailure(entry.relPath, detail.detail);

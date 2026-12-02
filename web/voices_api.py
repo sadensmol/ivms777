@@ -304,9 +304,15 @@ class VoicePreviews:
         self.thread: threading.Thread | None = None
         self._threads: list[threading.Thread] = []
 
-    def start(self, job: PreviewJob) -> None:
-        """Start a test of `job`; a running one is replaced. Returns at once."""
+    def start_for(self, job: PreviewJob, owner_id: int) -> bool:
+        """Start a test of `job` for `owner_id`; a running one of the same account is
+        replaced. Returns at once: False while another account's test runs, which is
+        never replaced (§3.2)."""
         with self.lock:
+            running: PreviewJob | None = self.state.get("job")
+            if self.state["state"] == "running" and running is not None \
+                    and self._owner(running) != owner_id:
+                return False
             self.run += 1
             run = self.run
             self.state = {"state": "running", "run": run, "job": job, "stage": "starting",
@@ -315,13 +321,33 @@ class VoicePreviews:
             # A stale thread may still wait for its model call; `join` waits for it too.
             self._threads = [held for held in self._threads if held.is_alive()] + [self.thread]
             self.thread.start()
+        return True
 
-    def cancel(self) -> None:
-        """End a running test for the page, or clear a finished one. Never waits for a
-        model call; it may wait for a publication in progress."""
+    def cancel_for(self, owner_id: int) -> None:
+        """End `owner_id`'s running test for the page, or clear its finished one. Another
+        account's test is left alone (§3.2). Never waits for a model call; it may wait
+        for a publication in progress."""
         with self.lock:
+            job: PreviewJob | None = self.state.get("job")
+            if job is not None and self._owner(job) != owner_id:
+                return
             self.run += 1
             self.state = {"state": "idle", "run": self.run}
+
+    def snapshot_for(self, owner_id: int) -> dict:
+        """`snapshot` as `owner_id` may see it: another account's test reads as idle,
+        with nothing of its voice, words, language or error (§3.2)."""
+        seen = self.snapshot()
+        if seen["voice_id"] is None or self._owner_of_voice(seen["voice_id"]) == owner_id:
+            return seen
+        return seen | {"state": "idle", "voice_id": None, "language": None, "text": "",
+                       "stage": "", "percent": 0, "error": None}
+
+    def _owner(self, job: PreviewJob) -> int:
+        return self._owner_of_voice(job.voice_id)
+
+    def _owner_of_voice(self, voice_id: int) -> int:
+        return _owner_of(self._context(), voice_id)
 
     def join(self) -> None:
         """Test seam: wait until no test thread runs, stale ones included."""
@@ -883,7 +909,7 @@ def register(
     def _leaf_context(ctx: AppContext, voice_id: int, tab: str = "recordings") -> dict:
         # Read before the voice: a test stored meanwhile makes the body newer than its
         # certificate, and the page then fetches it again — never the other way round.
-        preview = tests.snapshot()
+        preview = tests.snapshot_for(current_owner())
         hearing = hearings.view(voice_id)
         voice = get_voice(ctx.conn, current_owner(), voice_id)
         if voice is None:
@@ -908,7 +934,7 @@ def register(
 
     def _preview_fragment() -> str:
         return templates.get_template("_voice_preview.html").render(
-            _preview_context(context(), tests.snapshot())
+            _preview_context(context(), tests.snapshot_for(current_owner()))
         )
 
     def _hearing_fragment(voice_id: int) -> str:
@@ -996,16 +1022,18 @@ def register(
 
     @app.post("/voices/preview/cancel", response_class=HTMLResponse)
     def voices_preview_cancel() -> HTMLResponse:
-        tests.cancel()
+        tests.cancel_for(current_owner())
         return HTMLResponse(_preview_fragment())
 
     @app.get("/voices/hearing", response_class=HTMLResponse)
     def voices_hearing_state(voice: int = 0) -> HTMLResponse:
         # Polled every 1 s while the takes of the open voice `voice` are heard or queued.
+        _voice_or_404(context(), voice)     # the account's own voice only (§3.2)
         return HTMLResponse(_hearing_fragment(voice), headers={"Cache-Control": "no-store"})
 
     @app.post("/voices/hearing/cancel", response_class=HTMLResponse)
     def voices_hearing_cancel(voice: int = 0) -> HTMLResponse:
+        _voice_or_404(context(), voice)     # the account's own voice only (§3.2)
         hearings.cancel(voice)
         return HTMLResponse(_hearing_fragment(voice))
 
@@ -1055,7 +1083,10 @@ def register(
             words = preview_text(voice, language, text_kind, text_id, text)
         except VoiceError as error:
             raise _refuse(error) from error
-        tests.start(PreviewJob(voice.id, language, words, entry.source.revision))
+        if not tests.start_for(PreviewJob(voice.id, language, words, entry.source.revision),
+                               current_owner()):
+            raise HTTPException(status_code=409, detail=UserMessage(
+                "Another account is testing a voice. Test again when it ends."))
         return HTMLResponse(_preview_fragment())
 
     @app.get("/voices/{voice_id}/preview/audio")
