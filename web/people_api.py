@@ -131,6 +131,11 @@ def register(
             raise refuse_person(error) from error
         return _leaf(request, ctx, person_id)
 
+    @app.post("/people/{person_id}/relation", response_class=HTMLResponse)
+    def person_relation(person_id: int, relation: str = Form(default="")) -> HTMLResponse:
+        """Set who the person is to the owner (`""` = none). Contract stub (TECH-76)."""
+        return HTMLResponse("")
+
     @app.post("/people/{person_id}/delete")
     def person_delete(person_id: int) -> Response:
         ctx = context()

@@ -377,6 +377,7 @@ def build_presentation(
         "context_tokens": context_tokens,
         "idea": idea or None,
         "teller": teller or None,
+        "teller_is_me": False,
         "tribute": tribute_name or None,
         "passages": len(story.script),
         # Whether the final photographs keep the memory's order, "kept" or "broken". A

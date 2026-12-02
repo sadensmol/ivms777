@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS people (
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT,
+  relation   TEXT,                                -- who the person is to the owner: 'me' or a relation (ingest/people.py Relation); NULL = none
   UNIQUE(owner_id, name)
 );
 -- A SAVED VOICE (design §6, §11.1): the name the user gave a person's voice. User data — never a catalog Speaker.

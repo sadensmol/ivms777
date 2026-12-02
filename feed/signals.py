@@ -6,10 +6,11 @@ a new analysis pass.
 """
 
 import sqlite3
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from embedding.store import read_vectors
-from ingest.people import people_in_photos
+from ingest.people import Relation, people_in_photos
 
 # Every dimension the taxonomy produces. The director reads a handful of them; the
 # CONDUCTOR reads all of them, because its job is to put the photograph of the cat under
@@ -82,6 +83,20 @@ class ShotSignal:
             parts.append(f"people={', '.join(self.people)}")
         parts.append("portrait" if is_portrait(self) else "landscape")
         return " · ".join(parts)
+
+
+def relation_phrase(relation: Relation, language: str) -> str:
+    """How the teller says who a person is to them: `me`, `my wife` (en); `я`, `моя жена`
+    (ru); another language reads as en. Contract stub (TECH-76)."""
+    return ""
+
+
+def with_relations(
+    signals: Sequence["ShotSignal"], relations: Mapping[str, Relation], language: str
+) -> list["ShotSignal"]:
+    """The signals with each named person that has a relation written `<name> (<phrase>)`.
+    Contract stub (TECH-76)."""
+    return list(signals)
 
 
 def digest(signals: list["ShotSignal"], *, guesses: bool = True) -> str:

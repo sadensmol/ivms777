@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from i18n import UserMessage
@@ -36,12 +37,36 @@ class PersonNotFound(PersonError):
     """No such person for this owner; the route answers 404."""
 
 
+class Relation(StrEnum):
+    """Who a person is to the owner (design §6): the owner themselves, or one relation to them."""
+
+    ME = "me"
+    WIFE = "wife"
+    HUSBAND = "husband"
+    SON = "son"
+    DAUGHTER = "daughter"
+    MOTHER = "mother"
+    FATHER = "father"
+    BROTHER = "brother"
+    SISTER = "sister"
+    GRANDMOTHER = "grandmother"
+    GRANDFATHER = "grandfather"
+    GRANDSON = "grandson"
+    GRANDDAUGHTER = "granddaughter"
+    AUNT = "aunt"
+    UNCLE = "uncle"
+    NIECE = "niece"
+    NEPHEW = "nephew"
+    FRIEND = "friend"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Person:
     id: int
     name: str
     voice_names: tuple[str, ...]
     face_count: int
+    relation: Relation | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -116,6 +141,24 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
 def list_people(conn: sqlite3.Connection, owner_id: int) -> list[Person]:
     """Every person of the owner, by name."""
     return _people(conn, owner_id)
+
+
+def set_relation(
+    conn: sqlite3.Connection, owner_id: int, person_id: int, relation: Relation | None
+) -> Person:
+    """Set who the person is to the owner; `Relation.ME` moves "me" from the owner's other
+    person. A missing person raises `PersonNotFound`. Contract stub (TECH-76)."""
+    return Person(id=person_id, name="", voice_names=(), face_count=0)
+
+
+def me_person(conn: sqlite3.Connection, owner_id: int) -> Person | None:
+    """The owner's person marked "me", if any. Contract stub (TECH-76)."""
+    return None
+
+
+def relations_by_name(conn: sqlite3.Connection, owner_id: int) -> dict[str, Relation]:
+    """Each person of the owner with a relation, by name. Contract stub (TECH-76)."""
+    return {}
 
 
 def get_person(conn: sqlite3.Connection, owner_id: int, person_id: int) -> Person | None:
