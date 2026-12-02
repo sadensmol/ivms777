@@ -101,7 +101,8 @@ by design: one photo may sit in one event and several themes, which `group_photo
    never collapses the overlap between an event and a theme.
 5. **Persist.** Each memory → `groups(kind='memory')` + `group_photos`; a photo may
    land in many. `params` records how it was built (kind, seed, model) and, under
-   `texts`, the memory's title and description in Russian (design §11). The swap is
+   `texts`, the memory's title and description in Russian (design §11); a Russian film
+   build writes them later when the memory has none (design §11.1). The swap is
    atomic (`albums/memory_store.py::replace_memories`) and, in the same transaction,
    re-indexes each memory's name/description into `memory_fts` — the index chat's
    memory-show searches (`find_memories`, §10). Rebuilding memories rebuilds that

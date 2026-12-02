@@ -2240,7 +2240,13 @@ description in English. One more model call, through the models service, then wr
 the memory's Russian title and description from them, and the memory stores them with
 its settings (`params.texts.ru`). A failed or unusable call keeps the memory, in English
 only, and logs a warning that names it. Retelling one memory writes both again; a
-Russian text the retelling could not write reads in English. The film page shows them
+Russian text the retelling could not write reads in English. A memory with no text in
+a film's language — built before it had one, or whose call failed — gets it at the
+start of that language's film build (Prepare or Regenerate, stage "writing the
+title", §11.1): the same call, once, stored in `params.texts`. A failed call costs only
+the text: the film is still made, and the next build in that language tries again. It
+is stored only while the English title and description are still the ones it was
+written from, so a Retell during the call is never overwritten. The film page shows them
 in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
 the stage-2 plan keep the English title and description.
 
@@ -2577,7 +2583,8 @@ no training wait are involved (§4.1).
 
 ```mermaid
 flowchart TB
-    trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice"] --> sig
+    trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice"] --> memtext
+    memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
     story["3 · Story (model call 1, POST /text/complete)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
@@ -3756,7 +3763,8 @@ blurbs and model notes of Settings. Counts take the Russian plural forms (1 фо
   a filter URL means the same in both languages.
 - **The memory title and description on the film page follow the film's language**
   (§11, §11.1): `/feed/{key}?lang=ru` shows the Russian title and description the memory
-  build wrote, and the English ones when the memory has none yet. Everywhere else — the
+  build or the Russian film build wrote, and the English ones when the memory has none
+  yet. Everywhere else — the
   Organize grid, chat memory search, the stage-2 plan — the memory text stays English.
 - **Not translated:** text a model wrote (photo titles and descriptions, memory titles
   and descriptions outside the film page, chat answers, narration — the film has its own language), text the

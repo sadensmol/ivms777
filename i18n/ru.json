@@ -449,6 +449,7 @@
  "job stage\u0004waiting for the other bake to stop": "ждём, пока остановится другое обучение",
  "job stage\u0004waiting for the voice model": "ждём модель голоса",
  "job stage\u0004writing new words": "пишем новые слова",
+ "job stage\u0004writing the title": "пишем название",
  "job stage\u0004writing the narration": "пишем рассказ",
  "job step\u0004take {number} of {total}": "дубль {number} из {total}",
  "kit style\u0004Articulation": "Дикция",

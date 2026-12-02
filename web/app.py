@@ -27,6 +27,7 @@ from markupsafe import Markup
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from albums.by_date import DEFAULT_GRAIN, GRAIN_LABELS, ByDateOrganizer
+from albums.compose import ensure_memory_text
 from albums.memories import MemoriesOrganizer
 from albums.memories_build import build_memories, rebuild_memory
 from albums.memory_store import (
@@ -60,6 +61,7 @@ from chat.prefs import get_prefs, set_prefs
 from config import Settings
 from feed.build import Cancelled, NarrationFailed, _cannot_narrate, build_presentation
 from feed.directives import legend as directive_legend
+from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import DISPLAY as LANGUAGE_DISPLAY
 from feed.language import LANGUAGES, get_language
 from feed.narration import (
@@ -101,6 +103,7 @@ from inference.prompts import (
     chat_messages,
     general_chat_messages,
 )
+from inference.remote_inference_client import RemoteInferenceClient
 from ingest.folders import enqueue_folder_deletion, list_folders
 from ingest.jobs import (
     STAGES,
@@ -1604,6 +1607,15 @@ def create_app(settings: Settings) -> FastAPI:
             # ctx.conn is thread-local (§5), so this daemon thread opens its own
             # connection. Generation goes through the models service conveyor.
             try:
+                # A memory built before it had text in this language gets it now, once:
+                # the film page shows the title and description in the film's language
+                # (§11, §13.2).
+                if language != DEFAULT_LANGUAGE:
+                    on_progress("writing the title", 0.0)
+                    ensure_memory_text(ctx.conn, RemoteInferenceClient(client), model,
+                                       group_id, language)
+                    if app.state.feed_run != run_id:
+                        raise Cancelled("writing the title")
                 build_presentation(ctx.conn, client, ctx.audio, owner_id, group_id,
                                    language=language, planner_model=model,
                                    progress=on_progress,
