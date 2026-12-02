@@ -219,6 +219,7 @@ CREATE TABLE IF NOT EXISTS people (
   relation   TEXT,                                -- who the person is to the owner: 'me' or a relation (ingest/people.py Relation); NULL = none
   UNIQUE(owner_id, name)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS people_one_me ON people(owner_id) WHERE relation = 'me';
 -- A SAVED VOICE (design §6, §11.1): the name the user gave a person's voice. User data — never a catalog Speaker.
 CREATE TABLE IF NOT EXISTS saved_voices (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: a delete intent, a stale tab or a narrator id never hits a new voice

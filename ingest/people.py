@@ -60,6 +60,10 @@ class Relation(StrEnum):
     FRIEND = "friend"
 
 
+# A stored value outside the list (written by a newer or a hand-edited database) reads as none.
+_RELATIONS = {relation.value: relation for relation in Relation}
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Person:
     id: int
@@ -112,7 +116,7 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
     if person_id is not None:
         where, args = f"{where} AND pe.id = ?", [owner_id, person_id]
     rows = conn.execute(
-        "SELECT pe.id, pe.name,"
+        "SELECT pe.id, pe.name, pe.relation,"
         " (SELECT COUNT(*) FROM faces f JOIN face_groups g ON g.id = f.group_id"
         "  WHERE g.person_id = pe.id AND g.owner_id = pe.owner_id) AS face_count"
         f" FROM people pe WHERE {where}",
@@ -131,6 +135,7 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
             name=row["name"],
             voice_names=tuple(sorted(voices.get(row["id"], []), key=str.casefold)),
             face_count=row["face_count"],
+            relation=_RELATIONS.get(row["relation"]),
         )
         for row in rows
     ]
@@ -143,22 +148,25 @@ def list_people(conn: sqlite3.Connection, owner_id: int) -> list[Person]:
     return _people(conn, owner_id)
 
 
-def set_relation(
-    conn: sqlite3.Connection, owner_id: int, person_id: int, relation: Relation | None
-) -> Person:
-    """Set who the person is to the owner; `Relation.ME` moves "me" from the owner's other
-    person. A missing person raises `PersonNotFound`. Contract stub (TECH-76)."""
-    return Person(id=person_id, name="", voice_names=(), face_count=0)
-
-
 def me_person(conn: sqlite3.Connection, owner_id: int) -> Person | None:
-    """The owner's person marked "me", if any. Contract stub (TECH-76)."""
-    return None
+    """The owner's person marked "me", if any."""
+    row = conn.execute(
+        "SELECT id FROM people WHERE owner_id = ? AND relation = ?", (owner_id, Relation.ME.value)
+    ).fetchone()
+    return get_person(conn, owner_id, row["id"]) if row is not None else None
 
 
 def relations_by_name(conn: sqlite3.Connection, owner_id: int) -> dict[str, Relation]:
-    """Each person of the owner with a relation, by name. Contract stub (TECH-76)."""
-    return {}
+    """Each person of the owner who is "me" or has a relation to me, by name."""
+    found: dict[str, Relation] = {}
+    for row in conn.execute(
+        "SELECT name, relation FROM people WHERE owner_id = ? AND relation IS NOT NULL",
+        (owner_id,),
+    ):
+        relation = _RELATIONS.get(row["relation"])
+        if relation is not None:
+            found[row["name"]] = relation
+    return found
 
 
 def get_person(conn: sqlite3.Connection, owner_id: int, person_id: int) -> Person | None:
@@ -240,6 +248,34 @@ def rename_person(conn: sqlite3.Connection, owner_id: int, person_id: int, name:
     conn.execute("COMMIT")
     person = get_person(conn, owner_id, person_id)
     assert person is not None  # renamed under the lock a moment ago; only delete_person deletes
+    return person
+
+
+def set_relation(
+    conn: sqlite3.Connection, owner_id: int, person_id: int, relation: Relation | None
+) -> Person:
+    """Set who the person is to the owner, None for nothing. `Relation.ME` moves "me" from
+    the owner's other person, who is left with no relation. A missing person raises
+    `PersonNotFound`, and nothing is written."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        check_person(conn, owner_id, person_id)
+        if relation is Relation.ME:
+            conn.execute(
+                "UPDATE people SET relation = NULL, updated_at = ?"
+                " WHERE owner_id = ? AND relation = ? AND id != ?",
+                (_now(), owner_id, Relation.ME.value, person_id),
+            )
+        conn.execute(
+            "UPDATE people SET relation = ?, updated_at = ? WHERE id = ?",
+            (relation.value if relation is not None else None, _now(), person_id),
+        )
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    person = get_person(conn, owner_id, person_id)
+    assert person is not None  # set under the lock a moment ago; only delete_person deletes
     return person
 
 

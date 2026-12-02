@@ -1198,6 +1198,18 @@ The library is one SQLite file. **The full DDL — every table and index, the
   every face's group), then `PRAGMA foreign_key_check` runs. `saved_voices.person_id`
   is nullable in the database, because SQLite adds a column only that way; every write
   sets it, and every read tolerates a voice with no person.
+  **Who a person is to the owner** is one more fact of the person, `people.relation`:
+  `me` (the owner themselves), one relation to the owner — `wife`, `husband`, `son`,
+  `daughter`, `mother`, `father`, `brother`, `sister`, `grandmother`, `grandfather`,
+  `grandson`, `granddaughter`, `aunt`, `uncle`, `niece`, `nephew`, `friend` — or NULL for
+  nothing. One column, so a person is never "me" and a wife at once. At most one person
+  of an owner is `me`: a partial unique index (`people_one_me`) refuses a second one, also
+  a write outside the app code, and marking another person moves "me" to them, who then
+  has no relation (`ingest/people.py:set_relation`). The relations are gendered words so a
+  Russian story can say «моя жена». A value outside the list reads as no relation. The
+  column is an added column, ensured on every migrate (schema version 16 unchanged); an
+  existing person has no relation. Deleting a person who is "me" or has a relation works
+  as for any person.
 - **`saved_voices` / `voice_examples`** — a **saved voice** is user data, never a
   catalog speaker: a name per owner, the person it belongs to (`person_id` → `people`),
   and its example clips, each in ONE language
@@ -2288,6 +2300,13 @@ again and writes it again as a tribute, in place; a person deleted since keeps t
 tribute's photos and the name it was told with. One tribute per person: Retell is how
 it is refreshed.
 
+**A tribute about me.** When the tribute's person is the owner's "me" (§6), the same one
+writing call asks for the story in the first person, told by me as that person, and never
+about me in the third person: the same funny tone, the same rules of what is really
+there, and the title still names me. Retell of it does the same. Its film is told by me
+(§11.1). Who is "me" is read when the tribute is written or retold, never stored in it; a
+tribute about anyone else is written as before.
+
 **Memory composition flow.** The agent decides every membership; heuristics only
 bound context. Runs only over processed photos. A tribute is built on its own branch.
 
@@ -2302,7 +2321,7 @@ flowchart TB
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
     tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
-    tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
+    tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>about me: told by me, in the first person<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
     tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
     tstore --> tui["/organize?by=tributes"]
@@ -2409,6 +2428,17 @@ whole difference between a film and a slideshow with a soundtrack near it.
    the first person. Each photograph line also carries **the people named in it**
    (`ShotSignal.people`, after the description) — a first-person teller has to know who
    was with them. A photograph with no named person keeps its bare description.
+
+   **A story told by me names who is who to me.** The teller is "me" (§6) when the
+   chosen saved voice belongs to the owner's "me" person, and in every film of a tribute
+   about me (§11), whatever narrates it — Automatic, a preset or a saved voice of anyone —
+   where the teller is my name. Then each photograph line labels me and my relations:
+   `Sergey (me)`, `Anna (my wife)` — in Russian `(я)`, `(моя жена)` — and a person with
+   no relation keeps the bare name (`feed/signals.py:with_relations`). A relation is
+   relative to the owner, so every other teller — another person's saved voice, a preset,
+   Automatic — keeps the bare names. An edited narration runs no story pass and labels
+   nothing. The film records it in `decisions["story"]["teller_is_me"]` (true or false).
+   Who speaks still follows the narrator rules below.
 
    **The film's idea leads the story** (`feed/ideas.py`, `memory_ideas`, §6). The person
    may give the film one idea on the Prepare and ↻ Regenerate forms — "grandma's 80th
@@ -2653,7 +2683,7 @@ flowchart TB
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>teller = me in a tribute about me · a teller who is me reads each person's relation: Anna (my wife)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3684,7 +3714,12 @@ that the six top-level links swap without re-rendering the nav. The routes:
   text "Voice copy is not available on this device." instead; their **face groups** each with up to four
   crops, the number of faces and **Remove from this person** (the group returns to
   "Faces to name"), and the thumbnails of the **photos** with their faces. Another
-  owner's person or a missing id answers 404.
+  owner's person or a missing id answers 404. Under the header, **Who is this to you?**
+  sets the person's relation to the owner (§6): a select of "Not set", "Me" and the
+  relations (Wife, Husband, Son, …, Friend) with **Save**, answered in place. The page
+  then shows the label ("Me", «Это я»; "Wife", «Жена»), and so does the person's card on
+  `/people`. Marking another person "Me" moves it; a value outside the list is refused
+  with its reason and nothing is written.
 - **`/voices`** — the grid of **Voices**: the voices that can narrate a film, each owned
   by a person (§6, §11.1). **New voice** sits at the head: the voice's name and its
   person — a select of the owner's people, by default "New person with this name"; a

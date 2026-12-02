@@ -15,7 +15,7 @@ from albums.memory_store import TRIBUTE_KIND, Memory
 from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import LANGUAGES as FILM_LANGUAGES
 from inference.client import ChatMessage, InferenceClient
-from ingest.people import Person, person_photos
+from ingest.people import Person, Relation, person_photos
 from search.people import PersonPhotos
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,26 @@ _PROMPT = (
     "Reply with ONLY one JSON object:\n"
     '{{"action":"answer","keep":true,"title":"short, funny, names {name}",'
     '"description":"2-4 short, funny sentences about {name}","drop_photo_ids":[],'
+    '"order":[<photo ids>]}}\n'
+    "order is the order the tribute is told in: list every photo id you keep, exactly "
+    "once. drop_photo_ids holds only a photo that does not belong, usually none."
+)
+
+
+# A tribute about "me" (§11): the same funny story and the same rules, told by the person
+# themselves. Its film is told by me too (feed/build.py).
+_PROMPT_ME = (
+    "You are {name}, writing a TRIBUTE to yourself from your own photos — the funny story "
+    "you would tell about yourself at your own birthday party. Tell it in the first person "
+    "('I', 'me', 'my'), as {name}. Never speak of {name} in the third person. Make it FUNNY: "
+    "playful self-teasing, a little mischief, a big smile at the end. You are the hero of "
+    "every line.\n"
+    "You get one line per photo: id · date · place · what is in it · tags. ONLY WHAT IS "
+    "REALLY THERE: invent no events, no other names and no birthday date. Never say "
+    '"image", "photo", "picture" or "shows".\n'
+    "Reply with ONLY one JSON object:\n"
+    '{{"action":"answer","keep":true,"title":"short, funny, names {name}",'
+    '"description":"2-4 short, funny sentences in the first person","drop_photo_ids":[],'
     '"order":[<photo ids>]}}\n'
     "order is the order the tribute is told in: list every photo id you keep, exactly "
     "once. drop_photo_ids holds only a photo that does not belong, usually none."
@@ -119,7 +139,9 @@ def compose_tribute(
     if progress is not None:
         progress(WRITING, 20)
     messages: list[ChatMessage] = [
-        {"role": "system", "content": _PROMPT.format(name=person.name)},
+        {"role": "system",
+         "content": (_PROMPT_ME if person.relation is Relation.ME else _PROMPT)
+         .format(name=person.name)},
         {"role": "user", "content": f"The hero: {person.name}\n"
                                     + _summarise(conn, owner_id, candidates,
                                                  limit=MAX_TRIBUTE_PHOTOS)},

@@ -163,8 +163,11 @@ people (
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT,
+  relation   TEXT,  -- who the person is to the owner: 'me', a relation ('wife', 'son', … 'friend'), NULL = none
   UNIQUE(owner_id, name)
 );
+-- At most one "me" per owner.
+CREATE UNIQUE INDEX people_one_me ON people(owner_id) WHERE relation = 'me';
 
 -- A SAVED VOICE (design §6, §11.1): the name the user gave a person's voice. User
 -- data — never a catalog Speaker. Ids use AUTOINCREMENT and are never reused, so a
@@ -447,7 +450,9 @@ that voice's person. A `face_groups` table that still links to `saved_voices` (`
 foreign_key_list`) is rebuilt with `faces` in the migration transaction — create the new
 tables, copy every row and id, drop the old ones, rename, recreate the indexes — because
 SQLite cannot change a foreign key in place, and a plain drop of `face_groups` would
-clear every face's group. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
+clear every face's group. `people.relation` is an added column, ensured on every migrate
+without a version change (design §6): an existing person gets NULL, and the schema
+script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
 request (design §13).
 
 Plus an FTS5 virtual table `photo_fts(caption, tags_text)`, its rows keyed by
