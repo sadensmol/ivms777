@@ -226,6 +226,9 @@ class Story:
     # no vote and the passage kept the photograph it came with.
     votes: tuple[int | None, ...] = ()
 
+    # What the film's idea asks of the music, as one English sentence; "" when nothing.
+    music_asked: str = ""
+
     @property
     def chunks(self) -> list[str]:
         """The exact strings to hand to the voice, in order, so that segment `i` of the
@@ -248,6 +251,7 @@ def write_story(
     notes: str = "", directions: str = "", speakers: str = "",
     context_tokens: int | None = None, photos: list[str] | None = None,
     facts: str = "", cancelled: Callable[[], bool] | None = None, teller: str = "",
+    idea: str = "",
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
 

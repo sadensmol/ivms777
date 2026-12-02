@@ -98,6 +98,7 @@ def plan_sections(
     model_plan: tuple[tuple[int, str], ...] = (),
     hint: str = "",
     title: str = "",
+    asked: str = "",
 ) -> list[ScoreSection]:
     """The film's score, as 2-4 briefs with their own start and length.
 
