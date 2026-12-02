@@ -2267,8 +2267,11 @@ title", §11.1): the same call, once, stored in `params.texts`. A failed call co
 the text: the film is still made, and the next build in that language tries again. It
 is stored only while the English title and description are still the ones it was
 written from, so a Retell during the call is never overwritten. The film page shows them
-in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
-the stage-2 plan keep the English title and description.
+in the film's language (§13.2). The memory cards of the Organize grid (Memories and
+Tributes), the header of a photo opened from a memory and the memory card in chat show
+them in the UI language, and the English ones when the memory has none in it — the page
+makes no model call for a missing one. Chat memory search (`memory_fts`) and the stage-2
+plan keep the English title and description.
 
 **Tributes.** A **tribute** (Russian «Посвящение») is a funny, birthday-style story
 about ONE person — the hero of every line. It has its own **Tributes** entry in the
@@ -2300,7 +2303,7 @@ flowchart TB
     events --> recon["4 · Reconcile (AGENT)<br/>dedupe, merge fragments, final titles/covers<br/>keeps event⇆theme overlap"]
     themes --> recon
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
-    persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
+    persist --> ui["/organize?by=memories<br/>title + description in the UI language (English when none)<br/>manual background rebuild · stale flag when signature moves"]
     tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
     tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
@@ -3847,10 +3850,18 @@ blurbs and model notes of Settings. Counts take the Russian plural forms (1 фо
 - **The memory title and description on the film page follow the film's language**
   (§11, §11.1): `/feed/{key}?lang=ru` shows the Russian title and description the memory
   build or the Russian film build wrote, and the English ones when the memory has none
-  yet. Everywhere else — the
-  Organize grid, chat memory search, the stage-2 plan — the memory text stays English.
-- **Not translated:** text a model wrote (photo titles and descriptions, memory titles
-  and descriptions outside the film page, chat answers, narration — the film has its own language), text the
+  yet.
+- **Every other memory card shows the memory title and description in the UI language**
+  (§11): the Memories and Tributes grids of Organize, the header of a photo opened from a
+  memory card, and the memory card in chat (and a photo opened from it) read the text the
+  memory build, Retell or a Russian film build stored, and the English ones when the
+  memory has none in the UI language. A switch of the UI language reloads the page, so
+  the cards follow it at once; no model is called on a page load.
+- **The chat memory search (`memory_fts`) and the stage-2 plan keep the English memory
+  title and description**, whatever the UI language.
+- **Not translated:** text a model wrote (photo titles and descriptions, chat answers,
+  narration — the film has its own language; a memory shows only the texts its build
+  stored, above), text the
   owner typed (names, notes), data (EXIF values, cameras, places, model names), errors a
   job stored in the database, and the stage-2 plan document: `ivms777-plan.json` and the
   folder names it gives stay English whatever the UI language (§12), so `ivms777-sync`

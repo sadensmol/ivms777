@@ -32,6 +32,10 @@ class Memory:
     person_id: int | None = None
     person_name: str | None = None
 
+    def text(self, language: str) -> MemoryText:
+        """The title and description in `language`, else the English ones (§13.2)."""
+        return self.texts.get(language) or MemoryText(self.title, self.description)
+
 
 def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
     """Store ONE tribute beside the owner's memories and return its group id (§11).
@@ -115,13 +119,20 @@ def _memory_row(conn: sqlite3.Connection, group_id: int) -> sqlite3.Row:
 
 
 def _stored_text(row: sqlite3.Row, language: str) -> MemoryText | None:
-    stored = json.loads(row["params"] or "{}").get("texts", {}).get(language)
-    if not isinstance(stored, dict):
-        return None
-    title, description = stored.get("title"), stored.get("description")
-    if not isinstance(title, str) or not isinstance(description, str):
-        return None
-    return MemoryText(title=title, description=description)
+    return _parsed_texts(json.loads(row["params"] or "{}")).get(language)
+
+
+def _parsed_texts(params: Mapping[str, object]) -> dict[str, MemoryText]:
+    """The stored texts in other languages; a malformed one is left out."""
+    stored = params.get("texts")
+    texts: dict[str, MemoryText] = {}
+    for language, text in (stored.items() if isinstance(stored, dict) else ()):
+        if not isinstance(text, dict):
+            continue
+        title, description = text.get("title"), text.get("description")
+        if isinstance(title, str) and isinstance(description, str):
+            texts[language] = MemoryText(title=title, description=description)
+    return texts
 
 
 def _params(memory: Memory) -> dict[str, object]:
@@ -321,6 +332,7 @@ def read_memories(conn: sqlite3.Connection, owner_id: int) -> list[Memory]:
         memories.append(Memory(row["name"], row["description"], photo_ids,
                                params.get("signature", ""),
                                params.get("kind", "event"),
+                               texts=_parsed_texts(params),
                                person_id=params.get("person_id"),
                                person_name=params.get("person_name")))
     return memories
