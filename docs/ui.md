@@ -48,6 +48,20 @@ model; this file is the per-route detail. Section references point into
   it alone knows. When it is unreachable those degrade to "no model info" and every
   other field is unaffected.
 
+## Accounts and the update notice
+
+- **`/login`, `/signup`** — a login and a password, on a page with no app nav (design
+  §3.2). A refusal shows the form again with one message and keeps the typed login; a
+  wrong login and a wrong password get the same message. After a login the person lands
+  on the page they asked for, with its query (`next`). While no account exists,
+  `/signup` says the first account takes over the library already on the device.
+- **Nav** — the logged-in login name and a **Log out** button, right of the resource
+  bar. Log out ends the session and shows `/login`.
+- **Update notice** — a bar across the top of every page, the login pages too, fed by
+  `GET /api/status` every 3 s (design §13): "A new version will be applied in about
+  N s…", "Applying a new version — reconnecting…", or "A new version is running" with
+  **Reload**. It never reloads the page by itself.
+
 ## Settings popup (⚙) — model slots
 
 A **⚙ button sits in the nav, immediately after the resource bar**, on every page.
@@ -66,6 +80,8 @@ and Esc/backdrop/× just closes it.
   flight, otherwise not polled at all), or **Download** for one not yet fetched. A
   failed download shows the error and offers a retry; nothing else in the dialog is
   blocked by it.
+- **The choices are app-wide** (design §3.2, §4.1): a line under the title says the
+  models serve every account and that a change re-processes every account's photos.
 - **Selecting a different entry does not switch anything.** It reveals the
   consequence line — "Switching re-runs *embed, taxonomy* for **4,812 photos**"
   (the count comes from `jobs`), plus "search results will be incomplete until it

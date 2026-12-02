@@ -31,7 +31,8 @@ API.
 
 - Search, filters and chat answers by person. Faces are found, grouped and named
   (§4.1, §8, §13), but no query reads them yet; see `docs/roadmap.md`.
-- Authentication, signup, and per-user quotas. Deferred to v02; see section 3.2.
+- Per-user quotas, an admin role, password change or reset, account deletion and
+  login rate limits (§3.2). HTTPS (the app stays on plain HTTP on the LAN, §3.2b).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
 - Cloud model APIs of any kind.
@@ -236,23 +237,51 @@ else (`docs/models.md` "Model download").
 
 ### 3.2 Multi-tenancy
 
-v1 ships as a single-user product with multi-user bones. There is **no auth, no
-login, no user table, no admin role, no signup, and no quotas**. There is one
-implicit owner, and `owner_id` is a constant. Deploy it behind a private URL or
-a reverse proxy that requires a password.
+The app has **accounts**: a login and a password, kept in the same SQLite file
+(`accounts`, `account_sessions`, §6). There is no admin role and no quota: anyone
+who reaches the app can create an account, and each account sees only its own
+library.
 
-But three things are cheap now and expensive to retrofit, so they are in from
-the start:
+- **The owner is the account.** Every user-scoped row carries `owner_id`, and every
+  query filters on it. An account's id is that `owner_id`, so the split needs no new
+  column and no data move. A request works on the logged-in account; a background
+  job (a film, a memories build, a voice test, a bake) takes its account when it is
+  started, never when it runs.
+- **The first account owns the library already on the device.** Before accounts the
+  one implicit owner was `owner_id = 1` (`config.owner_id`). The first account
+  created gets id 1, so that library — photos, folders, people, faces, voices,
+  memories, films, chat and per-account settings — becomes its library and nothing
+  moves. The create-account page says so while no account exists.
+- **Login.** `/login`, `/signup`, `/static/*` and `/api/status` open without a
+  session; every other route goes through a login gate (`web/accounts_api.py`). A
+  page request without a session is sent to `/login?next=<the asked path and
+  query>`, and a login returns there, so nobody loses their place (§13.1); `next` is
+  only ever a path on this site. An HTMX call gets **401** with `HX-Redirect`, an
+  `/api/*` call **401** JSON. A wrong login and a wrong password get one and the
+  same refusal. A login is 3–32 letters, digits, `.`, `_` or `-`, unique
+  case-blind; a password has at least 8 characters and is stored as an scrypt hash
+  with its own random salt.
+- **Sessions survive a restart.** The session cookie (`ivms777_session`, HttpOnly,
+  SameSite=Lax, 30 days; not Secure, because the app runs on plain HTTP on the LAN)
+  holds a random token; the database keeps only its SHA-256. A redeploy logs nobody
+  out. Log out deletes the session row.
+- **Models are app-wide, not per account** (§4.1). Every account sees and uses the
+  same model choices, and any account may change them.
+- **Long jobs belong to one account.** The device still runs one film and one
+  memories build at a time. Their progress, Cancel and "being made" show only for
+  the account that started them. Another account's request queues behind the
+  running job and never cancels it; within one account the old behaviour stays (a
+  new prepare cancels and replaces its own film).
+- **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
+  is `config.owner_id`, exactly the single-owner app from before accounts.
 
-- `owner_id` on every user-scoped row and in every query.
+Two more things keep the multi-user bones cheap:
+
 - Photo bytes reached through a `Storage` interface (local filesystem now,
-  object storage later).
+  object storage later). Files are named by their content, so two accounts with the
+  same photo share one stored original and its thumbnails (§3.2c).
 - Inference reached through one HTTP client, so swapping the inference server
   (llama-server / vLLM) is a config change.
-
-v02 adds accounts, signup, and quotas on top of this. Because upload is already
-the only ingest path and every row is already owner-scoped, that is an additive
-change: no data migration, no rewrite of every query.
 
 ### 3.2b Getting photos in — upload
 
@@ -322,7 +351,10 @@ derived state. It removes: the folder's `uploads` rows, every photo sourced only
 from that folder, and *all* of each deleted photo's metadata — `photo_vec`,
 `caption_vec`, tags, facets, FTS row, jobs, group memberships, faces, thumbnails,
 and the stored original. A photo whose identical bytes still belong to another folder is
-kept with its faces; only that folder's `photo_sources` path is dropped. A face group
+kept with its faces; only that folder's `photo_sources` path is dropped. The stored
+original and thumbnails are named by content and shared between accounts (§3.2), so
+a deleted photo's files are removed only when no photo of ANY account still has the
+same bytes. The worker drains the outboxes of every account. A face group
 (§6) left with no face after the cascade is deleted in the same drain.
 
 A memory (§11) whose photos all lived in the deleted folder is left with no
@@ -581,9 +613,16 @@ Only catalog entries are selectable. A free-form model id is deliberately not
 offered: `cost_mb`, `dim`, and `preprocess` cannot be guessed at runtime, and each
 of the three breaks something different when wrong.
 
+**The model choices are app-wide** (§3.2): one choice per slot for the whole app,
+stored under the reserved app scope of `app_settings` (`owner_id = 0`, never an
+account). Any account may change them, and the popup says that a change applies to
+every account. The choice made before accounts (owner 1) moved to the app scope
+once, by the schema-17 migration.
+
 **A switch is a re-index, and says so before it runs.** The selection lives in
 `app_settings` (§6), owned by `app`; resolution is **stored choice → env override →
-profile default**. Confirming a switch, in one transaction:
+profile default**. A switch counts and requeues the photos of EVERY account, because
+all accounts share one search index. Confirming a switch, in one transaction:
 
 1. writes the new slot choice,
 2. rebuilds `photo_vec` when `image_embed`'s `dim` differs from the live table
@@ -652,12 +691,12 @@ source of truth").
 flowchart TB
     subgraph machine["Your machine"]
         disk[("Photos on disk<br/>sources — the app never writes here")]
-        browser["Browser<br/>/upload · /library · /photo · /organize · /voices · /feed · /chat"]
+        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>status.js: update notice banner"]
         sync["ivms777-sync CLI<br/>apply · undo · verify<br/>reads the downloaded plan document"]
     end
 
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
-        app["app · FastAPI + Jinja + HTMX<br/>UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
+        app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
         worker["worker · ingest pipeline (primary writer)<br/>facets · thumbs · taxonomy · caption · faces + face groups · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
         models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
@@ -669,6 +708,9 @@ flowchart TB
     disk -.->|user selects| browser
     browser -->|"upload: probe hashes + send new bytes"| app
     browser -->|"read UI · SSE chat"| app
+    browser -->|"login · session cookie"| app
+    browser -->|"every 3 s: GET /api/status → update notice (§13)"| app
+    notice["python -m web.notice · run by make run-jetson<br/>posts the planned update before the restart"] -->|"app scope row"| db
     browser -->|"fullscreen memory film: Edit JSON + generated audio · WebGL (NO model)"| app
     browser -->|"Organize → confirm → download ivms777-plan.json"| app
     sync -->|"verify: GET /api/plan"| app
@@ -1139,8 +1181,13 @@ The library is one SQLite file. **The full DDL — every table and index, the
   diluted by a model *guess* (§6.2). **`photo_tags`** holds the model-derived tags,
   each with a `score` (0..1) and a `source`, so the UI can show why a tag is present.
 - **`jobs`** — one row per (photo, stage): the resumable ingest queue (§8).
-- **`app_settings`** — one key/value row per owner-level setting the UI can
-  change. It holds the six model-slot choices (§4.1) and **`feed_language`** — `en`
+- **`accounts` / `account_sessions`** — the logins (login unique case-blind, scrypt
+  hash) and their sessions (SHA-256 of the cookie token, expiry); an account's id is
+  the `owner_id` of what it owns (§3.2).
+- **`app_settings`** — one key/value row per setting the UI can change. Rows of an
+  account hold its own settings; rows of the app scope (`owner_id = 0`) hold the
+  app-wide ones: the model-slot choices (§4.1) and the planned-update notice (§13).
+  The account rows hold **`feed_language`** — `en`
   (default) or `ru`, the language a film is written and narrated in (§11.1); an absent key means "use
   the env override, else the profile default", so a fresh library and an untouched
   install behave identically. `photo_vec`'s declared width follows the selected
@@ -3438,6 +3485,26 @@ resource bar (RAM/CPU always, GPU and board temperatures where readable) over a
 single scrolling `<main>`
 that the six top-level links swap without re-rendering the nav. The routes:
 
+- **`/login`, `/signup`** — the only pages open without a session (§3.2): a login and
+  a password. They have no app nav. The nav of every other page shows the logged-in
+  login name and a **Log out** button. While no account exists, `/signup` says that
+  the first account takes over the library already on the device.
+- **The update notice** — one bar over every page, the login pages too.
+  `web/static/status.js` polls `GET /api/status` (`{"version", "update_at"}`, open
+  without a session) every 3 s and shows: a planned update → "A new version will be
+  applied in about N s. Your work on this page is kept."; no answer → "Applying a new
+  version — reconnecting…"; a version other than the one the page first saw → "A new
+  version is running" with a **Reload** button. **The page never reloads itself**:
+  typed text, filters and scroll stay (CLAUDE.md "never lose the user's place").
+  `make run-jetson` builds the images first, then posts the notice
+  (`python -m web.notice update --in 20`, stored in the app scope of `app_settings`),
+  waits 20 s, and only then restarts the containers. The new app clears the notice
+  on start; a notice older than 5 minutes is ignored. The version is
+  `IVMS777_VERSION` (the short git commit `make run-jetson` passes), else the app's
+  start time. An upload in progress survives the restart: `upload.js` holds a file
+  whose request got no answer (or a 502/503/504), waits until `/api/status` answers
+  again, and sends it again under the same upload id; a refusal (any other error) is
+  still reported as a failed file.
 - **`/upload`** — the folder list (add / delete-from-library, §3.2c), then
   client-side hashing, transfer, and live per-stage processing progress with
   per-stage **Reprocess** buttons (§8).

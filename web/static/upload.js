@@ -102,23 +102,50 @@ function hashAll(entries) {
   });
 }
 
+// The answers a proxy gives while the app restarts: not the file's fault.
+const AWAY_STATUSES = new Set([502, 503, 504]);
+
+// A request that the app could not answer — a restart or a redeploy (§13) — waits
+// until the app is back and goes again, so an upload survives an update. A refusal
+// (any other status) is returned as it is.
+async function fetchThroughRestarts(url, options) {
+  for (;;) {
+    let response = null;
+    try {
+      response = await fetch(url, options());
+    } catch (_) {
+      response = null;
+    }
+    if (response !== null && !AWAY_STATUSES.has(response.status)) return response;
+    if (!window.ivmsStatus) {
+      if (response !== null) return response;
+      throw new Error(`${url}: no answer`);
+    }
+    say('the app is applying a new version — the upload continues when it is back');
+    window.ivmsStatus.markAway();
+    await window.ivmsStatus.waitUntilBack();
+  }
+}
+
 async function postJSON(url, body) {
-  const response = await fetch(url, {
+  const response = await fetchThroughRestarts(url, () => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }));
   if (!response.ok) throw new Error(`${url} returned ${response.status}`);
   return response.json();
 }
 
 async function sendOne(uploadId, entry, hash) {
-  const form = new FormData();
-  form.append('upload_id', uploadId);
-  form.append('rel_path', entry.relPath);
-  form.append('content_hash', hash);
-  form.append('file', entry.file, entry.file.name);
-  const response = await fetch('/api/upload/file', { method: 'POST', body: form });
+  const response = await fetchThroughRestarts('/api/upload/file', () => {
+    const form = new FormData();
+    form.append('upload_id', uploadId);
+    form.append('rel_path', entry.relPath);
+    form.append('content_hash', hash);
+    form.append('file', entry.file, entry.file.name);
+    return { method: 'POST', body: form };
+  });
   if (!response.ok) {
     const detail = await response.json().catch(() => ({ detail: response.status }));
     noteFailure(entry.relPath, detail.detail);

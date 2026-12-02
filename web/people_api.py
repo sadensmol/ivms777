@@ -30,6 +30,7 @@ from ingest.people import (
     rename_person,
 )
 from models.catalog import cloning_languages
+from web.accounts_api import current_owner
 from web.deps import AppContext
 from web.voices_api import NOT_AVAILABLE
 
@@ -63,7 +64,7 @@ def register(
     templates: Jinja2Templates,
 ) -> None:
     def _leaf(request: Request, ctx: AppContext, person_id: int) -> HTMLResponse:
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         person = get_person(ctx.conn, owner_id, person_id)
         if person is None:
             raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
@@ -85,7 +86,7 @@ def register(
     @app.get("/people", response_class=HTMLResponse)
     def people_page(request: Request) -> HTMLResponse:
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         return templates.TemplateResponse(
             request,
             "people.html",
@@ -100,7 +101,7 @@ def register(
     @app.post("/people", response_class=HTMLResponse)
     def people_create(name: str = Form(default="")) -> HTMLResponse:
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         try:
             create_person(ctx.conn, owner_id, name)
         except PersonError as error:
@@ -120,10 +121,10 @@ def register(
         request: Request, person_id: int, name: str = Form(default="")
     ) -> HTMLResponse:
         ctx = context()
-        if get_person(ctx.conn, ctx.settings.owner_id, person_id) is None:
+        if get_person(ctx.conn, current_owner(), person_id) is None:
             raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
         try:
-            rename_person(ctx.conn, ctx.settings.owner_id, person_id, name)
+            rename_person(ctx.conn, current_owner(), person_id, name)
         except PersonError as error:
             raise refuse_person(error) from error
         return _leaf(request, ctx, person_id)
@@ -132,7 +133,7 @@ def register(
     def person_delete(person_id: int) -> Response:
         ctx = context()
         try:
-            delete_person(ctx.conn, ctx.settings.owner_id, person_id)
+            delete_person(ctx.conn, current_owner(), person_id)
         except PersonError as error:
             raise refuse_person(error) from error
         return Response(status_code=204)

@@ -25,6 +25,7 @@ from ingest.people import (
     unassign_group,
 )
 from ingest.thumbs import thumb_key
+from web.accounts_api import current_owner
 from web.deps import AppContext
 from web.people_api import refuse_person
 
@@ -58,7 +59,7 @@ def register(
     templates: Jinja2Templates,
 ) -> None:
     def _leaf(request: Request, ctx: AppContext, group: FaceGroup) -> HTMLResponse:
-        people = list_people(ctx.conn, ctx.settings.owner_id)
+        people = list_people(ctx.conn, current_owner())
         return templates.TemplateResponse(
             request, "face_group.html", {"group": group, "people": people}
         )
@@ -70,7 +71,7 @@ def register(
             "SELECT f.box_x, f.box_y, f.box_w, f.box_h, p.content_hash, p.thumb_key"
             " FROM faces f JOIN photos p ON p.id = f.photo_id"
             " WHERE f.id = ? AND p.owner_id = ?",
-            (face_id, ctx.settings.owner_id),
+            (face_id, current_owner()),
         ).fetchone()
         if row is None or row["thumb_key"] is None:
             raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
@@ -87,7 +88,7 @@ def register(
     @app.get("/faces/{group_id}", response_class=HTMLResponse)
     def face_group_page(request: Request, group_id: int) -> HTMLResponse:
         ctx = context()
-        group = group_detail(ctx.conn, ctx.settings.owner_id, group_id)
+        group = group_detail(ctx.conn, current_owner(), group_id)
         if group is None:
             raise HTTPException(status_code=404, detail=GROUP_NOT_FOUND)
         return _leaf(request, ctx, group)
@@ -97,7 +98,7 @@ def register(
         request: Request, group_id: int, person_id: int = Form(default=0)
     ) -> HTMLResponse:
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         if group_detail(ctx.conn, owner_id, group_id) is None:
             raise HTTPException(status_code=404, detail=GROUP_NOT_FOUND)
         group = assign_group(ctx.conn, owner_id, group_id, person_id)
@@ -111,7 +112,7 @@ def register(
     ) -> HTMLResponse:
         ctx = context()
         try:
-            group = create_person_for_group(ctx.conn, ctx.settings.owner_id, group_id, name)
+            group = create_person_for_group(ctx.conn, current_owner(), group_id, name)
         except PersonError as error:
             raise refuse_person(error) from error
         if group is None:
@@ -122,7 +123,7 @@ def register(
     def face_release(request: Request, face_id: int) -> HTMLResponse:
         """Answers the group the face left, or its new group when the old one is gone."""
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         before = ctx.conn.execute(
             "SELECT f.group_id FROM faces f JOIN photos p ON p.id = f.photo_id"
             " WHERE f.id = ? AND p.owner_id = ?",
@@ -143,7 +144,7 @@ def register(
     @app.post("/faces/{group_id}/unassign", response_class=HTMLResponse)
     def face_group_unassign(request: Request, group_id: int) -> HTMLResponse:
         ctx = context()
-        group = unassign_group(ctx.conn, ctx.settings.owner_id, group_id)
+        group = unassign_group(ctx.conn, current_owner(), group_id)
         if group is None:
             raise HTTPException(status_code=404, detail=GROUP_NOT_FOUND)
         return _leaf(request, ctx, group)

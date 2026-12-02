@@ -540,6 +540,25 @@ def process_voice_deletions(conn: sqlite3.Connection, storage: Storage, owner_id
     return pending_voice_deletions(conn)
 
 
+def process_all_voice_deletions(conn: sqlite3.Connection, storage: Storage) -> int:
+    """`process_voice_deletions` for every account with an intent (§3.2): the worker and
+    the app's drain thread serve all accounts. Returns the rows still pending."""
+    owners = [r[0] for r in conn.execute("SELECT DISTINCT owner_id FROM voice_deletions")]
+    for owner_id in owners:
+        _cascade_intents(conn, owner_id)
+    _remove_files(conn, storage)
+    for owner_id in owners:
+        _finish_intents(conn, owner_id)
+    return pending_voice_deletions(conn)
+
+
+def voice_owner(conn: sqlite3.Connection, voice_id: int) -> int | None:
+    """The account a saved voice belongs to — for a background job, which has no
+    request to take its account from. None when the voice is gone."""
+    row = conn.execute("SELECT owner_id FROM saved_voices WHERE id = ?", (voice_id,)).fetchone()
+    return row["owner_id"] if row is not None else None
+
+
 def _cascade_intents(conn: sqlite3.Connection, owner_id: int) -> None:
     ids = [
         r["id"] for r in conn.execute(

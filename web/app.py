@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -126,8 +127,11 @@ from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
 from search.tags import parse_tag_filters, tag_sidebar, tag_where
+from web.accounts_api import current_owner
+from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
+from web.notice import clear_update, planned_update
 from web.people_api import register as register_people_api
 from web.upload_api import register as register_upload_api
 from web.voices_api import language_name
@@ -332,6 +336,11 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.memories_progress = {"done": 0, "total": 0}
     app.state.inference_override = None
     app.state.memories_build_thread = None
+    # The account whose memories `memories_building` builds (§3.2): only that account
+    # sees its progress. A build asked by another account meanwhile waits here and
+    # starts when the running one ends; it never cancels it.
+    app.state.memories_owner = settings.owner_id
+    app.state.memories_queued_owner = None
 
     def queue_inference(responses: list[str]) -> None:
         from inference.fakes import FakeInferenceClient
@@ -339,9 +348,14 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.inference_override = FakeInferenceClient(responses)
 
     def await_build() -> None:
-        thread = app.state.memories_build_thread
-        if thread is not None:
+        # A queued build starts on a new thread as the running one ends: wait for both.
+        while True:
+            thread = app.state.memories_build_thread
+            if thread is None:
+                return
             thread.join()
+            if app.state.memories_build_thread is thread:
+                return
 
     app.state.queue_inference = queue_inference
     app.state.await_build = await_build
@@ -362,6 +376,10 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.feed_run = 0
     # At most ONE film waits behind the running one; a second Regenerate replaces it.
     app.state.feed_queued = None
+    # The accounts of `feed_building` and `feed_queued` (§3.2). Each is read only while
+    # its film is set: progress, Cancel and "being made" show only for that account.
+    app.state.feed_owner = settings.owner_id
+    app.state.feed_queued_owner = settings.owner_id
     # One voice-model call at a time in this process: a film narration and a voice test
     # take turns on it (§2.16 E, D52).
     app.state.voice_calls = threading.Lock()
@@ -392,6 +410,7 @@ def create_app(settings: Settings) -> FastAPI:
             return
         drain_pass(context(), vocab)
 
+    register_accounts_api(app, context, templates)
     register_upload_api(app, context, drain_now)
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)
@@ -416,7 +435,7 @@ def create_app(settings: Settings) -> FastAPI:
             SELECT_COLS
             + f" WHERE p.owner_id = ? AND p.id IN ({placeholders})"
             + f" ORDER BY CASE p.id {ranking} END",
-            (ctx.settings.owner_id, *page_ids),
+            (current_owner(), *page_ids),
         ))
 
     def _search_page(ctx: AppContext, params: dict[str, str], query: str, offset: int) -> list:
@@ -424,7 +443,7 @@ def create_app(settings: Settings) -> FastAPI:
         # SigLIP load/evict + GPU serialization are owned by the `models` service
         # conveyor (plan 18); a search is just an HTTP embed call through it.
         embedder, _ = ctx.settings.build_embedder()
-        fused = candidates(ctx.conn, embedder, ctx.settings.owner_id, Query(text=query, k=200))
+        fused = candidates(ctx.conn, embedder, current_owner(), Query(text=query, k=200))
         if not fused:
             return []
         where, where_params = _filter_where(ctx, params)
@@ -434,7 +453,7 @@ def create_app(settings: Settings) -> FastAPI:
                 row["id"] for row in ctx.conn.execute(
                     "SELECT p.id FROM photos p WHERE p.owner_id = ?" + where
                     + f" AND p.id IN ({placeholders})",
-                    (ctx.settings.owner_id, *where_params, *fused),
+                    (current_owner(), *where_params, *fused),
                 )
             }
             fused = [pid for pid in fused if pid in allowed]
@@ -450,7 +469,7 @@ def create_app(settings: Settings) -> FastAPI:
         order, order_params = _order_clause(params.get("sort"))
         sql = BASE_SQL + where + order + " LIMIT ? OFFSET ?"
         bound = [
-            ctx.settings.owner_id, *where_params, *order_params,
+            current_owner(), *where_params, *order_params,
             ctx.settings.page_size, offset,
         ]
         return list(ctx.conn.execute(sql, bound))
@@ -506,7 +525,7 @@ def create_app(settings: Settings) -> FastAPI:
         groups = []
         for title, keys in SIDEBAR_GROUPS:
             entries = [
-                {"key": key, "values": facet_counts(ctx.conn, ctx.settings.owner_id, key)}
+                {"key": key, "values": facet_counts(ctx.conn, current_owner(), key)}
                 for key in keys
             ]
             groups.append({"title": title, "entries": [e for e in entries if e["values"]]})
@@ -515,13 +534,28 @@ def create_app(settings: Settings) -> FastAPI:
     def _tag_sidebar() -> list[dict]:
         ctx = context()
         return tag_sidebar(
-            ctx.conn, ctx.settings.owner_id, list(vocab.dimensions),
+            ctx.conn, current_owner(), list(vocab.dimensions),
             ctx.settings.tag_score_min, 12,
         )
 
     @app.get("/")
     def root() -> RedirectResponse:
         return RedirectResponse("/library")
+
+    # A planned update is announced before the restart; this process is the new
+    # version, so whatever was announced has happened (§13).
+    clear_update(app.state.context.conn)
+    version = settings.version or datetime.now(UTC).isoformat(timespec="seconds")
+
+    @app.get("/api/status")
+    def status() -> JSONResponse:
+        # Open without a session: every page, the login page too, polls it to show
+        # the update notice (§13).
+        update_at = planned_update(context().conn)
+        return JSONResponse({
+            "version": version,
+            "update_at": update_at.isoformat() if update_at else None,
+        })
 
     @app.get("/api/resources")
     def resources() -> JSONResponse:
@@ -765,7 +799,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         stage = from_stage if from_stage in STAGES else "taxonomy"
         bound = to_stage if to_stage in STAGES else None
-        reprocess(ctx.conn, ctx.settings.owner_id, stage, bound)
+        reprocess(ctx.conn, current_owner(), stage, bound)
         return RedirectResponse("/upload", status_code=303)
 
     # Model-derived stages a single photo can re-run from its own page. Thumbnails
@@ -781,7 +815,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         owned = ctx.conn.execute(
             "SELECT 1 FROM photos WHERE id = ? AND owner_id = ?",
-            (photo_id, ctx.settings.owner_id),
+            (photo_id, current_owner()),
         ).fetchone()
         if owned is None:
             raise HTTPException(status_code=404)
@@ -795,14 +829,13 @@ def create_app(settings: Settings) -> FastAPI:
         (§11.1, D36). The first matching state wins; the narrator comes from the film's
         own cast, never from the current choice. `drafts`: the languages with an edited
         narration, which a retelling also deletes (D118)."""
-        building, queued = app.state.feed_building, app.state.feed_queued
         rows = []
         for code in LANGUAGES:
             name = language_name(code)
             state = states.get(code)
-            if building == (key, code):
+            if _film_building_here(key, code):
                 label, text = f"Open {name} film", "being made…"
-            elif queued == (key, code):
+            elif _film_queued_here(key, code):
                 label, text = f"Open {name} film", "waiting to be made…"
             elif state is not None and state.ready:
                 label = f"▶ Play {name} film"
@@ -831,7 +864,8 @@ def create_app(settings: Settings) -> FastAPI:
         return {
             "rows": rows,
             "retell": retell,
-            "polling": any(work is not None and work[0] == key for work in (building, queued)),
+            "polling": any(_film_building_here(key, code) or _film_queued_here(key, code)
+                           for code in LANGUAGES),
         }
 
     @app.get("/organize", response_class=HTMLResponse)
@@ -848,13 +882,13 @@ def create_app(settings: Settings) -> FastAPI:
             if grain is None:
                 grain = request.cookies.get("organize_grain")
         organizer = get_organizer(by)
-        albums = organizer.organize(ctx.conn, ctx.settings.owner_id, grain)
+        albums = organizer.organize(ctx.conn, current_owner(), grain)
         # The grain sub-selector only applies to the date organizer.
         is_date = organizer.name == ByDateOrganizer.name
         active_grain = grain if grain in ByDateOrganizer.grains else DEFAULT_GRAIN
         # Memories carries a rebuild control and a stale/building indicator.
         is_memories = organizer.name == MemoriesOrganizer.name
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         memories_stale = is_memories and (
             stored_signature(ctx.conn, owner_id) != current_signature(ctx.conn, owner_id)
         )
@@ -882,14 +916,15 @@ def create_app(settings: Settings) -> FastAPI:
                 # Each memory's films, one row per language, and what Retell deletes (§11.1).
                 "films_by_key": films_by_key,
                 # A memory is being retold: no second one may start while it runs.
-                "retelling": app.state.memories_building,
+                "retelling": _memories_building_here(),
                 "active": organizer.name,
                 "grains": GRAIN_LABELS if is_date else [],
                 "active_grain": active_grain if is_date else None,
                 "albums": albums,
                 "total_photos": sum(a.size for a in albums),
                 "memories_stale": memories_stale,
-                "memories_building": app.state.memories_building,
+                "memories_building": (_memories_building_here()
+                                      or app.state.memories_queued_owner == current_owner()),
             },
         )
         # Remember this choice for the next bare /organize load (one year).
@@ -900,43 +935,63 @@ def create_app(settings: Settings) -> FastAPI:
                                 samesite="lax", httponly=True)
         return response
 
+    def _memories_building_here() -> bool:
+        return bool(app.state.memories_building) \
+            and app.state.memories_owner == current_owner()
+
     @app.post("/organize/memories/rebuild")
     def memories_rebuild() -> RedirectResponse:
         # One build at a time per process (§3.2). The build makes many model calls,
         # so it runs on a daemon thread; the thread gets its own DB connection via
         # the thread-local AppContext.conn.
-        ctx = context()
+        owner_id = current_owner()
         if not app.state.memories_building:
-            client = app.state.inference_override or ctx.settings.build_inference_client()[0]
-            model = planner_model()
-            owner_id = ctx.settings.owner_id
-            app.state.memories_building = True
-            app.state.memories_progress = {"done": 0, "total": 0}
-
-            def on_progress(done: int, total: int) -> None:
-                app.state.memories_progress = {"done": done, "total": total}
-
-            def run() -> None:
-                # ctx.conn is thread-local (§5): build the memories on this daemon
-                # thread's own connection. Model work goes through the `models`
-                # service conveyor (plan 18) — no coordinator here.
-                try:
-                    build_memories(ctx.conn, client, model, owner_id,
-                                   force=True, progress=on_progress,
-                                   use_captions=ctx.settings.similar_use_captions)
-                finally:
-                    app.state.memories_building = False
-
-            thread = threading.Thread(target=run, daemon=True)
-            app.state.memories_build_thread = thread
-            thread.start()
+            _start_memories(owner_id)
+        elif app.state.memories_owner != owner_id:
+            # Another account's build runs: wait behind it, never cancel it (§3.2).
+            app.state.memories_queued_owner = owner_id
         return RedirectResponse("/organize?by=memories", status_code=303)
+
+    def _start_memories(owner_id: int) -> None:
+        ctx = context()
+        client = app.state.inference_override or ctx.settings.build_inference_client()[0]
+        model = planner_model()
+        app.state.memories_owner = owner_id
+        app.state.memories_building = True
+        app.state.memories_progress = {"done": 0, "total": 0}
+
+        def on_progress(done: int, total: int) -> None:
+            app.state.memories_progress = {"done": done, "total": total}
+
+        def run() -> None:
+            # ctx.conn is thread-local (§5): build the memories on this daemon
+            # thread's own connection. Model work goes through the `models`
+            # service conveyor (plan 18) — no coordinator here.
+            try:
+                build_memories(ctx.conn, client, model, owner_id,
+                               force=True, progress=on_progress,
+                               use_captions=ctx.settings.similar_use_captions)
+            finally:
+                app.state.memories_building = False
+                queued, app.state.memories_queued_owner = app.state.memories_queued_owner, None
+                if queued is not None:
+                    _start_memories(queued)
+
+        thread = threading.Thread(target=run, daemon=True)
+        app.state.memories_build_thread = thread
+        thread.start()
 
     @app.get("/organize/memories/progress", response_class=HTMLResponse)
     def memories_progress() -> HTMLResponse:
         # Polled by HTMX while a build runs. When it finishes, reload the page so
         # the freshly-built memories render (they are written atomically at the end).
-        if not app.state.memories_building:
+        # A build of another account is not this account's: it reads as finished.
+        if app.state.memories_queued_owner == current_owner():
+            return HTMLResponse(
+                '<span hx-get="/organize/memories/progress" hx-trigger="every 1500ms"'
+                ' hx-swap="outerHTML">Waiting for another account\'s memories to finish…</span>'
+            )
+        if not _memories_building_here():
             return HTMLResponse("", headers={"HX-Refresh": "true"})
         prog = app.state.memories_progress
         total = prog["total"]
@@ -956,11 +1011,11 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         if lang in LANGUAGES:
             return lang
-        return get_language(ctx.conn, ctx.settings.owner_id)
+        return get_language(ctx.conn, current_owner())
 
     def _memory_group(key: str) -> int:
         ctx = context()
-        group_id = group_id_for_album_key(ctx.conn, ctx.settings.owner_id, key)
+        group_id = group_id_for_album_key(ctx.conn, current_owner(), key)
         if group_id is None:
             raise HTTPException(status_code=404)
         return group_id
@@ -995,8 +1050,8 @@ def create_app(settings: Settings) -> FastAPI:
         # this film is running or queued, the page shows progress and stops showing
         # the old film, even though the old row still exists until the new one
         # replaces it.
-        building = app.state.feed_building == (key, language)
-        queued = app.state.feed_queued == (key, language)
+        building = _film_building_here(key, language)
+        queued = _film_queued_here(key, language)
         states = film_states(ctx.conn, group_id)
         ready = (presentation is not None and presentation.status == "ready"
                  and presentation.narration_key is not None
@@ -1014,7 +1069,8 @@ def create_app(settings: Settings) -> FastAPI:
                 "languages": [
                     (code, LANGUAGE_DISPLAY[code],
                      code in states and states[code].ready
-                     and (key, code) not in (app.state.feed_building, app.state.feed_queued))
+                     and not _film_building_here(key, code)
+                     and not _film_queued_here(key, code))
                     for code in LANGUAGES
                 ],
                 "language_name": language_name(language),
@@ -1098,7 +1154,7 @@ def create_app(settings: Settings) -> FastAPI:
         take for this film as `(id, name)` or None, and whether voice copy speaks the
         language here. Decided from the catalog, this app's profile and the stored takes —
         no call to the models service."""
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         clones = cloning_entry_for(ctx.settings.profile, language) is not None
         cast = castable_takes(ctx.conn, owner_id, language) if clones else []
         narrating = {voice.id for voice, _ in cast}
@@ -1157,7 +1213,7 @@ def create_app(settings: Settings) -> FastAPI:
         must be ready for the language (`film_take`, §11.1). Raises 404/409
         with the reason the feed form shows (D38): the film failure's own text."""
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         if narrator == "":
             set_narrator(ctx.conn, group_id, language, None)
             return
@@ -1335,7 +1391,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         group_id = _memory_group(key)
         language = _language(lang)
-        if (key, language) in (app.state.feed_building, app.state.feed_queued):
+        if _film_building_here(key, language) or _film_queued_here(key, language):
             return JSONResponse(
                 {"error": "building",
                  "message": "This film is being made. Ask again when it is ready."},
@@ -1391,7 +1447,8 @@ def create_app(settings: Settings) -> FastAPI:
             return RedirectResponse("/organize?by=memories", status_code=303)
         client = app.state.inference_override or ctx.settings.build_inference_client()[0]
         model = planner_model()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
+        app.state.memories_owner = owner_id
         app.state.memories_building = True
         app.state.memories_progress = {"done": 0, "total": 1}
 
@@ -1405,6 +1462,9 @@ def create_app(settings: Settings) -> FastAPI:
             finally:
                 app.state.memories_progress = {"done": 1, "total": 1}
                 app.state.memories_building = False
+                queued, app.state.memories_queued_owner = app.state.memories_queued_owner, None
+                if queued is not None:
+                    _start_memories(queued)
 
         thread = threading.Thread(target=run, daemon=True)
         app.state.memories_build_thread = thread
@@ -1449,32 +1509,52 @@ def create_app(settings: Settings) -> FastAPI:
         group_id = _memory_group(key)   # 404 early rather than inside the thread
         if narrator is not None:
             _store_narrator(group_id, language, narrator)
+        owner_id = current_owner()
         if app.state.feed_building is None:
-            _start_film(key, language)
+            _start_film(key, language, owner_id)
             return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
         # One film at a time per process (§3.2). Rather than a dead end — "wait, or go
         # cancel it somewhere else" — cancel the running one and QUEUE this one: the
         # finishing thread starts it. One click, and the limit is still one at a time.
         busy_key, busy_language = app.state.feed_building
+        if app.state.feed_owner != owner_id:
+            # Another account's film: queue behind it and never cancel it (§3.2). A
+            # third account's film already waiting keeps its turn.
+            if app.state.feed_queued is None or app.state.feed_queued_owner == owner_id:
+                app.state.feed_queued = (key, language)
+                app.state.feed_queued_owner = owner_id
+            return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
         app.state.feed_queued = (key, language)
+        app.state.feed_queued_owner = owner_id
         app.state.feed_run += 1        # stop the running one; ours is queued
         return RedirectResponse(
             f"/feed/{key}?lang={language}&busy={busy_key}:{busy_language}",
             status_code=303,
         )
 
-    def _start_film(key: str, language: str) -> None:
+    def _film_building_here(key: str, language: str) -> bool:
+        return app.state.feed_building == (key, language) \
+            and app.state.feed_owner == current_owner()
+
+    def _film_queued_here(key: str, language: str) -> bool:
+        return app.state.feed_queued == (key, language) \
+            and app.state.feed_queued_owner == current_owner()
+
+    def _start_film(key: str, language: str, owner_id: int) -> None:
         """Begin one film on a daemon thread, and hand off to a queued one on the way
         out so a Regenerate pressed during a build is honoured without the request
-        ever blocking."""
+        ever blocking. `owner_id` is explicit: the hand-off runs on the finishing
+        thread, which has no request."""
         ctx = context()
-        group_id = _memory_group(key)
+        group_id = group_id_for_album_key(ctx.conn, owner_id, key)
+        if group_id is None:  # the memory went away while the film waited
+            return
         client = ctx.settings.build_models_client()
-        owner_id = ctx.settings.owner_id
         model = planner_model()
         app.state.feed_run += 1
         run_id = app.state.feed_run
         app.state.feed_building = (key, language)
+        app.state.feed_owner = owner_id
         app.state.feed_progress = {"stage": "starting", "fraction": 0.0}
 
         def on_progress(stage: str, fraction: float) -> None:
@@ -1513,10 +1593,10 @@ def create_app(settings: Settings) -> FastAPI:
                     app.state.voice_drain.wake()
                 except Exception:  # a cleanup must never block the queued film
                     logger.exception("waking the voice drain after %s (%s) failed", key, language)
-                queued = app.state.feed_queued
+                queued, queued_owner = app.state.feed_queued, app.state.feed_queued_owner
                 app.state.feed_queued = None
                 if queued is not None:
-                    _start_film(*queued)
+                    _start_film(*queued, queued_owner)
 
         thread = threading.Thread(target=run, daemon=True)
         app.state.feed_build_thread = thread
@@ -1528,14 +1608,16 @@ def create_app(settings: Settings) -> FastAPI:
         # because "composing the music" is minutes long and a static sentence is
         # indistinguishable from a hung process (§11.1).
         language = _language(lang)
-        if (app.state.feed_building != (key, language)
-                and app.state.feed_queued != (key, language)):
+        if not _film_building_here(key, language) and not _film_queued_here(key, language):
             return HTMLResponse("", headers={"HX-Refresh": "true"})
         # Queued behind another film: say so and keep polling, rather than reloading
         # the page in a loop until our turn comes.
-        if app.state.feed_queued == (key, language):
+        if _film_queued_here(key, language):
             other = app.state.feed_building
-            waiting = html.escape(f"{other[0]}:{other[1]}") if other else "another film"
+            if other is not None and app.state.feed_owner != current_owner():
+                waiting = "another account's film"
+            else:
+                waiting = html.escape(f"{other[0]}:{other[1]}") if other else "another film"
             return HTMLResponse(
                 f'<div class="feed-progress" hx-get="/feed/{html.escape(key, quote=True)}'
                 f'/prepare/progress?lang={html.escape(language, quote=True)}"'
@@ -1570,10 +1652,14 @@ def create_app(settings: Settings) -> FastAPI:
         # stage AND marks it stale, so whatever it was making is discarded rather than
         # saved. The UI is free at once; the GPU finishes its current call in the
         # background and throws the result away.
-        app.state.feed_run += 1
-        app.state.feed_building = None
-        app.state.feed_progress = {}
-        app.state.feed_queued = None
+        owner_id = current_owner()
+        # Only this account's own film: another account's runs on (§3.2).
+        if app.state.feed_building is not None and app.state.feed_owner == owner_id:
+            app.state.feed_run += 1
+            app.state.feed_building = None
+            app.state.feed_progress = {}
+        if app.state.feed_queued_owner == owner_id:
+            app.state.feed_queued = None
         return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
 
     @app.get("/thumb/{photo_id}")
@@ -1581,7 +1667,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         row = ctx.conn.execute(
             "SELECT content_hash, thumb_key FROM photos WHERE id = ? AND owner_id = ?",
-            (photo_id, ctx.settings.owner_id),
+            (photo_id, current_owner()),
         ).fetchone()
         if row is None or row["thumb_key"] is None:
             raise HTTPException(status_code=404)
@@ -1596,7 +1682,7 @@ def create_app(settings: Settings) -> FastAPI:
         # (search + filters + sort), without pagination — the sequence `/photo`
         # pages through when the collection is the library.
         ctx = context()
-        owner = ctx.settings.owner_id
+        owner = current_owner()
         query = params.get("q", "").strip()
         if query:
             embedder, _ = ctx.settings.build_embedder()
@@ -1626,7 +1712,7 @@ def create_app(settings: Settings) -> FastAPI:
         # (`album:<by>:<grain>:<key>` — covers date/camera/place/memories) or the
         # library (default). Returns its ordered ids, title, and description.
         ctx = context()
-        owner = ctx.settings.owner_id
+        owner = current_owner()
         if ctx_param and ctx_param.startswith("album:"):
             parts = ctx_param.split(":", 3)
             if len(parts) == 4:
@@ -1781,7 +1867,7 @@ def create_app(settings: Settings) -> FastAPI:
         the two never overlap and a weak match can never outrank a real one.
         """
         strict = similar_photos(
-            ctx.conn, ctx.settings.owner_id, photo_id, k=SIMILAR_K,
+            ctx.conn, current_owner(), photo_id, k=SIMILAR_K,
             min_cosine=ctx.settings.similar_min_cosine,
             caption_min=ctx.settings.similar_caption_min,
             score_min=ctx.settings.similar_score_min,
@@ -1792,7 +1878,7 @@ def create_app(settings: Settings) -> FastAPI:
             return strict
         seen = {s["id"] for s in strict}
         wider = similar_photos(
-            ctx.conn, ctx.settings.owner_id, photo_id, k=SIMILAR_K + signals.LOOSE_LIMIT,
+            ctx.conn, current_owner(), photo_id, k=SIMILAR_K + signals.LOOSE_LIMIT,
             dimension_weights=vocab.dimension_weights,
             use_captions=ctx.settings.similar_use_captions,
             loose=True,
@@ -1804,7 +1890,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         photo = ctx.conn.execute(
             "SELECT * FROM photos WHERE id = ? AND owner_id = ?",
-            (photo_id, ctx.settings.owner_id),
+            (photo_id, current_owner()),
         ).fetchone()
         if photo is None:
             raise HTTPException(status_code=404)
@@ -1845,7 +1931,7 @@ def create_app(settings: Settings) -> FastAPI:
         similarity = None
         if collection.get("origin_id") and collection["origin_id"] != photo_id:
             similarity = similarity_breakdown(
-                ctx.conn, ctx.settings.owner_id, collection["origin_id"], photo_id,
+                ctx.conn, current_owner(), collection["origin_id"], photo_id,
                 dimension_weights=vocab.dimension_weights,
                 min_cosine=ctx.settings.similar_min_cosine,
                 caption_min=ctx.settings.similar_caption_min,
@@ -1867,7 +1953,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "embedded": photo["embedding_model"] is not None,
                 "tags": tags,
                 "people": people_in_photos(
-                    ctx.conn, ctx.settings.owner_id, [photo_id]
+                    ctx.conn, current_owner(), [photo_id]
                 ).get(photo_id, []),
                 "prev_id": prev_id, "next_id": next_id,
                 "ctx_query": urlencode(keep),
@@ -1888,7 +1974,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         photo = ctx.conn.execute(
             "SELECT id FROM photos WHERE id = ? AND owner_id = ?",
-            (photo_id, ctx.settings.owner_id),
+            (photo_id, current_owner()),
         ).fetchone()
         if photo is None:
             raise HTTPException(status_code=404)
@@ -1926,10 +2012,10 @@ def create_app(settings: Settings) -> FastAPI:
         last = ctx.conn.execute(
             "SELECT root_label FROM uploads WHERE owner_id = ? AND files_sent > 0"
             " ORDER BY id DESC LIMIT 1",
-            (ctx.settings.owner_id,),
+            (current_owner(),),
         ).fetchone()
         photo_count = ctx.conn.execute(
-            "SELECT COUNT(*) AS n FROM photos WHERE owner_id = ?", (ctx.settings.owner_id,)
+            "SELECT COUNT(*) AS n FROM photos WHERE owner_id = ?", (current_owner(),)
         ).fetchone()["n"]
         return {
             "stages": [
@@ -1942,7 +2028,7 @@ def create_app(settings: Settings) -> FastAPI:
             "last_folder": last["root_label"] if last else None,
             "photo_count": photo_count,
             # The persistent folder list (§3.2c): every uploaded folder, deletable.
-            "folders": list_folders(ctx.conn, ctx.settings.owner_id),
+            "folders": list_folders(ctx.conn, current_owner()),
         }
 
     def _memory_card_html(question: str) -> str | None:
@@ -1955,7 +2041,7 @@ def create_app(settings: Settings) -> FastAPI:
         # §13.1). Re-derived from the question (deterministic) — no extra stored
         # state, and history re-renders it.
         ctx = context()
-        owner = ctx.settings.owner_id
+        owner = current_owner()
         memories = memories_for_show(ctx.conn, owner, question)
         if not memories:
             return None
@@ -1977,8 +2063,8 @@ def create_app(settings: Settings) -> FastAPI:
         # "show me a memory" turn also re-renders its memory card, so the memory
         # survives reload just like the answer text does.
         ctx = context()
-        prefs = get_prefs(ctx.conn, ctx.settings.owner_id)
-        session_id = current_session(ctx.conn, ctx.settings.owner_id)
+        prefs = get_prefs(ctx.conn, current_owner())
+        session_id = current_session(ctx.conn, current_owner())
         messages = session_messages(ctx.conn, session_id)
         for m in messages:
             # Memory cards are a direct-DB affordance (§10): re-render them only when
@@ -1996,7 +2082,7 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/chat/new")
     def chat_new() -> RedirectResponse:
         ctx = context()
-        new_session(ctx.conn, ctx.settings.owner_id)
+        new_session(ctx.conn, current_owner())
         return RedirectResponse("/chat", status_code=303)
 
     @app.post("/chat/prefs")
@@ -2007,7 +2093,7 @@ def create_app(settings: Settings) -> FastAPI:
         # presence == on. Persisted across every session; read on each stream turn.
         ctx = context()
         set_prefs(
-            ctx.conn, ctx.settings.owner_id,
+            ctx.conn, current_owner(),
             guardrails=guardrails is not None, direct_answers=direct_answers is not None,
         )
         return RedirectResponse("/chat", status_code=303)
@@ -2020,7 +2106,7 @@ def create_app(settings: Settings) -> FastAPI:
         # the loosely-related candidate set, which used to dump 30 thumbnails for
         # a one-photo answer. The finished turn is persisted.
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         client, _ = ctx.settings.build_inference_client()
         model = planner_model()
         session_id = current_session(ctx.conn, owner_id)
@@ -2231,7 +2317,7 @@ def create_app(settings: Settings) -> FastAPI:
         # Remove a folder from the LIBRARY (never the source folder on disk, §3.2c):
         # enqueue the deletion, the worker cascades it away. Returns to /upload.
         ctx = context()
-        enqueue_folder_deletion(ctx.conn, ctx.settings.owner_id, root_label)
+        enqueue_folder_deletion(ctx.conn, current_owner(), root_label)
         return RedirectResponse("/upload", status_code=303)
 
     return app

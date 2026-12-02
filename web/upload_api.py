@@ -14,6 +14,7 @@ from ingest.receive import (
     link_existing,
     receive,
 )
+from web.accounts_api import current_owner
 from web.deps import AppContext
 
 # Refuse an upload that would leave the disk this close to full. Failing at the
@@ -51,7 +52,7 @@ def register(
     def _require_upload(ctx: AppContext, upload_id: int) -> None:
         row = ctx.conn.execute(
             "SELECT id FROM uploads WHERE id = ? AND owner_id = ?",
-            (upload_id, ctx.settings.owner_id),
+            (upload_id, current_owner()),
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="unknown upload")
@@ -67,7 +68,7 @@ def register(
             )
         cursor = ctx.conn.execute(
             "INSERT INTO uploads(owner_id, root_label, started_at) VALUES (?, ?, ?)",
-            (ctx.settings.owner_id, payload.root_label, _now()),
+            (current_owner(), payload.root_label, _now()),
         )
         return {"upload_id": int(cursor.lastrowid)}
 
@@ -75,7 +76,7 @@ def register(
     def probe(payload: ProbeRequest) -> dict:
         ctx = context()
         _require_upload(ctx, payload.upload_id)
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         held = known_hashes(ctx.conn, owner_id, [item.hash for item in payload.files])
 
         needed: list[str] = []
@@ -113,7 +114,7 @@ def register(
             result = receive(
                 ctx.conn,
                 ctx.originals,
-                owner_id=ctx.settings.owner_id,
+                owner_id=current_owner(),
                 upload_id=upload_id,
                 rel_path=rel_path,
                 declared_hash=content_hash,

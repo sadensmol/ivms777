@@ -13,6 +13,8 @@
      hx-swap="outerHTML"{% endif %}>
 
   <h2 class="settings-title">Models</h2>
+  <p class="settings-scope">These models serve every account on this device. A change
+    here re-processes the photos of every account.</p>
   {% if error %}<p class="settings-error">Download state unavailable — {{ error }}.</p>{% endif %}
 
   {% for section in sections %}

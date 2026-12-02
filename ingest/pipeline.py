@@ -19,7 +19,7 @@ backend never blocks the light stage (§8, stages are independent):
 
 import logging
 
-from feed.saved_voices import process_voice_deletions
+from feed.saved_voices import process_all_voice_deletions
 from ingest.caption import (
     backfill_caption_embeds,
     backfill_caption_vectors,
@@ -55,12 +55,14 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
     # Group 1 — no GPU, no inference backend. Makes photos visible in the library.
     backfill_thumbnails(conn)
     backfill_place_facets(conn)
-    process_folder_deletions(
-        conn, context.originals, context.derived, settings.owner_id,
-        settings.thumb_grid_px, settings.thumb_detail_px,
-    )
+    # The outboxes hold the rows of every account (§3.2).
+    for (owner_id,) in conn.execute("SELECT DISTINCT owner_id FROM folder_deletions").fetchall():
+        process_folder_deletions(
+            conn, context.originals, context.derived, owner_id,
+            settings.thumb_grid_px, settings.thumb_detail_px,
+        )
     # The saved-voice deletion outbox (D33). Never raises for one row (it logs it).
-    process_voice_deletions(conn, context.voices, settings.owner_id)
+    process_all_voice_deletions(conn, context.voices)
     drain(conn, {
         "thumbnail": thumbnail_handler(
             context.originals, context.derived,

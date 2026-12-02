@@ -99,15 +99,30 @@ def reprocess(
     already-captioned photos (images are static). Handlers are idempotent, so the
     worker re-runs them on its next drain. Returns the number of photos queued.
     """
-    if from_stage not in STAGES:
-        raise ValueError(f"unknown stage: {from_stage}")
-    end = STAGES.index(to_stage) + 1 if to_stage in STAGES else len(STAGES)
-    stages = STAGES[STAGES.index(from_stage):end]
     photo_ids = [
         row["id"] for row in conn.execute(
             "SELECT id FROM photos WHERE owner_id = ?", (owner_id,)
         )
     ]
+    return _requeue(conn, photo_ids, from_stage, to_stage)
+
+
+def reprocess_library(
+    conn: sqlite3.Connection, from_stage: str, to_stage: str | None = None
+) -> int:
+    """`reprocess` for the photos of EVERY account — after a model switch, because the
+    models and the search index they fill are app-wide (§4.1)."""
+    photo_ids = [row["id"] for row in conn.execute("SELECT id FROM photos")]
+    return _requeue(conn, photo_ids, from_stage, to_stage)
+
+
+def _requeue(
+    conn: sqlite3.Connection, photo_ids: list[int], from_stage: str, to_stage: str | None
+) -> int:
+    if from_stage not in STAGES:
+        raise ValueError(f"unknown stage: {from_stage}")
+    end = STAGES.index(to_stage) + 1 if to_stage in STAGES else len(STAGES)
+    stages = STAGES[STAGES.index(from_stage):end]
     for photo_id in photo_ids:
         for stage in stages:
             enqueue(conn, photo_id, stage)  # create a job row where one is missing

@@ -8,6 +8,7 @@
     <script src="/static/htmx.min.js?v={{ static_v('htmx.min.js') }}"></script>
   </head>
   <body>
+    <div id="update-notice" class="update-notice" hidden></div>
     {# The persistent app shell: only the six nav links are HTMX-boosted, and they
        swap ONLY <main>. So <nav> — and the live resource bar's polling — stay in the
        DOM across top-level navigation; the menu never re-renders and the resbar never
@@ -21,6 +22,12 @@
       <a href="/people">People</a>
       <a href="/voices">Voices</a>
       <span id="resbar" class="resbar" aria-live="polite"></span>
+      {% if account_login() %}
+        <span class="nav-account">{{ account_login() }}</span>
+        <form class="nav-logout" method="post" action="/logout" hx-boost="false">
+          <button type="submit">Log out</button>
+        </form>
+      {% endif %}
       {# Settings is an OVERLAY, not a seventh nav destination: a <button>, never an
          <a href>, so it pushes no history entry and changes no URL (§13.1).
          hx-select is INHERITED from the nav, and the popup fragment carries no
@@ -38,5 +45,6 @@
     <main>{% block content %}{% endblock %}</main>
     <script src="/static/resources.js?v={{ static_v('resources.js') }}" defer></script>
     <script src="/static/settings.js?v={{ static_v('settings.js') }}" defer></script>
+    <script src="/static/status.js?v={{ static_v('status.js') }}" defer></script>
   </body>
 </html>

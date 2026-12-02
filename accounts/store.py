@@ -1,0 +1,101 @@
+"""Accounts and their sessions (design §3.2).
+
+An account's id is the `owner_id` of every row it owns. The first account gets id 1,
+the owner of the library that existed before accounts, so that library becomes its
+library and nothing moves.
+"""
+
+import hashlib
+import re
+import secrets
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from accounts.passwords import DUMMY_HASH, hash_password, password_matches
+
+MIN_PASSWORD_LENGTH = 8
+SESSION_DAYS = 30
+_LOGIN = re.compile(r"[A-Za-z0-9._-]{3,32}")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Account:
+    id: int
+    login: str
+
+
+class SignupRefused(Exception):
+    """The login or the password cannot make an account; the text says why."""
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def has_accounts(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM accounts LIMIT 1").fetchone() is not None
+
+
+def create_account(conn: sqlite3.Connection, login: str, password: str) -> Account:
+    if not _LOGIN.fullmatch(login):
+        raise SignupRefused(
+            "A login is 3 to 32 letters, digits, dots, dashes or underscores.")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise SignupRefused(
+            f"The password needs at least {MIN_PASSWORD_LENGTH} characters.")
+    try:
+        cursor = conn.execute(
+            "INSERT INTO accounts(login, password_hash, created_at) VALUES (?, ?, ?)",
+            (login, hash_password(password), _now().isoformat(timespec="seconds")),
+        )
+    except sqlite3.IntegrityError as error:
+        raise SignupRefused("This login is taken. Choose another one.") from error
+    return Account(id=int(cursor.lastrowid), login=login)
+
+
+def authenticate(conn: sqlite3.Connection, login: str, password: str) -> Account | None:
+    row = conn.execute(
+        "SELECT id, login, password_hash FROM accounts WHERE login = ?", (login,)
+    ).fetchone()
+    if row is None:
+        password_matches(password, DUMMY_HASH)
+        return None
+    if not password_matches(password, row["password_hash"]):
+        return None
+    return Account(id=row["id"], login=row["login"])
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def start_session(conn: sqlite3.Connection, account_id: int) -> str:
+    """Open a session and return its token, the cookie value. Only its hash is stored."""
+    token = secrets.token_urlsafe(32)
+    now = _now()
+    conn.execute(
+        "INSERT INTO account_sessions(token_hash, account_id, created_at, expires_at)"
+        " VALUES (?, ?, ?, ?)",
+        (_token_hash(token), account_id, now.isoformat(timespec="seconds"),
+         (now + timedelta(days=SESSION_DAYS)).isoformat(timespec="seconds")),
+    )
+    return token
+
+
+def account_for_session(conn: sqlite3.Connection, token: str) -> Account | None:
+    row = conn.execute(
+        "SELECT a.id, a.login, s.expires_at FROM account_sessions s"
+        " JOIN accounts a ON a.id = s.account_id WHERE s.token_hash = ?",
+        (_token_hash(token),),
+    ).fetchone()
+    if row is None:
+        return None
+    if datetime.fromisoformat(row["expires_at"]) <= _now():
+        end_session(conn, token)
+        return None
+    return Account(id=row["id"], login=row["login"])
+
+
+def end_session(conn: sqlite3.Connection, token: str) -> None:
+    conn.execute("DELETE FROM account_sessions WHERE token_hash = ?", (_token_hash(token),))
