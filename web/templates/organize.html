@@ -38,14 +38,40 @@
   </div>
 {% endif %}
 
+{% if active == "tributes" %}
+  {# A tribute is a funny story about ONE person (§11): pick them, and it is written in
+     the background with a stage, a percent and Cancel (§13). #}
+  <div class="tributes-bar">
+    {{ tribute_progress }}
+    {% if tribute_failure %}
+      <p class="error">{{ t("No tribute could be written for {name}. Try again.", name=tribute_failure) }}</p>
+    {% endif %}
+    {% if tribute_candidates %}
+      <form method="post" action="/organize/tributes">
+        <label for="person_id">{{ t("A tribute for") }}</label>
+        <select id="person_id" name="person_id">
+          {% for person in tribute_candidates %}
+            <option value="{{ person.id }}">{{ person.name }} · {{ tn("{count} photo", "{count} photos", person.photos) }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit">{{ t("Create tribute") }}</button>
+      </form>
+    {% else %}
+      <p class="muted">{{ t("No one to make a tribute for yet: a person needs a named face in at least two processed photos.") }}
+        <a href="/people">{{ t("Name faces on the People page") }}</a></p>
+    {% endif %}
+  </div>
+{% endif %}
+
 {% if albums %}
   <p class="muted">{{ tn("{count} albums", "{count} albums", albums|length) }} · {{ tn("{count} photos", "{count} photos", total_photos) }}</p>
   <div class="albums">
     {% for album in albums %}
       {% set ctx = 'ctx=album:' + active + ':' + (active_grain or '') + ':' + album.key %}
-      {# Only a memory can be PLAYED (§11.1): the live organizers are views over the
-         library, with no story to narrate and nothing stored to prepare. #}
-      {% set play_url = ('/feed/' + album.key) if active == 'memories' else None %}
+      {# Only a memory — a tribute is one too — can be PLAYED (§11.1): the live
+         organizers are views over the library, with no story to narrate and nothing
+         stored to prepare. #}
+      {% set play_url = ('/feed/' + album.key) if active in ('memories', 'tributes') else None %}
       {% set notes = (notes_by_key or {}).get(album.key) %}
       {% set films = (films_by_key or {}).get(album.key) %}
       {% include "_album_card.html" %}

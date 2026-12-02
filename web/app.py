@@ -36,8 +36,11 @@ from albums.memory_store import (
     group_id_for_album_key,
     memory_text,
     stored_signature,
+    tribute_person,
 )
 from albums.registry import ORGANIZERS, get_organizer
+from albums.tribute import tribute_candidates
+from albums.tributes import TributesOrganizer
 from chat.agent import (
     agentic_gather,
     direct_answer,
@@ -151,6 +154,8 @@ from web.translation import (
     template_context,
     translation_context,
 )
+from web.tributes_api import progress_html
+from web.tributes_api import register as register_tributes_api
 from web.upload_api import register as register_upload_api
 from web.voices_api import language_label, language_name
 from web.voices_api import register as register_voices_api
@@ -436,6 +441,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
+    register_tributes_api(app, context, planner_model)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
         # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.
@@ -961,6 +967,8 @@ def create_app(settings: Settings) -> FastAPI:
         active_grain = grain if grain in ByDateOrganizer.grains else DEFAULT_GRAIN
         # Memories carries a rebuild control and a stale/building indicator.
         is_memories = organizer.name == MemoriesOrganizer.name
+        # Tributes carries the person picker and the create job (§11, §13).
+        is_tributes = organizer.name == TributesOrganizer.name
         owner_id = ctx.settings.owner_id
         memories_stale = is_memories and (
             stored_signature(ctx.conn, owner_id) != current_signature(ctx.conn, owner_id)
@@ -971,7 +979,7 @@ def create_app(settings: Settings) -> FastAPI:
         # you can only find them by playing the film again.
         notes_by_key: dict[str, list] = {}
         films_by_key: dict[str, dict] = {}
-        if is_memories:
+        if is_memories or is_tributes:
             for album in albums:
                 group_id = group_id_for_album_key(ctx.conn, owner_id, album.key)
                 if group_id is not None:
@@ -998,6 +1006,12 @@ def create_app(settings: Settings) -> FastAPI:
                 "total_photos": sum(a.size for a in albums),
                 "memories_stale": memories_stale,
                 "memories_building": app.state.memories_building,
+                "tribute_candidates": (tribute_candidates(ctx.conn, owner_id)
+                                       if is_tributes else []),
+                # Markup only: the progress line is the same fragment the page polls.
+                "tribute_progress": Markup(progress_html(app.state.tribute_job, language))
+                if app.state.tribute_job is not None else "",
+                "tribute_failure": app.state.tribute_failure,
             },
         )
         # Remember this choice for the next bare /organize load (one year).
@@ -1067,6 +1081,12 @@ def create_app(settings: Settings) -> FastAPI:
             return lang
         return get_language(ctx.conn, ctx.settings.owner_id)
 
+    def _grid_url(group_id: int) -> str:
+        """The Organize grid a memory lives on: a tribute has its own (§11, §13.1)."""
+        by = (TributesOrganizer.name if tribute_person(context().conn, group_id) is not None
+              else MemoriesOrganizer.name)
+        return f"/organize?by={by}"
+
     def _memory_group(key: str) -> int:
         ctx = context()
         group_id = group_id_for_album_key(ctx.conn, ctx.settings.owner_id, key)
@@ -1127,7 +1147,7 @@ def create_app(settings: Settings) -> FastAPI:
                 "language_name": language_name(language),
                 # §13.1 rule 4: close is history.back(); this is only the deep-link
                 # fallback for a feed opened cold from a pasted URL.
-                "origin_url": "/organize?by=memories",
+                "origin_url": _grid_url(group_id),
                 "preview": preview,
                 # What the viewer has already told us about this memory. Shown on the
                 # page so the notes are visible where they were made, and fed into the
@@ -1509,8 +1529,9 @@ def create_app(settings: Settings) -> FastAPI:
         """
         ctx = context()
         group_id = _memory_group(key)
+        grid_url = _grid_url(group_id)
         if app.state.memories_building:
-            return RedirectResponse("/organize?by=memories", status_code=303)
+            return RedirectResponse(grid_url, status_code=303)
         client = app.state.inference_override or ctx.settings.build_inference_client()[0]
         model = planner_model()
         owner_id = ctx.settings.owner_id
@@ -1533,7 +1554,7 @@ def create_app(settings: Settings) -> FastAPI:
         thread.start()
         # Back to the memory grid, which is where the button lives: the memory is what
         # changed, and its films are gone until it is prepared again.
-        return RedirectResponse("/organize?by=memories", status_code=303)
+        return RedirectResponse(grid_url, status_code=303)
 
     @app.get("/feed/{key}/timeline.json")
     def feed_timeline(key: str, lang: str | None = None) -> JSONResponse:
@@ -1778,7 +1799,8 @@ def create_app(settings: Settings) -> FastAPI:
                                 # the memory's own title. Empty for every other kind of
                                 # album — only a memory can be played and annotated.
                                 "notes": _memory_notes(ctx.conn, owner, key)
-                                if by == MemoriesOrganizer.name else []}
+                                if by in (MemoriesOrganizer.name, TributesOrganizer.name)
+                                else []}
             # The album is gone (e.g. memories rebuilt) — fall back to the library.
         if ctx_param and ctx_param.startswith("chat-memory:"):
             # A memory shown IN chat, drilled into: the grid IS that memory, so it
@@ -1786,7 +1808,8 @@ def create_app(settings: Settings) -> FastAPI:
             # — same resolution as `album:memories`, only the origin differs (close
             # returns to /chat, see _origin_url). §10, §13.1.
             key = ctx_param.split(":", 1)[1]
-            for album in get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner):
+            for album in [*get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner),
+                          *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner)]:
                 if album.key == key:
                     return {"ids": album.photo_ids, "title": album.title,
                             "description": album.description,
@@ -2102,7 +2125,9 @@ def create_app(settings: Settings) -> FastAPI:
         memories = memories_for_show(ctx.conn, owner, question)
         if not memories:
             return None
-        albums = {a.key: a for a in get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner)}
+        albums = {a.key: a for a in [
+            *get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner),
+            *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner)]}
         cards: list[str] = []
         for memory in memories:
             key = album_key_for_group(ctx.conn, owner, memory["id"])

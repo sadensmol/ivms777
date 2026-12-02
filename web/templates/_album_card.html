@@ -25,7 +25,7 @@
          waits, and organize.html swaps it after a bfcache return — so the grid keeps
          its scroll and its open notes. The notes stay outside it. #}
       <div class="album-film-block" id="films-{{ album.key }}"
-           {% if films.polling %}hx-get="/organize?by=memories" hx-select="#films-{{ album.key }}"
+           {% if films.polling %}hx-get="/organize?by={{ active }}" hx-select="#films-{{ album.key }}"
            hx-trigger="every 1500ms" hx-swap="outerHTML"{% endif %}>
         {# Each film is a LEAF under this grid (§13.1): a plain <a>, never boosted, so
            history stays [grid, leaf] and close can restore the grid from bfcache. #}
