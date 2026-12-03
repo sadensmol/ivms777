@@ -37,6 +37,7 @@ from ingest.faces import (
 from ingest.facets import backfill_place_facets
 from ingest.folders import process_folder_deletions
 from ingest.jobs import stage_counts
+from ingest.stacks import params_from, run_stacking, stacking_due
 from ingest.taxonomy import backfill_taxonomy, taxonomy_handler
 from ingest.thumbs import backfill_thumbnails
 from ingest.worker import Preempted, drain, thumbnail_handler
@@ -101,6 +102,16 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
                 "embed/taxonomy/caption deferred to a later pass",
             )
             return
+
+    # Group 2a' — near-duplicate stacks (§6.3): no model, only the stored vectors, so it
+    # runs as soon as embedding is done and before the slow captions. An error is logged
+    # and never fails the pass.
+    try:
+        stack_params = params_from(settings)
+        if stacking_due(conn, settings.owner_id, stack_params):
+            run_stacking(conn, settings.owner_id, stack_params)
+    except Exception:
+        logger.exception("stacking deferred this pass")
 
     # Group 2b — caption stage, ONLY if pending. Detached from the model coordinator
     # (design §5.1, plan 15 task 3): captioning runs inside the `models` service,
