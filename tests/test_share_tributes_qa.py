@@ -73,6 +73,58 @@ def test_with_names_off_a_tribute_shared_from_its_card_hides_the_person(client):
     assert client.get(f"/s/{token}/timeline.json?lang=ru").status_code == 404
 
 
+@pytest.mark.parametrize(
+    "unlink",
+    [
+        pytest.param("DELETE FROM people WHERE name = ?", id="person-deleted"),
+        pytest.param(
+            "UPDATE face_groups SET person_id = NULL"
+            " WHERE person_id = (SELECT id FROM people WHERE name = ?)",
+            id="face-detached",
+        ),
+    ],
+)
+def test_with_names_off_a_tribute_hides_its_person_after_the_person_is_unlinked(client, unlink):
+    group_id = _tribute_of_a_named_person(client)
+    add_film(client, group_id, "ru", TRIBUTE_WORDS)
+    token = share(client, "tributes", "memory-0")
+    conn = client.app.state.context.conn
+    conn.execute(unlink, (PERSON,))
+    conn.commit()
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    text = visible_text(response.text)
+    assert "Анна" not in text
+    assert NEUTRAL_TITLE in text
+    assert client.get(f"/s/{token}/timeline.json?lang=ru").status_code == 404
+
+
+def test_with_names_off_a_film_told_as_a_tribute_is_not_offered(client):
+    conn = client.app.state.context.conn
+    add_photo_with_previews(client, 1)
+    add_person(conn, name=PERSON)
+    group_id = int(
+        conn.execute(
+            "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
+            " VALUES (?, 'memory', 'Lake day', 'A calm day', ?, 'accepted', ?)",
+            (OWNER, json.dumps({"signature": "", "kind": "event"}), NOW.isoformat()),
+        ).lastrowid
+    )
+    conn.execute("INSERT INTO group_photos(group_id, photo_id, rank) VALUES (?, 1, 0)", (group_id,))
+    conn.commit()
+    add_film(client, group_id, "ru", TRIBUTE_WORDS, decisions={"story": {"tribute": PERSON}})
+    token = share(client, "memories", "memory-0")
+
+    response = client.get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert "Анна" not in visible_text(response.text)
+    assert client.get(f"/s/{token}/timeline.json?lang=ru").status_code == 404
+    assert client.get(f"/s/{token}/audio/narration?lang=ru").status_code == 404
+
+
 def test_with_names_on_a_tribute_shared_from_its_card_shows_its_title_and_film(client):
     group_id = _tribute_of_a_named_person(client)
     add_film(client, group_id, "ru", TRIBUTE_WORDS)
