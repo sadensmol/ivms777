@@ -17,11 +17,12 @@ from fastapi.testclient import TestClient
 
 from albums.memory_store import Memory, album_key_for_group, replace_memories, rewrite_memory
 from albums.share_links import LinkOptions, create_memory_link
+from config import Settings
 from feed.store import Presentation, save_presentation
 from ingest.thumbs import thumb_key
-from tests.factories import add_photo
+from tests.factories import add_face, add_face_group, add_person, add_photo
 from tests.fixtures import jpeg_bytes
-from tests.i18n_qa.support import visible_text
+from tests.i18n_qa.support import html_lang, visible_text
 from web.app import create_app
 
 OWNER = 1
@@ -842,3 +843,166 @@ def test_closing_after_next_still_goes_back_to_the_shared_grid(client):
     assert urlsplit(second_url).path == f"/s/{token}/photo/2"
     assert calls[-1] == ["back"]
     assert ["replace", f"http://testserver/s/{token}"] not in calls
+
+
+# Accounts (design §3.2): `/shares` acts for the logged-in account, and `/s/<token>` opens
+# with no login and works for the account that made the link.
+
+ACCOUNT_PASSWORD = "pass8chr"
+ANNA_LOGIN = "share_anna"
+BEN_LOGIN = "share_ben"
+BEN = 2
+ANNA_TITLE = "Anna's lake"
+BEN_PERSON = "Boris"
+BEN_TITLE = "Boris in the garden"
+BEN_PHOTOS = (21, 22)
+NEUTRAL_TITLE = "Shared memory"
+
+
+@pytest.fixture
+def login_app(tmp_path):
+    settings = Settings(
+        data_dir=tmp_path,
+        use_fake_embedder=True,
+        use_fake_inference=True,
+        models_base_url="http://models.invalid:9000",
+        require_login=True,
+    )
+    app = create_app(settings)
+    app.state.clock = FixedClock(NOW)
+    return app
+
+
+def _signed_up(app, login: str) -> TestClient:
+    client = TestClient(app, follow_redirects=False)
+    response = client.post("/signup", data={"login": login, "password": ACCOUNT_PASSWORD})
+    assert response.status_code == 303, response.text
+    return client
+
+
+def _two_accounts_with_a_memory_each(app) -> tuple[TestClient, TestClient]:
+    """Anna (account 1: photos 11, 12) and Ben (account 2: photos 21, 22), each with one
+    memory, so each account's card key is `memory-0`."""
+    anna = _signed_up(app, ANNA_LOGIN)
+    ben = _signed_up(app, BEN_LOGIN)
+    conn = app.state.context.conn
+    for owner_id, photo_ids, title in (
+        (OWNER, (11, 12), ANNA_TITLE),
+        (BEN, BEN_PHOTOS, BEN_TITLE),
+    ):
+        for photo_id in photo_ids:
+            add_photo_with_previews(anna, photo_id, owner_id=owner_id)
+        replace_memories(conn, owner_id, [Memory(title, "", list(photo_ids), "sig")])
+    return anna, ben
+
+
+def test_an_account_shares_its_own_memory(login_app):
+    _, ben = _two_accounts_with_a_memory_each(login_app)
+    token = share(ben, "memories", "memory-0")
+
+    response = TestClient(login_app, follow_redirects=False).get(f"/s/{token}")
+
+    assert response.status_code == 200
+    assert BEN_TITLE in visible_text(response.text)
+    assert ANNA_TITLE not in visible_text(response.text)
+    assert linked_photo_ids(response.text, token) == set(BEN_PHOTOS)
+
+
+def test_shares_lists_only_the_logged_in_accounts_links(login_app):
+    anna, ben = _two_accounts_with_a_memory_each(login_app)
+    anna_token = share(anna, "memories", "memory-0")
+    ben_token = share(ben, "memories", "memory-0")
+
+    anna_list = anna.get("/shares")
+    ben_list = ben.get("/shares")
+
+    assert anna_list.status_code == 200
+    assert ben_list.status_code == 200
+    assert f"/s/{anna_token}" in anna_list.text
+    assert f"/s/{ben_token}" not in anna_list.text
+    assert f"/s/{ben_token}" in ben_list.text
+    assert f"/s/{anna_token}" not in ben_list.text
+
+
+def test_another_account_cannot_revoke_a_link(login_app):
+    anna, ben = _two_accounts_with_a_memory_each(login_app)
+    anna_token = share(anna, "memories", "memory-0")
+    path = revoke_path(anna.get("/shares").text, anna_token)
+
+    refused = ben.post(path)
+
+    assert refused.status_code == 404
+    assert f"/s/{anna_token}" in anna.get("/shares").text
+    assert link_count(anna) == 1
+
+
+def test_a_shared_page_opens_with_no_login_and_shows_the_owners_photos(login_app):
+    _, ben = _two_accounts_with_a_memory_each(login_app)
+    token = share(ben, "memories", "memory-0")
+    viewer = TestClient(login_app, follow_redirects=False)
+
+    grid = viewer.get(f"/s/{token}")
+    leaf = viewer.get(f"/s/{token}/photo/{BEN_PHOTOS[0]}")
+    image = viewer.get(f"/s/{token}/img/{BEN_PHOTOS[0]}")
+
+    assert grid.status_code == 200
+    assert linked_photo_ids(grid.text, token) == set(BEN_PHOTOS)
+    assert leaf.status_code == 200
+    assert image.status_code == 200
+    assert image.headers["content-type"].startswith("image/")
+
+
+def test_another_account_reaches_a_links_photos_only_through_the_link(login_app):
+    anna, ben = _two_accounts_with_a_memory_each(login_app)
+    token = share(ben, "memories", "memory-0")
+    photo_id = BEN_PHOTOS[0]
+
+    assert anna.get(f"/photo/{photo_id}").status_code == 404
+    assert anna.get(f"/thumb/{photo_id}").status_code == 404
+    assert anna.get(f"/s/{token}/img/{photo_id}").status_code == 200
+
+
+def test_with_names_off_a_shared_page_hides_the_owners_named_person(login_app):
+    _, ben = _two_accounts_with_a_memory_each(login_app)
+    conn = login_app.state.context.conn
+    face_group = add_face_group(
+        conn, owner_id=BEN, person_id=add_person(conn, owner_id=BEN, name=BEN_PERSON)
+    )
+    add_face(conn, photo_id=BEN_PHOTOS[0], group_id=face_group, vector=(1.0, 0.0))
+    conn.commit()
+    token = share(ben, "memories", "memory-0")
+
+    response = TestClient(login_app, follow_redirects=False).get(f"/s/{token}")
+
+    assert response.status_code == 200
+    text = visible_text(response.text)
+    assert BEN_PERSON not in text
+    assert NEUTRAL_TITLE in text
+
+
+def test_a_shared_page_uses_the_language_of_the_account_that_made_it(login_app):
+    anna, ben = _two_accounts_with_a_memory_each(login_app)
+    assert ben.post("/settings/language", data={"language": "ru"}).status_code == 204
+    anna_token = share(anna, "memories", "memory-0")
+    ben_token = share(ben, "memories", "memory-0")
+    viewer = TestClient(login_app, follow_redirects=False)
+
+    ben_page = viewer.get(f"/s/{ben_token}")
+    anna_page = viewer.get(f"/s/{anna_token}")
+
+    assert ben_page.status_code == 200
+    assert html_lang(ben_page.text) == "ru"
+    assert anna_page.status_code == 200
+    assert html_lang(anna_page.text) == "en"
+
+
+def test_deleting_a_memory_removes_its_links(client):
+    lake, key = lake_memory(client)
+    token = share(client, "memories", key)
+
+    deleted = client.post(f"/organize/memories/{lake}/delete", follow_redirects=False)
+
+    assert deleted.status_code == 303
+    assert link_count(client) == 0
+    assert f"/s/{token}" not in client.get("/shares").text
+    assert_not_found_everywhere(client, token, 1)

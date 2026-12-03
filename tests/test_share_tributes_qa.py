@@ -14,6 +14,8 @@ from tests.test_share_links_qa import (
     FixedClock,
     add_film,
     add_photo_with_previews,
+    assert_not_found_everywhere,
+    link_count,
     share,
 )
 from web.app import create_app
@@ -135,3 +137,14 @@ def test_with_names_on_a_tribute_shared_from_its_card_shows_its_title_and_film(c
     assert response.status_code == 200
     assert TRIBUTE_TITLE in visible_text(response.text)
     assert client.get(f"/s/{token}/timeline.json?lang=ru").status_code == 200
+
+
+def test_deleting_a_tribute_removes_its_links(client):
+    group_id = _tribute_of_a_named_person(client)
+    token = share(client, "tributes", "memory-0")
+
+    deleted = client.post(f"/organize/memories/{group_id}/delete", follow_redirects=False)
+
+    assert deleted.status_code == 303
+    assert link_count(client) == 0
+    assert_not_found_everywhere(client, token, 1)
