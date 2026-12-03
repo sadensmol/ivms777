@@ -101,7 +101,7 @@
   pointer-events: auto;
   width: min(36rem, 100%);
 }
-.feed-settings.is-collapsed { width: auto; max-width: 100%; }
+.feed-settings.is-collapsed { width: auto; max-width: min(36rem, 100%); }
 @media (max-width: 66rem) {
   .feed-body:has(.feed-settings:not(.is-collapsed)) .feed-notes { max-height: calc(55vh - 7rem); }
 }
@@ -134,6 +134,7 @@
   flex-direction: column;
   gap: 0.4rem;
   max-height: calc(45vh - 2.5rem);
+  max-width: 36rem;
   overflow-y: auto;
   transition: max-height 0.28s ease, opacity 0.2s ease;
   scrollbar-width: thin;
@@ -145,11 +146,17 @@
   border: 3px solid transparent; background-clip: content-box; }
 .feed-settings-body::-webkit-scrollbar-thumb:hover { background: #555; background-clip: content-box; }
 .feed-settings:not(.is-collapsed) .feed-settings-body { margin-top: 0.6rem; }
+/* Folded, the body adds no width, so the region is the bar's width, and it leaves the
+   Tab order; both wait for the slide to end. */
 .feed-settings.is-collapsed .feed-settings-body {
   overflow: hidden;
   max-height: 0;
+  max-width: 0;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
+  transition: max-height 0.28s ease, opacity 0.2s ease,
+    max-width 0s linear 0.28s, visibility 0s linear 0.28s;
 }
 
 .feed-close {
@@ -201,7 +208,7 @@
 .feed-prepare form button[type="submit"] { align-self: center; margin-top: 0.4rem; }
 /* On a wide window the open notes sheet owns the right column; leave it free. */
 @media (min-width: 66rem) {
-  .feed-prepare { padding-right: calc(min(26rem, 90vw) + 2rem); }
+  .feed-body:not(.is-building) .feed-prepare { padding-right: calc(min(26rem, 90vw) + 2rem); }
 }
 .feed-prepare button:not(.feed-idea-suggestion) {
   padding: 0.7rem 1.6rem;
