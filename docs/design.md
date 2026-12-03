@@ -1227,6 +1227,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   `params.person_id` (the `people` id it is about) and `params.person_name` (the name it
   was told with, kept when the person is deleted). No schema change: it is one more
   memory, so its film, notes and narration drafts cascade from it like any memory's.
+  The owner can delete one memory or tribute (§11, §13): one transaction deletes its
+  `memory_fts` row and its `groups` row, and its `group_photos`, films, notes, narrator
+  choices, idea and narration drafts cascade with it. Its photos stay in the library.
+  A memory id is never reused, so a stale page that deletes by id never hits a new
+  memory: `groups.id` has no AUTOINCREMENT, so a trigger keeps the highest deleted id in
+  `groups_id_floor`, and a new memory takes an id above it and above every live one.
 - **`memory_presentations`** — one row per memory **per language** that has been
   prepared as a film (§11.1), keyed `(group_id, language)`: the `Edit` JSON, the
   storage keys of the two generated WAVs, and the library signature it was built
@@ -2352,8 +2358,20 @@ notes and is retold like a memory; it shares the memories' `memory-<index>` key 
 **Rebuild memories never touches a tribute**: the swap, the stale signature and the
 Memories grid all leave tributes out. **Retell** of a tribute picks the person's photos
 again and writes it again as a tribute, in place; a person deleted since keeps the
-tribute's photos and the name it was told with. One tribute per person: Retell is how
-it is refreshed.
+tribute's photos and the name it was told with. One tribute per person: Retell
+refreshes it in place, and Delete removes it so the person is offered in the picker
+again and a new tribute can be created.
+
+**Deleting a memory or a tribute.** Each memory card and each tribute card has a Delete
+control (§13). After a confirmation it deletes that one memory by its stored id, never by
+its grid position, with its films, notes, edited narration, narrator choices and film
+idea; its photos stay in the library, and chat no longer finds it. The other memories
+keep their rows; because the `memory-<index>` keys are positions, the cards after it take
+the next key down, and a film being made or waiting for another memory is moved to its
+memory's new key. A film being made or waiting for the deleted memory is cancelled. Delete
+is refused while Rebuild memories or a Retell runs. A deleted tribute stays deleted; a
+deleted event or theme memory may come back on the next Rebuild memories, because a
+rebuild composes every one of them again.
 
 **Memory composition flow.** The agent decides every membership; heuristics only
 bound context. Runs only over processed photos. A tribute is built on its own branch.
@@ -2368,11 +2386,14 @@ flowchart TB
     themes --> recon
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
+    ui --> mdelete["Delete one memory (card, confirmed)<br/>its films, notes, narration go · photos stay<br/>a later rebuild may make it again"]
     tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
     tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
     tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
     tstore --> tui["/organize?by=tributes"]
+    tui --> tdelete["Delete one tribute (card, confirmed)<br/>its films, notes, narration go · photos stay"]
+    tdelete --> tstart
 ```
 
 **Cost is bounded** (§9.1's batch, offline exception): agent loops are capped and the
@@ -3757,7 +3778,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   "(your choice)" (§11.1). Under the rows, **↻ Retell memory** says what it does:
   it rewrites the title, description and photo order, makes no film, and deletes the
   films in the languages that have one and the edited narration in the languages that
-  have one (§11.1). The film rows refresh in place — on a
+  have one (§11.1). Below it, **✕ Delete memory** (**✕ Delete tribute** on a tribute card)
+  deletes the memory after a confirmation that says its films, notes and edited narration
+  go and its photos stay (`POST /organize/memories/{id}/delete`, by stored id, §11). It is
+  disabled while Rebuild memories or a Retell runs. The page then reloads in place, so the
+  grid keeps its scroll and every card gets its new key. The film rows refresh in place — on a
   return from `/feed` restored from bfcache, and by polling while a film of that memory
   is being made or waits. There is no page reload, so the grid keeps its scroll, its
   controls and its expanded notes.

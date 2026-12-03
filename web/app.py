@@ -34,6 +34,7 @@ from albums.memories_build import build_memories, rebuild_memory
 from albums.memory_store import (
     album_key_for_group,
     current_signature,
+    delete_memory,
     group_id_for_album_key,
     memory_text,
     stored_signature,
@@ -949,7 +950,7 @@ def create_app(settings: Settings) -> FastAPI:
         target = f"/photo/{photo_id}" + (f"?{back}" if back else "")
         return RedirectResponse(target, status_code=303)
 
-    def _film_block(key: str, states: dict[str, FilmState], drafts: list[str],
+    def _film_block(key: str, group_id: int, states: dict[str, FilmState], drafts: list[str],
                     language: str) -> dict:
         """One memory card's film rows, its Retell note, and whether the block polls
         (§11.1, D36). The first matching state wins; the narrator comes from the film's
@@ -995,6 +996,7 @@ def create_app(settings: Settings) -> FastAPI:
             retell += " " + translate(language, "Deletes your edited narration in: {languages}.",
                                languages=names(drafts))
         return {
+            "group_id": group_id,
             "rows": rows,
             "retell": retell,
             "polling": any(_film_building_here(key, code) or _film_queued_here(key, code)
@@ -1041,7 +1043,8 @@ def create_app(settings: Settings) -> FastAPI:
                     found = read_notes(ctx.conn, group_id)
                     if found:
                         notes_by_key[album.key] = found
-                    films_by_key[album.key] = _film_block(album.key, film_states(ctx.conn, group_id),
+                    films_by_key[album.key] = _film_block(album.key, group_id,
+                                                         film_states(ctx.conn, group_id),
                                                          draft_languages(ctx.conn, group_id),
                                                          language)
         response = templates.TemplateResponse(
@@ -1681,6 +1684,47 @@ def create_app(settings: Settings) -> FastAPI:
             _launch_memories(threading.Thread(target=run, daemon=True))
         # Back to the memory grid, which is where the button lives: the memory is what
         # changed, and its films are gone until it is prepared again.
+        return RedirectResponse(grid_url, status_code=303)
+
+    @app.post("/organize/memories/{group_id}/delete")
+    def memory_delete(request: Request, group_id: int) -> Response:
+        """Delete ONE memory or tribute, named by its stored id (§11, §13).
+
+        Not by its `memory-<index>` key: keys are positions, so after one delete a stale
+        page's key names a different memory."""
+        ctx = context()
+        owner_id = ctx.settings.owner_id
+        if album_key_for_group(ctx.conn, owner_id, group_id) is None:
+            raise HTTPException(status_code=404)
+        grid_url = _grid_url(group_id)
+        # A retelling writes to its memory by id; Retell is refused the same way.
+        if app.state.memories_building:
+            return RedirectResponse(grid_url, status_code=303)
+        building, queued = app.state.feed_building, app.state.feed_queued
+        building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
+                       if building is not None else None)
+        queued_id = (group_id_for_album_key(ctx.conn, owner_id, queued[0])
+                     if queued is not None else None)
+        delete_memory(ctx.conn, owner_id, group_id)
+        logger.info("memory %s deleted", group_id)
+        # The keys after the deleted memory moved down by one: a film of another memory
+        # follows its memory to the new key. One of the deleted memory is stopped, as
+        # Cancel does, so nothing of it is saved.
+        if queued is not None:
+            app.state.feed_queued = (None if queued_id in (None, group_id) else
+                                     (album_key_for_group(ctx.conn, owner_id, queued_id),
+                                      queued[1]))
+        if building is not None:
+            if building_id in (None, group_id):
+                app.state.feed_run += 1
+                app.state.feed_building = None
+                app.state.feed_progress = {}
+            else:
+                app.state.feed_building = (album_key_for_group(ctx.conn, owner_id, building_id),
+                                           building[1])
+        if request.headers.get("HX-Request") == "true":
+            # The page reloads in place: it keeps its scroll, and every card gets its key.
+            return Response(status_code=200, headers={"HX-Refresh": "true"})
         return RedirectResponse(grid_url, status_code=303)
 
     @app.get("/feed/{key}/timeline.json")

@@ -8,6 +8,10 @@ NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 # leaves it alone.
 TRIBUTE_KIND = "tribute"
 _NOT_TRIBUTE_SQL = "COALESCE(json_extract(params, '$.kind'), '') != ?"
+# A memory id is never reused (§6): a stale page deletes by id, so a new memory takes an
+# id above every live one and above every deleted one (`groups_id_floor`).
+_NEW_ID_SQL = ("(SELECT max(COALESCE((SELECT max(id) FROM groups), 0),"
+               " COALESCE((SELECT last_id FROM groups_id_floor), 0)) + 1)")
 
 
 @dataclass(frozen=True)
@@ -41,8 +45,8 @@ def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
     conn.execute("BEGIN")
     try:
         cursor = conn.execute(
-            "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
-            f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
+            "INSERT INTO groups(id, owner_id, kind, name, description, params, status, created_at)"
+            f" VALUES ({_NEW_ID_SQL}, ?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
             (owner_id, memory.title, memory.description,
              json.dumps(_params(memory), ensure_ascii=False)),
         )
@@ -60,6 +64,29 @@ def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
         conn.execute("ROLLBACK")
         raise
     return group_id
+
+
+def delete_memory(conn: sqlite3.Connection, owner_id: int, group_id: int) -> bool:
+    """Delete ONE of the owner's memories, a tribute included, and say whether one went (§11).
+
+    Its photo order, films, notes, narrator choices, idea and narration drafts cascade
+    from the row; only the chat search entry has no foreign key."""
+    conn.execute("BEGIN")
+    try:
+        conn.execute(
+            "DELETE FROM memory_fts WHERE rowid IN"
+            " (SELECT id FROM groups WHERE id = ? AND owner_id = ? AND kind = 'memory')",
+            (group_id, owner_id),
+        )
+        cursor = conn.execute(
+            "DELETE FROM groups WHERE id = ? AND owner_id = ? AND kind = 'memory'",
+            (group_id, owner_id),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return cursor.rowcount == 1
 
 
 def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:
@@ -199,8 +226,8 @@ def replace_memories(conn: sqlite3.Connection, owner_id: int, memories: list[Mem
         )
         for memory in memories:
             cursor = conn.execute(
-                "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
-                f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
+                "INSERT INTO groups(id, owner_id, kind, name, description, params, status, created_at)"
+                f" VALUES ({_NEW_ID_SQL}, ?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
                 (owner_id, memory.title, memory.description,
                  json.dumps(_params(memory), ensure_ascii=False)),
             )
