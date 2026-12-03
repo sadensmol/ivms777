@@ -14,7 +14,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from albums.memory_store import group_id_for_album_key
+from albums.memory_store import group_id_for_album_key, tribute_person
 from albums.registry import ORGANIZERS
 from albums.share_links import (
     LinkOptions,
@@ -178,14 +178,16 @@ def register(
 
     def hides_names(link: ShareLink, texts: list[str]) -> bool:
         """With names off: whether these texts may name a person. First by person ids — a
-        memory with a named face on any of its photos — then, for text no id is linked to,
-        by the names themselves (design §3.2)."""
+        tribute, or a memory with a named face on any of its photos — then, for text no id
+        is linked to, by the names themselves (design §3.2)."""
         if link.show_names:
             return False
         ctx = context()
         owner_id = ctx.settings.owner_id
-        if link.kind == "memory" and people_linked_to_photos(ctx.conn, owner_id,
-                                                             photo_ids(link)):
+        if link.kind == "memory" and link.group_id is not None and (
+            tribute_person(ctx.conn, link.group_id) is not None
+            or people_linked_to_photos(ctx.conn, owner_id, photo_ids(link))
+        ):
             return True
         return names_people(ctx.conn, owner_id, texts)
 

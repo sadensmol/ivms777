@@ -292,11 +292,13 @@ exactly its own pages and nothing else of the app.
   "mostly X-T5").
 - **People's names.** With **Show people's names** off, a person is kept out in two
   layers, both failing closed (over-hiding is accepted):
-  1. **By person id.** A memory with a face attached to a person on any of its photos
-     shows "Shared memory" and no description, and offers no film. A film is also
-     withheld when its build could have given the story pass a person's name: a named
-     face on one of its shots, a saved voice that tells or speaks it, or a saved voice
-     offered to its cast. Ids survive a rename, a nickname or another spelling.
+  1. **By person id.** A tribute (§11), or a memory with a face attached to a person on
+     any of its photos, shows "Shared memory" and no description, and offers no film. A
+     tribute keeps its person on its own row, so this holds after the person is deleted
+     or the face is detached. A film is also withheld when its build could have given the
+     story pass a person's name: a named face on one of its shots, a tribute's person, a
+     saved voice that tells or speaks it, or a saved voice offered to its cast. Ids
+     survive a rename, a nickname or another spelling.
   2. **By name**, for text no id is linked to (an album's snapshot, a memory typed with a
      name but no named face, a film's words): a title or description that names one of
      the owner's people becomes "Shared memory" / "Shared album", and a film whose words

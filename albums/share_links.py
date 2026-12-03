@@ -204,15 +204,16 @@ def people_linked_to_film(
     conn: sqlite3.Connection, owner_id: int, timeline: dict, decisions: dict | None
 ) -> bool:
     """Whether the film's build could have given a person's name to its story pass: a
-    named face on one of its shots, a saved voice telling the story or speaking, or a
-    saved voice offered to the cast (a saved voice is a person's own voice). A film with no
-    record of its build answers only by its shots."""
+    named face on one of its shots, a tribute's person, a saved voice telling the story or
+    speaking, or a saved voice offered to the cast (a saved voice is a person's own voice).
+    A film with no record of its build answers only by its shots."""
     shots = [shot.get("photo_id") for shot in timeline.get("shots") or []
              if isinstance(shot, dict)]
     if people_linked_to_photos(conn, owner_id, [pid for pid in shots if isinstance(pid, int)]):
         return True
     record = decisions or {}
-    if (record.get("story") or {}).get("teller") or (record.get("voice") or {}).get("saved"):
+    story = record.get("story") or {}
+    if story.get("teller") or story.get("tribute") or (record.get("voice") or {}).get("saved"):
         return True
     offered = set((record.get("cast") or {}).get("offered") or [])
     if not offered:
