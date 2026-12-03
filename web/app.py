@@ -1172,6 +1172,9 @@ def create_app(settings: Settings) -> FastAPI:
                 # The film's narration as editable rows, or the user's draft of it
                 # (§11.3); the same `</` rule as the notes.
                 "narration": narration,
+                # With no film the panel has nothing to tell better, unless notes or an
+                # edited narration of this language already steer the next Prepare (§11.3).
+                "notes_offered": bool(notes) or narration.state == "draft",
                 "narration_json": json.dumps(
                     narration.as_json(), ensure_ascii=False).replace("</", "<\\/"),
                 # A film with no voice is not a film (§11.1). That holds for STORED

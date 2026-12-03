@@ -595,7 +595,10 @@ and Esc/backdrop/× just closes it.
     idea changes none of its words." An idea over 1000 characters is refused under the
     form with its length.
   - **Not prepared yet:** the memory's title and description over a **Prepare this
-    memory** button, with a one-line note that generating the soundtrack and
+    memory** button. Above the button, one closed fold-out, **Customize the idea and
+    narrator**, holds The film's idea and the Narrator select with their help lines; it
+    opens on load when the memory has a stored idea or a stored narrator for the
+    language. Under the button sits a one-line note that generating the soundtrack and
     narration runs once, on this machine, and is kept until the memory is rebuilt.
     While the background job runs, an HTMX poll shows "Composing music and
     narration…" and reloads the page the moment it finishes.
@@ -609,7 +612,8 @@ and Esc/backdrop/× just closes it.
       note id, sorted by time (a passage's start, a note's `at`; on a tie the passage
       first); passages with no time come first, in telling order, then the notes. The
       folded bar's count is all rows: passages plus notes. Passages never float as
-      bubbles. The panel keeps its hide, open and fold rules.
+      bubbles. The panel keeps its hide, open and fold rules. On the Prepare screen it
+      shows only when the memory has notes or an edited narration of the language.
     - **Scrolling:** `.feed-notes-body` is the panel's one scrolling region, with a visible
       thin scrollbar, so every row and the Add form can be reached however many rows there
       are. The title bar does not scroll. The body stays inside the panel's height limit,
@@ -702,7 +706,8 @@ and Esc/backdrop/× just closes it.
       - **Outdated:** a proposal for rows that changed reads "These words were written for
         an older narration. Ask again." It offers Dismiss and no **Use this**.
   - **Narrator:** the Prepare form and the ↻ Regenerate form each carry the select
-    **"Narrator for the next film"**, always shown, on every device. Its options:
+    **"Narrator for the next film"**, on every device (on the Prepare screen inside
+    the Customize fold-out). Its options:
     "Automatic — the app picks a voice for this memory"; a **Preset voices**
     group, one option per catalog speaker of the film's language ("<name> — <gender>,
     <register>: <note>"); and a **Saved voices** group with every saved voice not being

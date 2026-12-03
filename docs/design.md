@@ -2621,7 +2621,13 @@ one field that holds the memory's stored idea, and under it buttons that fill it
 idea a stored film of this memory used (any language, newest first), and **The memory's
 plot**, the memory's description in the film's language. A button posts nothing; the
 form does. A post without the field keeps the stored idea; an idea over 1000 characters
-is refused with its length, and nothing is stored or started. There are no fixed offsets between controls, so a wider control
+is refused with its length, and nothing is stored or started. On the **Prepare** screen
+the idea field and the narrator select sit in ONE closed fold-out, **Customize the idea
+and narrator**, above the Prepare button, so a first film starts from one button. Folded
+fields still post with the form, so a folded Prepare sends the stored idea and the stored
+narrator (Automatic when none). The fold opens on load when the memory has a stored idea
+or a stored narrator choice for the film's language, so no choice is applied unseen. The
+↻ Regenerate form is never folded. There are no fixed offsets between controls, so a wider control
 pushes the others along instead of covering them. Each control fades on its own,
 never the header as a whole, so an exporting ↓ Download stays fully visible. The
 header's empty parts pass clicks through to the film (`docs/ui.md`).
@@ -3314,7 +3320,9 @@ passage tagged "narration" (below).
 **The editor is hidden only while the film PLAYS.** Watching is the one moment a form
 over the picture is wrong; every other state wants it. So it is open on the title card
 (where you read what you already said before deciding to watch or to prepare again), on
-a pause, and on the **Prepare** screen where there is no player at all. It is hidden
+a pause, and on the **Prepare** screen when the memory already has notes or an edited
+narration of the film's language. A Prepare screen with neither has no film to tell
+better, so the panel is hidden there. It is hidden
 outright while a film is being generated, along with every other control except close
 and cancel. Bubbles frozen mid-flight stay **behind** it: context, never
 over the thing being typed into.
@@ -3328,9 +3336,9 @@ than scrolling inside itself; the sheet takes the scrollbar when there are more 
 than fit.
 
 **The panel does not belong to the player** (`web/static/feed-notes.js`). It renders on
-the **Prepare** screen too — the one where the film does not exist yet, which is exactly
-where a note is worth writing, because it is then the only thing that can steer the
-first cut. That screen has no canvas, no clock and no `feed-gl.js`, so the panel is its
+the **Prepare** screen too when notes or an edited narration already wait for the next
+build: they steer it, so they stay visible and editable. A first film is steered by
+**The film's idea** instead. That screen has no canvas, no clock and no `feed-gl.js`, so the panel is its
 own script: the player borrows it through `window.feedNotes` to float bubbles and to
 stamp a note with the moment it paused at, and everything else works without one.
 
