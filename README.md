@@ -180,6 +180,17 @@ make run-jetson   # set MAXN, build + start the stack → http://<jetson>:8000
 
 Then open `http://<jetson>:8000/upload`.
 
+**Accounts (design §3.2).** Every page needs a login. Open `/signup` and **create your
+account first, right after the first deploy with accounts**: the first account created
+takes over the library already on the device. Anyone on the network can create an
+account; each account sees only its own library, and the model choices are shared by
+all accounts. `IVMS777_REQUIRE_LOGIN=false` turns login off (one owner, as before).
+
+**Redeploys are announced.** A later `make run-jetson` builds the images, tells every
+open page that a new version is coming, waits 20 s (`UPDATE_NOTICE_S`), and only then
+restarts the containers. Pages keep what was typed on them; an upload in progress
+continues when the app is back; nobody is logged out.
+
 `make run-jetson` sets **MAXN_SUPER** (`nvpmodel -m 2 && jetson_clocks` — needs
 sudo; ~8× faster than the 25 W default), then builds and starts the containerised
 `inference` (llama-server), `models`, `worker`, and `app`. The **first** build

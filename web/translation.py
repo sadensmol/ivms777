@@ -10,6 +10,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from i18n import get_ui_language, job_stage_line, plural_form, script_catalog, translate
+from web.accounts_api import current_owner
 
 
 def _markup(text: str, params: dict[str, object], html: bool) -> Markup:
@@ -27,7 +28,7 @@ def _markup(text: str, params: dict[str, object], html: bool) -> Markup:
 def template_context(request: Request) -> dict[str, Any]:
     """The context processor of every TemplateResponse."""
     ctx = request.app.state.context
-    return translation_context(get_ui_language(ctx.conn, ctx.settings.owner_id))
+    return translation_context(get_ui_language(ctx.conn, current_owner()))
 
 
 def translation_context(language: str) -> dict[str, Any]:

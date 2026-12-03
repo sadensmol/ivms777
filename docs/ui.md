@@ -48,6 +48,20 @@ model; this file is the per-route detail. Section references point into
   it alone knows. When it is unreachable those degrade to "no model info" and every
   other field is unaffected.
 
+## Accounts and the update notice
+
+- **`/login`, `/signup`** — a login and a password, on a page with no app nav (design
+  §3.2). A refusal shows the form again with one message and keeps the typed login; a
+  wrong login and a wrong password get the same message. After a login the person lands
+  on the page they asked for, with its query (`next`). While no account exists,
+  `/signup` says the first account takes over the library already on the device.
+- **Nav** — the logged-in login name and a **Log out** button, right of the resource
+  bar. Log out ends the session and shows `/login`.
+- **Update notice** — a bar across the top of every page, the login pages too, fed by
+  `GET /api/status` every 3 s (design §13): "A new version will be applied in about
+  N s…", "Applying a new version — reconnecting…", or "A new version is running" with
+  **Reload**. It never reloads the page by itself.
+
 ## Language switch (EN / RU)
 
 Right after ⚙ sit two small buttons, **EN** and **RU**; the current language is
@@ -78,6 +92,8 @@ and Esc/backdrop/× just closes it.
   flight, otherwise not polled at all), or **Download** for one not yet fetched. A
   failed download shows the error and offers a retry; nothing else in the dialog is
   blocked by it.
+- **The choices are app-wide** (design §3.2, §4.1): a line under the title says the
+  models serve every account and that a change re-processes every account's photos.
 - **Selecting a different entry does not switch anything.** It reveals the
   consequence line — "Switching re-runs *embed, taxonomy* for **4,812 photos**"
   (the count comes from `jobs`), plus "search results will be incomplete until it
@@ -234,6 +250,16 @@ and Esc/backdrop/× just closes it.
     "… No film to delete." when there is none. When the memory has an edited narration
     (design §11.3), the text adds "Deletes your edited narration in: <Language>, …."
     (only the languages that have one). The narrator choices stay.
+  - **✕ Delete memory** (on a tribute card **✕ Delete tribute**) sits under the retell
+    text. It asks first: "Delete this memory? Its films, notes and edited narration are
+    deleted too. Its photos stay in the library." On yes it posts
+    `POST /organize/memories/{id}/delete` (the memory's stored id) through htmx, and the
+    answer reloads the page in place (`HX-Refresh`), so the grid keeps its scroll and
+    every card gets its new key; without JavaScript the answer is a redirect to the same
+    grid. A deleted tribute's person is offered again in the tribute picker. The button is
+    disabled while Rebuild memories or a Retell runs, and a delete sent meanwhile deletes
+    nothing and returns to the grid. An id that is not one of the owner's memories
+    answers 404.
   - The film rows and the retell control **refresh in place**, never with a page
     reload: while a film of that memory is being made or waits, the card's block polls
     `/organize` every 1.5 s and swaps only itself, and stops when the work ends; on a
@@ -601,7 +627,10 @@ and Esc/backdrop/× just closes it.
     idea changes none of its words." An idea over 1000 characters is refused under the
     form with its length.
   - **Not prepared yet:** the memory's title and description over a **Prepare this
-    memory** button, with a one-line note that generating the soundtrack and
+    memory** button. Above the button, one closed fold-out, **Customize the idea and
+    narrator**, holds The film's idea and the Narrator select with their help lines; it
+    opens on load when the memory has a stored idea or a stored narrator for the
+    language. Under the button sits a one-line note that generating the soundtrack and
     narration runs once, on this machine, and is kept until the memory is rebuilt.
     While the background job runs, an HTMX poll shows "Composing music and
     narration…" and reloads the page the moment it finishes.
@@ -615,7 +644,8 @@ and Esc/backdrop/× just closes it.
       note id, sorted by time (a passage's start, a note's `at`; on a tie the passage
       first); passages with no time come first, in telling order, then the notes. The
       folded bar's count is all rows: passages plus notes. Passages never float as
-      bubbles. The panel keeps its hide, open and fold rules.
+      bubbles. The panel keeps its hide, open and fold rules. On the Prepare screen it
+      shows only when the memory has notes or an edited narration of the language.
     - **Scrolling:** `.feed-notes-body` is the panel's one scrolling region, with a visible
       thin scrollbar, so every row and the Add form can be reached however many rows there
       are. The title bar does not scroll. The body stays inside the panel's height limit,
@@ -708,7 +738,8 @@ and Esc/backdrop/× just closes it.
       - **Outdated:** a proposal for rows that changed reads "These words were written for
         an older narration. Ask again." It offers Dismiss and no **Use this**.
   - **Narrator:** the Prepare form and the ↻ Regenerate form each carry the select
-    **"Narrator for the next film"**, always shown, on every device. Its options:
+    **"Narrator for the next film"**, on every device (on the Prepare screen inside
+    the Customize fold-out). Its options:
     "Automatic — the app picks a voice for this memory"; a **Preset voices**
     group, one option per catalog speaker of the film's language ("<name> — <gender>,
     <register>: <note>"); and a **Saved voices** group with every saved voice not being

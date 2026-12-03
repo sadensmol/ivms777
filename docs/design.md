@@ -29,7 +29,8 @@ API.
 
 ## 2. Non-goals (v1)
 
-- Authentication, signup, and per-user quotas. Deferred to v02; see section 3.2.
+- Per-user quotas, an admin role, password change or reset, account deletion and
+  login rate limits (§3.2). HTTPS (the app stays on plain HTTP on the LAN, §3.2b).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
 - Cloud model APIs of any kind.
@@ -234,23 +235,71 @@ else (`docs/models.md` "Model download").
 
 ### 3.2 Multi-tenancy
 
-v1 ships as a single-user product with multi-user bones. There is **no auth, no
-login, no user table, no admin role, no signup, and no quotas**. There is one
-implicit owner, and `owner_id` is a constant. Deploy it behind a private URL or
-a reverse proxy that requires a password.
+The app has **accounts**: a login and a password, kept in the same SQLite file
+(`accounts`, `account_sessions`, §6). There is no admin role and no quota: anyone
+who reaches the app can create an account, and each account sees only its own
+library.
 
-But three things are cheap now and expensive to retrofit, so they are in from
-the start:
+- **The owner is the account.** Every user-scoped row carries `owner_id`, and every
+  query filters on it. An account's id is that `owner_id`, so the split needs no new
+  column and no data move. A request works on the logged-in account; a background
+  job (a film, a memories build, a voice test, a bake) takes its account when it is
+  started, never when it runs.
+- **The first account owns the library already on the device.** Before accounts the
+  one implicit owner was `owner_id = 1` (`config.owner_id`). The first account
+  created gets id 1, so that library — photos, folders, people, faces, voices,
+  memories, films, chat and per-account settings — becomes its library and nothing
+  moves. The create-account page says so while no account exists.
+- **Login.** `/login`, `/signup`, `/static/*` and `/api/status` open without a
+  session; every other route goes through a login gate (`web/accounts_api.py`). A
+  page request without a session is sent to `/login?next=<the asked path and
+  query>`, and a login returns there, so nobody loses their place (§13.1); `next` is
+  only ever a path on this site. An HTMX call gets **401** with `HX-Redirect`, an
+  `/api/*` call **401** JSON. A wrong login and a wrong password get one and the
+  same refusal. A login is 3–32 letters, digits, `.`, `_` or `-`, unique
+  case-blind; a password has at least 8 characters and is stored as an scrypt hash
+  with its own random salt.
+- **Sessions survive a restart.** The session cookie (`ivms777_session`, HttpOnly,
+  SameSite=Lax, 30 days; not Secure, because the app runs on plain HTTP on the LAN)
+  holds a random token; the database keeps only its SHA-256. A redeploy logs nobody
+  out. Log out deletes the session row.
+- **Models are app-wide, not per account** (§4.1). Every account sees and uses the
+  same model choices, and any account may change them. The UI language (§13.2) is per
+  account; a background job writes its messages in the language of the account it
+  works for. The login pages show the language of `config.owner_id`.
+- **Long jobs belong to one account.** The device still runs one film and one
+  memories build at a time. Their progress, Cancel and "being made" show only for
+  the account that started them. Another account's request waits in line behind the
+  running job and never cancels it. The line holds one waiting job per account, in the
+  order asked; a new request of an account replaces only its own waiting job, in its
+  place, and Cancel drops only the account's own. Within one account the old behaviour
+  stays: a new prepare cancels its own running film, and its new film takes its turn
+  in the line. A cancelled film frees its page at once but keeps the device until its
+  model call ends; a Prepare sent in that gap, of any account, waits in the line, so
+  only one film ever runs and no hand-over cancels a film of another account. A job
+  that cannot start (its thread, its model client or a database read fails) is logged
+  and skipped: the next waiting job starts, and with none the slot is free, so the
+  page never shows a job that no thread runs.
+- **The voice test, the hearing of takes and the narration rephrase** run one at a
+  time per process, like the films. Each belongs to the account of its voice or
+  memory: another account sees no test of it (its page reads idle, with no words,
+  language or error), cannot cancel it, and cannot replace it — its own Generate or
+  rephrase is refused with "another account is …" until that job ends. The hearing
+  state and its Cancel answer only for the account's own voice (404 otherwise).
+- **A tribute job** (§11) belongs to the account that asked for it. One runs at a time.
+  A second Create of the same account replaces its own job; another account's Create
+  waits in line (one per account, in the order asked) and never cancels it. Progress,
+  Cancel and a failed tribute's note show and act only on the account's own job.
+- **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
+  is `config.owner_id`, exactly the single-owner app from before accounts.
 
-- `owner_id` on every user-scoped row and in every query.
+Two more things keep the multi-user bones cheap:
+
 - Photo bytes reached through a `Storage` interface (local filesystem now,
-  object storage later).
+  object storage later). Files are named by their content, so two accounts with the
+  same photo share one stored original and its thumbnails (§3.2c).
 - Inference reached through one HTTP client, so swapping the inference server
   (llama-server / vLLM) is a config change.
-
-v02 adds accounts, signup, and quotas on top of this. Because upload is already
-the only ingest path and every row is already owner-scoped, that is an additive
-change: no data migration, no rewrite of every query.
 
 ### 3.2b Getting photos in — upload
 
@@ -320,7 +369,10 @@ derived state. It removes: the folder's `uploads` rows, every photo sourced only
 from that folder, and *all* of each deleted photo's metadata — `photo_vec`,
 `caption_vec`, tags, facets, FTS row, jobs, group memberships, faces, thumbnails,
 and the stored original. A photo whose identical bytes still belong to another folder is
-kept with its faces; only that folder's `photo_sources` path is dropped. A face group
+kept with its faces; only that folder's `photo_sources` path is dropped. The stored
+original and thumbnails are named by content and shared between accounts (§3.2), so
+a deleted photo's files are removed only when no photo of ANY account still has the
+same bytes. The worker drains the outboxes of every account. A face group
 (§6) left with no face after the cascade is deleted in the same drain.
 
 A memory (§11) whose photos all lived in the deleted folder is left with no
@@ -588,9 +640,16 @@ Only catalog entries are selectable. A free-form model id is deliberately not
 offered: `cost_mb`, `dim`, and `preprocess` cannot be guessed at runtime, and each
 of the three breaks something different when wrong.
 
+**The model choices are app-wide** (§3.2): one choice per slot for the whole app,
+stored under the reserved app scope of `app_settings` (`owner_id = 0`, never an
+account). Any account may change them, and the popup says that a change applies to
+every account. The choice made before accounts (owner 1) moved to the app scope
+once, by the schema-17 migration.
+
 **A switch is a re-index, and says so before it runs.** The selection lives in
 `app_settings` (§6), owned by `app`; resolution is **stored choice → env override →
-profile default**. Confirming a switch, in one transaction:
+profile default**. A switch counts and requeues the photos of EVERY account, because
+all accounts share one search index. Confirming a switch, in one transaction:
 
 1. writes the new slot choice,
 2. rebuilds `photo_vec` when `image_embed`'s `dim` differs from the live table
@@ -659,12 +718,12 @@ source of truth").
 flowchart TB
     subgraph machine["Your machine"]
         disk[("Photos on disk<br/>sources — the app never writes here")]
-        browser["Browser<br/>/upload · /library · /photo · /organize · /voices · /feed · /chat"]
+        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>status.js: update notice banner"]
         sync["ivms777-sync CLI<br/>apply · undo · verify<br/>reads the downloaded plan document"]
     end
 
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
-        app["app · FastAPI + Jinja + HTMX<br/>UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
+        app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
         worker["worker · ingest pipeline (primary writer)<br/>facets · thumbs · taxonomy · caption · faces + face groups · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
         models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
@@ -676,6 +735,9 @@ flowchart TB
     disk -.->|user selects| browser
     browser -->|"upload: probe hashes + send new bytes"| app
     browser -->|"read UI · SSE chat"| app
+    browser -->|"login · session cookie"| app
+    browser -->|"every 3 s: GET /api/status → update notice (§13)"| app
+    notice["python -m web.notice · run by make run-jetson<br/>posts the planned update before the restart"] -->|"app scope row"| db
     browser -->|"fullscreen memory film: Edit JSON + generated audio · WebGL (NO model)"| app
     browser -->|"Organize → confirm → download ivms777-plan.json"| app
     sync -->|"verify: GET /api/plan"| app
@@ -1146,8 +1208,13 @@ The library is one SQLite file. **The full DDL — every table and index, the
   diluted by a model *guess* (§6.2). **`photo_tags`** holds the model-derived tags,
   each with a `score` (0..1) and a `source`, so the UI can show why a tag is present.
 - **`jobs`** — one row per (photo, stage): the resumable ingest queue (§8).
-- **`app_settings`** — one key/value row per owner-level setting the UI can
-  change. It holds the six model-slot choices (§4.1) and **`feed_language`** — `en`
+- **`accounts` / `account_sessions`** — the logins (login unique case-blind, scrypt
+  hash) and their sessions (SHA-256 of the cookie token, expiry); an account's id is
+  the `owner_id` of what it owns (§3.2).
+- **`app_settings`** — one key/value row per setting the UI can change. Rows of an
+  account hold its own settings; rows of the app scope (`owner_id = 0`) hold the
+  app-wide ones: the model-slot choices (§4.1) and the planned-update notice (§13).
+  The account rows hold **`feed_language`** — `en`
   (default) or `ru`, the language a film is written and narrated in (§11.1); an absent key means "use
   the env override, else the profile default", so a fresh library and an untouched
   install behave identically. `photo_vec`'s declared width follows the selected
@@ -1160,6 +1227,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   `params.person_id` (the `people` id it is about) and `params.person_name` (the name it
   was told with, kept when the person is deleted). No schema change: it is one more
   memory, so its film, notes and narration drafts cascade from it like any memory's.
+  The owner can delete one memory or tribute (§11, §13): one transaction deletes its
+  `memory_fts` row and its `groups` row, and its `group_photos`, films, notes, narrator
+  choices, idea and narration drafts cascade with it. Its photos stay in the library.
+  A memory id is never reused, so a stale page that deletes by id never hits a new
+  memory: `groups.id` has no AUTOINCREMENT, so a trigger keeps the highest deleted id in
+  `groups_id_floor`, and a new memory takes an id above it and above every live one.
 - **`memory_presentations`** — one row per memory **per language** that has been
   prepared as a film (§11.1), keyed `(group_id, language)`: the `Edit` JSON, the
   storage keys of the two generated WAVs, and the library signature it was built
@@ -2285,8 +2358,20 @@ notes and is retold like a memory; it shares the memories' `memory-<index>` key 
 **Rebuild memories never touches a tribute**: the swap, the stale signature and the
 Memories grid all leave tributes out. **Retell** of a tribute picks the person's photos
 again and writes it again as a tribute, in place; a person deleted since keeps the
-tribute's photos and the name it was told with. One tribute per person: Retell is how
-it is refreshed.
+tribute's photos and the name it was told with. One tribute per person: Retell
+refreshes it in place, and Delete removes it so the person is offered in the picker
+again and a new tribute can be created.
+
+**Deleting a memory or a tribute.** Each memory card and each tribute card has a Delete
+control (§13). After a confirmation it deletes that one memory by its stored id, never by
+its grid position, with its films, notes, edited narration, narrator choices and film
+idea; its photos stay in the library, and chat no longer finds it. The other memories
+keep their rows; because the `memory-<index>` keys are positions, the cards after it take
+the next key down, and a film being made or waiting for another memory is moved to its
+memory's new key. A film being made or waiting for the deleted memory is cancelled. Delete
+is refused while Rebuild memories or a Retell runs. A deleted tribute stays deleted; a
+deleted event or theme memory may come back on the next Rebuild memories, because a
+rebuild composes every one of them again.
 
 **Memory composition flow.** The agent decides every membership; heuristics only
 bound context. Runs only over processed photos. A tribute is built on its own branch.
@@ -2301,11 +2386,14 @@ flowchart TB
     themes --> recon
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
+    ui --> mdelete["Delete one memory (card, confirmed)<br/>its films, notes, narration go · photos stay<br/>a later rebuild may make it again"]
     tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
     tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
     tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
     tstore --> tui["/organize?by=tributes"]
+    tui --> tdelete["Delete one tribute (card, confirmed)<br/>its films, notes, narration go · photos stay"]
+    tdelete --> tstart
 ```
 
 **Cost is bounded** (§9.1's batch, offline exception): agent loops are capped and the
@@ -2621,7 +2709,13 @@ one field that holds the memory's stored idea, and under it buttons that fill it
 idea a stored film of this memory used (any language, newest first), and **The memory's
 plot**, the memory's description in the film's language. A button posts nothing; the
 form does. A post without the field keeps the stored idea; an idea over 1000 characters
-is refused with its length, and nothing is stored or started. There are no fixed offsets between controls, so a wider control
+is refused with its length, and nothing is stored or started. On the **Prepare** screen
+the idea field and the narrator select sit in ONE closed fold-out, **Customize the idea
+and narrator**, above the Prepare button, so a first film starts from one button. Folded
+fields still post with the form, so a folded Prepare sends the stored idea and the stored
+narrator (Automatic when none). The fold opens on load when the memory has a stored idea
+or a stored narrator choice for the film's language, so no choice is applied unseen. The
+↻ Regenerate form is never folded. There are no fixed offsets between controls, so a wider control
 pushes the others along instead of covering them. The header's empty parts pass clicks
 through to the film (`docs/ui.md`).
 **While the film plays, the controls leave the picture** — they are hidden, not dimmed,
@@ -3323,7 +3417,9 @@ passage tagged "narration" (below).
 **The editor is hidden only while the film PLAYS.** Watching is the one moment a form
 over the picture is wrong; every other state wants it. So it is open on the title card
 (where you read what you already said before deciding to watch or to prepare again), on
-a pause, and on the **Prepare** screen where there is no player at all. It is hidden
+a pause, and on the **Prepare** screen when the memory already has notes or an edited
+narration of the film's language. A Prepare screen with neither has no film to tell
+better, so the panel is hidden there. It is hidden
 outright while a film is being generated, along with every other control except close
 and cancel. Bubbles frozen mid-flight stay **behind** it: context, never
 over the thing being typed into.
@@ -3337,9 +3433,9 @@ than scrolling inside itself; the sheet takes the scrollbar when there are more 
 than fit.
 
 **The panel does not belong to the player** (`web/static/feed-notes.js`). It renders on
-the **Prepare** screen too — the one where the film does not exist yet, which is exactly
-where a note is worth writing, because it is then the only thing that can steer the
-first cut. That screen has no canvas, no clock and no `feed-gl.js`, so the panel is its
+the **Prepare** screen too when notes or an edited narration already wait for the next
+build: they steer it, so they stay visible and editable. A first film is steered by
+**The film's idea** instead. That screen has no canvas, no clock and no `feed-gl.js`, so the panel is its
 own script: the player borrows it through `window.feedNotes` to float bubbles and to
 stamp a note with the moment it paused at, and everything else works without one.
 
@@ -3618,8 +3714,33 @@ resource bar (RAM/CPU always, GPU and board temperatures where readable), the �
 single scrolling `<main>`
 that the six top-level links swap without re-rendering the nav. The routes:
 
+- **`/login`, `/signup`** — the only pages open without a session (§3.2): a login and
+  a password. They have no app nav. The nav of every other page shows the logged-in
+  login name and a **Log out** button. While no account exists, `/signup` says that
+  the first account takes over the library already on the device.
+- **The update notice** — one bar over every page, the login pages too.
+  `web/static/status.js` polls `GET /api/status` (`{"version", "update_at"}`, open
+  without a session) every 3 s and shows: a planned update → "A new version will be
+  applied in about N s. Your work on this page is kept."; no answer → "Applying a new
+  version — reconnecting…"; a version other than the one the page first saw → "A new
+  version is running" with a **Reload** button. **The page never reloads itself**:
+  typed text, filters and scroll stay (CLAUDE.md "never lose the user's place").
+  `make run-jetson` builds the images first, then posts the notice
+  (`python -m web.notice update --in 20`, stored in the app scope of `app_settings`),
+  waits 20 s, and only then restarts the containers. The new app clears the notice
+  on start; a notice older than 5 minutes is ignored. The version is
+  `IVMS777_VERSION` (the short git commit `make run-jetson` passes), else the app's
+  start time. An upload in progress survives the restart: when a file's request gets
+  no answer (or a 502/503/504) and `/api/status` fails too, `upload.js` shows the
+  notice, waits until the status call answers again, and sends the file again under
+  the same upload id (at most 5 outages per file). While the status call answers, the
+  failure is not an outage: the file is sent once more, then reported as a failed
+  file ("the browser could not send this file", or the proxy's status), and the
+  upload goes on — no endless retry and no notice. A refusal (any other error) is
+  reported as a failed file at once.
 - **`/upload`** — the folder list (add / delete-from-library, §3.2c), then
-  client-side hashing, transfer, and live per-stage processing progress with
+  client-side hashing, transfer, and live per-stage processing progress of the
+  account's own photos (counts, speed and failed files; never another account's) with
   per-stage **Reprocess** buttons (§8).
 - **`/library`** — infinite-scroll grid with a faceted sidebar (model tags + EXIF
   facets, apply-on-change), sort, search box, and parsed-filter chips (§9). The sidebar
@@ -3668,7 +3789,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   "(your choice)" (§11.1). Under the rows, **↻ Retell memory** says what it does:
   it rewrites the title, description and photo order, makes no film, and deletes the
   films in the languages that have one and the edited narration in the languages that
-  have one (§11.1). The film rows refresh in place — on a
+  have one (§11.1). Below it, **✕ Delete memory** (**✕ Delete tribute** on a tribute card)
+  deletes the memory after a confirmation that says its films, notes and edited narration
+  go and its photos stay (`POST /organize/memories/{id}/delete`, by stored id, §11). It is
+  disabled while Rebuild memories or a Retell runs. The page then reloads in place, so the
+  grid keeps its scroll and every card gets its new key. The film rows refresh in place — on a
   return from `/feed` restored from bfcache, and by polling while a film of that memory
   is being made or waits. There is no page reload, so the grid keeps its scroll, its
   controls and its expanded notes.

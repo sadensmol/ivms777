@@ -94,12 +94,12 @@ def test_the_caption_vector_pass_names_the_selected_text_embedder(ctx, monkeypat
     # the env fallback, and its family decides the task prefix
     # (`embedding/caption_text.py`), so a stale name prefixes documents for a model
     # the service is not running.
-    from db.settings import set_setting
+    from db.settings import APP_SCOPE, set_setting
     from ingest import pipeline
 
     pid = _uploaded_photo(ctx)
     ctx.conn.execute("UPDATE photos SET caption = 'a cat on a sofa' WHERE id = ?", (pid,))
-    set_setting(ctx.conn, ctx.settings.owner_id, "model_slot.text_embed", "qwen3-embed-0.6b")
+    set_setting(ctx.conn, APP_SCOPE, "model_slot.text_embed", "qwen3-embed-0.6b")
     named: list[str] = []
     monkeypatch.setattr(
         pipeline, "backfill_caption_vectors",

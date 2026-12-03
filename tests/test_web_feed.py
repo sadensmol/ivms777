@@ -745,9 +745,9 @@ def test_a_photo_outside_a_memory_shows_no_notes(client):
 
 
 def test_notes_are_offered_before_the_film_exists(client):
-    # The Prepare screen is where notes are most worth writing — there is no film yet,
-    # so they are the only thing that can steer the first cut (§11.3). While the panel
-    # lived inside the player it simply was not there.
+    # Notes already on a memory steer its first cut (§11.3), so the Prepare screen keeps
+    # the panel for them. While the panel lived inside the player it simply was not there.
+    client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
     body = client.get("/feed/memory-0").text          # never prepared
     assert 'id="notes-panel"' in body
     assert "feed-notes.js" in body
@@ -763,10 +763,11 @@ def test_notes_written_before_the_first_cut_survive_to_it(client):
 
 
 def test_the_panel_starts_open_without_a_player_and_hidden_with_one(client):
-    import re
-
-    unprepared = client.get("/feed/memory-0").text
-    assert re.search(r'id="notes-panel"\s*\n?\s*>', unprepared), "should not be hidden"
+    client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
+    tree = _Tree()
+    tree.feed(client.get("/feed/memory-0").text)
+    panel = _element(tree.root, "notes-panel")
+    assert panel is not None and "hidden" not in panel["attrs"], "should not be hidden"
     _prepare(client)
     assert 'hidden' in client.get("/feed/memory-0").text
 
@@ -815,6 +816,7 @@ def test_the_controls_come_back_once_the_film_is_ready(client):
 def test_the_notes_sheet_can_be_folded_out_of_the_way(client):
     # It sits over the memory's own description on the Prepare screen, and covering the
     # thing you are writing notes ABOUT is not a trade worth making (§11.3).
+    client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
     body = client.get("/feed/memory-0").text
     assert 'id="notes-toggle"' in body
     assert 'id="notes-body"' in body
@@ -824,6 +826,7 @@ def test_the_notes_sheet_can_be_folded_out_of_the_way(client):
 def test_the_sheet_starts_folded(client):
     # The first thing anyone wants on opening a film is to look at it, not to be handed
     # a form. The unfolded state is only remembered once the viewer asks for it.
+    client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
     body = client.get("/feed/memory-0").text
     assert "stored !== '0'" not in body          # the rule lives in JS, not the page
     assert 'aria-expanded="true"' in body        # markup default; JS folds on load
@@ -1860,6 +1863,18 @@ def test_retell_names_the_edited_narration_it_deletes(client):
     _change(client, 0, "Other words.", _film_rows(client))
     assert ("Makes no film. Deletes the films in: English. "
             "Deletes your edited narration in: English.") in client.get(GRID).text
+
+
+def _element(node: dict, element_id: str) -> dict | None:
+    """The element of a `_Tree` with this id, or None."""
+    for child in node["children"]:
+        if isinstance(child, dict):
+            if child["attrs"].get("id") == element_id:
+                return child
+            found = _element(child, element_id)
+            if found is not None:
+                return found
+    return None
 
 
 class _Tree(HTMLParser):
