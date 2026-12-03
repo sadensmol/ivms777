@@ -133,34 +133,43 @@ def receive(
     local = originals.local_path(key)
     facts = read_exif(local) if local is not None else None
     now = _now()
-    cursor = conn.execute(
-        "INSERT INTO photos(owner_id, content_hash, storage_key, bytes, width, height,"
-        " shot_at, camera, lens, gps_lat, gps_lon, exif_json, created_at, updated_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            owner_id, digest, key, len(data),
-            facts.width if facts else None,
-            facts.height if facts else None,
-            facts.shot_at if facts else None,
-            facts.camera if facts else None,
-            facts.lens if facts else None,
-            facts.gps_lat if facts else None,
-            facts.gps_lon if facts else None,
-            json.dumps(facts.raw) if facts else None,
-            now, now,
-        ),
-    )
-    photo_id = int(cursor.lastrowid)
-    if facts is not None:
-        store_facets(
-            conn, photo_id, derive_facets(facts, width=facts.width, height=facts.height)
+    # One write lock for the photo, its facets, source and jobs. As separate autocommits
+    # each upload thread queued for the lock ~10 times, and under a burst of uploads one
+    # of those waits outlasted the busy timeout ("database is locked").
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cursor = conn.execute(
+            "INSERT INTO photos(owner_id, content_hash, storage_key, bytes, width, height,"
+            " shot_at, camera, lens, gps_lat, gps_lon, exif_json, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                owner_id, digest, key, len(data),
+                facts.width if facts else None,
+                facts.height if facts else None,
+                facts.shot_at if facts else None,
+                facts.camera if facts else None,
+                facts.lens if facts else None,
+                facts.gps_lat if facts else None,
+                facts.gps_lon if facts else None,
+                json.dumps(facts.raw) if facts else None,
+                now, now,
+            ),
         )
-    added = _add_source(conn, photo_id, upload_id, rel_path, mtime)
-    enqueue(conn, photo_id, "thumbnail")
-    enqueue(conn, photo_id, "embed")
-    enqueue(conn, photo_id, "taxonomy")
-    enqueue(conn, photo_id, "caption")
-    enqueue(conn, photo_id, "caption_embed")
+        photo_id = int(cursor.lastrowid)
+        if facts is not None:
+            store_facets(
+                conn, photo_id, derive_facets(facts, width=facts.width, height=facts.height)
+            )
+        added = _add_source(conn, photo_id, upload_id, rel_path, mtime)
+        enqueue(conn, photo_id, "thumbnail")
+        enqueue(conn, photo_id, "embed")
+        enqueue(conn, photo_id, "taxonomy")
+        enqueue(conn, photo_id, "caption")
+        enqueue(conn, photo_id, "caption_embed")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
     return ReceiveResult(
         photo_id=photo_id, content_hash=digest, created=True, source_added=added
     )
