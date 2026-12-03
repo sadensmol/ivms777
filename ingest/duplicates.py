@@ -10,6 +10,7 @@ import hashlib
 import io
 import logging
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 
@@ -17,7 +18,7 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 from db.settings import get_setting, set_setting
-from embedding.store import read_vectors
+from embedding.store import read_vector
 from ingest.thumbs import thumb_key
 from storage.base import Storage
 
@@ -27,6 +28,8 @@ HASH_BITS = 64
 _HASH_EDGE = 8
 _SAMPLE_EDGE = 32
 _SIGNATURE_KEY = "duplicates_signature"
+# Photos per numpy block of the grouping: a 256 x 10 000 hash matrix is ~20 MB.
+_BLOCK = 256
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -105,24 +108,14 @@ def regroup_duplicates(conn: sqlite3.Connection, owner_id: int, rule: DuplicateR
         return False
 
     ordered = sorted(rows, key=lambda row: (-row["pixels"], -row["size"], row["id"]))
-    hashes = np.array([int(row["phash"], 16) for row in ordered], dtype=np.uint64)
-    vectors = _unit_vectors(conn, [int(row["id"]) for row in ordered if row["id"] in embedded])
-    mains: list[int] = []
-    main_of: dict[int, int] = {}
-    for position, row in enumerate(ordered):
-        photo_id = int(row["id"])
-        distances = np.bitwise_count(hashes[mains] ^ hashes[position]) if mains else []
-        for main_position, distance in zip(mains, distances, strict=True):
-            main_id = int(ordered[main_position]["id"])
-            if distance > rule.phash_max:
-                continue
-            if (photo_id in vectors and main_id in vectors
-                    and float(vectors[photo_id] @ vectors[main_id]) < rule.image_min):
-                continue
-            main_of[photo_id] = main_id
-            break
-        else:
-            mains.append(position)
+    vectors = _UnitVectors(conn, embedded)
+    main_of = _assign_mains(
+        np.array([int(row["phash"], 16) for row in ordered], dtype=np.uint64),
+        [int(row["id"]) for row in ordered],
+        lambda photo_id, main_id: _alike(
+            vectors.get(photo_id), vectors.get(main_id), rule.image_min),
+        rule.phash_max,
+    )
 
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -150,14 +143,70 @@ def _embedded_ids(conn: sqlite3.Connection, ids: list[int]) -> set[int]:
             if int(row["rowid"]) in owned}
 
 
-def _unit_vectors(conn: sqlite3.Connection, ids: list[int]) -> dict[int, np.ndarray]:
-    result: dict[int, np.ndarray] = {}
-    for photo_id, raw in read_vectors(conn, ids).items():
-        vector = np.asarray(raw, dtype=np.float64)
-        norm = float(np.linalg.norm(vector))
-        if norm > 0:
-            result[int(photo_id)] = vector / norm
-    return result
+def _assign_mains(
+    hashes: np.ndarray,
+    ids: list[int],
+    alike: Callable[[int, int], bool],
+    phash_max: int,
+) -> dict[int, int]:
+    """The greedy grouping: walk the photos in main-photo order; each joins the first
+    main photo that is hash-close and `alike`, else becomes a main photo. Returns
+    member id -> main id.
+
+    It works in blocks so numpy does the hash comparisons: one matrix of the block
+    against the main photos before it, one of the block against itself. A photo close
+    to none of them is a main photo at once; only the few close ones are checked one
+    by one, so the Python work is small even when every photo is a main photo."""
+    main_hashes = np.empty(len(ids), dtype=np.uint64)
+    main_ids: list[int] = []
+    main_of: dict[int, int] = {}
+    for start in range(0, len(ids), _BLOCK):
+        block = hashes[start:start + _BLOCK]
+        before = len(main_ids)
+        prior = np.bitwise_count(block[:, None] ^ main_hashes[None, :before]) <= phash_max
+        inner = np.bitwise_count(block[:, None] ^ block[None, :]) <= phash_max
+        needs_check = prior.any(axis=1) | np.tril(inner, k=-1).any(axis=1)
+        block_mains: list[int] = []
+        for offset, photo_id in enumerate(ids[start:start + _BLOCK]):
+            main_id = None
+            if needs_check[offset]:
+                candidates = [main_ids[index] for index in np.flatnonzero(prior[offset])]
+                candidates += [ids[start + other] for other in block_mains if inner[offset, other]]
+                main_id = next((main for main in candidates if alike(photo_id, main)), None)
+            if main_id is None:
+                main_ids.append(photo_id)
+                block_mains.append(offset)
+                main_hashes[len(main_ids) - 1] = block[offset]
+            else:
+                main_of[photo_id] = main_id
+    return main_of
+
+
+class _UnitVectors:
+    """The image vectors of embedded photos, read one at a time and only when asked:
+    the grouping needs them only for hash-close pairs."""
+
+    def __init__(self, conn: sqlite3.Connection, embedded: set[int]) -> None:
+        self._conn = conn
+        self._embedded = embedded
+        self._cache: dict[int, np.ndarray | None] = {}
+
+    def get(self, photo_id: int) -> np.ndarray | None:
+        if photo_id not in self._embedded:
+            return None
+        if photo_id not in self._cache:
+            raw = read_vector(self._conn, photo_id)
+            vector = np.asarray(raw, dtype=np.float64) if raw is not None else None
+            norm = float(np.linalg.norm(vector)) if vector is not None else 0.0
+            self._cache[photo_id] = vector / norm if vector is not None and norm > 0 else None
+        return self._cache[photo_id]
+
+
+def _alike(first: np.ndarray | None, second: np.ndarray | None, image_min: float) -> bool:
+    """The image check of a hash-close pair: it applies only when both are embedded."""
+    if first is None or second is None:
+        return True
+    return float(first @ second) >= image_min
 
 
 def _signature(rows: list[sqlite3.Row], embedded: set[int], rule: DuplicateRule) -> str:
