@@ -347,3 +347,49 @@ def test_an_incomplete_telling_answer_is_logged_without_a_traceback(caplog, answ
     assert len(incomplete) == 1, [record.getMessage() for record in errors]
     assert all(record.exc_info is None for record in errors)
     assert story.narration == ""
+
+
+# --- the dressing call keeps room for its answer too (verify round 2) -----------------------
+
+WIDE_CONTEXT = 8192
+HUGE_IDEA = LONG_IDEA * 3
+
+
+class QuarterCountingClient(FakeClient):
+    """A server whose tokenizer counts one token per four characters."""
+
+    def text_tokens(self, text: str) -> int:
+        return -(-len(text) // 4)
+
+
+def test_the_dressing_prompt_with_a_long_idea_fits_by_the_servers_count():
+    client = QuarterCountingClient()
+
+    tell(client, context_tokens=CONTEXT, idea=LONG_IDEA)
+
+    dressing = client.prompts_of("dress")
+    assert dressing, [name for name, _ in client.calls]
+    for prompt in dressing:
+        assert client.text_tokens(prompt) + ANSWER_ROOM <= CONTEXT
+
+
+def test_the_dressing_prompt_with_a_long_idea_fits_by_the_estimate_without_a_count():
+    client = FakeClient()
+
+    tell(client, context_tokens=WIDE_CONTEXT, idea=HUGE_IDEA)
+
+    dressing = client.prompts_of("dress")
+    assert dressing, [name for name, _ in client.calls]
+    for prompt in dressing:
+        assert estimated_tokens(prompt) + ANSWER_ROOM <= WIDE_CONTEXT
+
+
+def test_no_dressing_call_is_sent_when_its_prompt_cannot_fit():
+    client = QuarterCountingClient()
+    context = ANSWER_ROOM + 1000
+
+    story = tell(client, context_tokens=context)
+
+    assert client.prompts_of("tell"), [name for name, _ in client.calls]
+    assert client.prompts_of("dress") == []
+    assert story.narration
