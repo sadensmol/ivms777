@@ -138,9 +138,16 @@ def _delete_photo(
     ).fetchone()
     if row is None:
         return
-    originals.delete(row["storage_key"])
-    for px in (grid_px, detail_px):
-        derived.delete(thumb_key(row["content_hash"], px))
+    # Files are named by their content, so the same photo in another account shares
+    # them (§3.2c): they go only with the last photo that has these bytes.
+    shared = conn.execute(
+        "SELECT 1 FROM photos WHERE content_hash = ? AND id != ? LIMIT 1",
+        (row["content_hash"], photo_id),
+    ).fetchone()
+    if shared is None:
+        originals.delete(row["storage_key"])
+        for px in (grid_px, detail_px):
+            derived.delete(thumb_key(row["content_hash"], px))
     # Virtual tables carry no foreign key, so clear them by rowid explicitly.
     conn.execute("DELETE FROM photo_vec WHERE rowid = ?", (photo_id,))
     conn.execute("DELETE FROM photo_fts WHERE rowid = ?", (photo_id,))

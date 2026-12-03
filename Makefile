@@ -59,6 +59,10 @@ LLAMA_CTX    ?= 32768
 JETSON_COMPOSE       := -f compose.yaml -f compose.jetson.yaml
 JETSON_CAPTION_MODEL ?= gemma4-E2B
 JETSON_PLANNER_MODEL ?= gemma4-E2B
+# The running build that every page's update notice compares (§13), and how long open
+# pages see "a new version will be applied" before the restart.
+JETSON_VERSION       ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+UPDATE_NOTICE_S      ?= 20
 
 # The models service's port, for the same reason.
 MODELS_PORT  ?= 9100
@@ -191,7 +195,20 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	@echo "  models     : gemma4-E2B on an sm_87 cu132 llama-server the models container SPAWNS (text + vision, GPU); SigLIP + nomic in-process · caption=$(JETSON_CAPTION_MODEL) planner=$(JETSON_PLANNER_MODEL)"; \
 	 IVMS777_CAPTION_MODEL="$(JETSON_CAPTION_MODEL)" \
 	 IVMS777_PLANNER_MODEL="$(JETSON_PLANNER_MODEL)" \
-	 docker compose $(JETSON_COMPOSE) up --build -d
+	 IVMS777_VERSION="$(JETSON_VERSION)" \
+	 docker compose $(JETSON_COMPOSE) build
+	@# Tell every open page a new version is coming, then give it time to show (§13):
+	@# sessions and uploads live in the database, so nobody is logged out or loses work.
+	@if docker compose $(JETSON_COMPOSE) ps --status running --services 2>/dev/null | grep -qx app; then \
+	  docker compose $(JETSON_COMPOSE) exec -T app uv run --no-sync python -m web.notice update --in $(UPDATE_NOTICE_S) \
+	    && echo "  notice     : open pages told; restarting in $(UPDATE_NOTICE_S) s" \
+	    && sleep $(UPDATE_NOTICE_S) \
+	    || echo "  notice     : not posted (the running app is older than the notice command)"; \
+	 fi
+	@IVMS777_CAPTION_MODEL="$(JETSON_CAPTION_MODEL)" \
+	 IVMS777_PLANNER_MODEL="$(JETSON_PLANNER_MODEL)" \
+	 IVMS777_VERSION="$(JETSON_VERSION)" \
+	 docker compose $(JETSON_COMPOSE) up -d
 	@echo "  waiting for the models service (first build compiles cu132 llama.cpp — slow once, then cached)…"
 	@for i in $$(seq 1 120); do \
 	  docker compose $(JETSON_COMPOSE) exec -T models curl -sf http://localhost:9000/models >/dev/null 2>&1 && break; sleep 3; done

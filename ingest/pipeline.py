@@ -19,7 +19,7 @@ backend never blocks the light stage (§8, stages are independent):
 
 import logging
 
-from feed.saved_voices import process_voice_deletions
+from feed.saved_voices import process_all_voice_deletions
 from ingest.caption import (
     backfill_caption_embeds,
     backfill_caption_vectors,
@@ -62,12 +62,14 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
     # Group 1 — no GPU, no inference backend. Makes photos visible in the library.
     backfill_thumbnails(conn)
     backfill_place_facets(conn)
-    process_folder_deletions(
-        conn, context.originals, context.derived, settings.owner_id,
-        settings.thumb_grid_px, settings.thumb_detail_px,
-    )
+    # The outboxes hold the rows of every account (§3.2).
+    for (owner_id,) in conn.execute("SELECT DISTINCT owner_id FROM folder_deletions").fetchall():
+        process_folder_deletions(
+            conn, context.originals, context.derived, owner_id,
+            settings.thumb_grid_px, settings.thumb_detail_px,
+        )
     # The saved-voice deletion outbox (D33). Never raises for one row (it logs it).
-    process_voice_deletions(conn, context.voices, settings.owner_id)
+    process_all_voice_deletions(conn, context.voices)
     drain(conn, {
         "thumbnail": thumbnail_handler(
             context.originals, context.derived,
@@ -104,14 +106,15 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
             return
 
     # Group 2a' — near-duplicate stacks (§6.3): no model, only the stored vectors, so it
-    # runs as soon as embedding is done and before the slow captions. An error is logged
-    # and never fails the pass.
-    try:
-        stack_params = params_from(settings)
-        if stacking_due(conn, settings.owner_id, stack_params):
-            run_stacking(conn, settings.owner_id, stack_params)
-    except Exception:
-        logger.exception("stacking deferred this pass")
+    # runs as soon as embedding is done and before the slow captions. Each account's
+    # library has its own stacks (§3.2). An error is logged and never fails the pass.
+    stack_params = params_from(settings)
+    for (owner_id,) in conn.execute("SELECT DISTINCT owner_id FROM photos").fetchall():
+        try:
+            if stacking_due(conn, owner_id, stack_params):
+                run_stacking(conn, owner_id, stack_params)
+        except Exception:
+            logger.exception("stacking for owner %s deferred this pass", owner_id)
 
     # Group 2b — caption stage, ONLY if pending. Detached from the model coordinator
     # (design §5.1, plan 15 task 3): captioning runs inside the `models` service,

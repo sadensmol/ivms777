@@ -30,6 +30,7 @@ from ingest.stacks import (
     stack_of_photo,
     stacking_due,
 )
+from web.accounts_api import current_owner
 from web.deps import AppContext
 
 StackAction = Callable[[sqlite3.Connection, int, int], None]
@@ -44,14 +45,14 @@ def register(
         ctx = context()
         return templates.TemplateResponse(
             request, "_stack_job.html",
-            {"stack_job": job_status(ctx.conn, ctx.settings.owner_id)},
+            {"stack_job": job_status(ctx.conn, current_owner())},
         )
 
     def _card(request: Request, stack_id: int, status_code: int = 200) -> HTMLResponse:
         ctx = context()
         return templates.TemplateResponse(
             request, "_stack_card.html",
-            {"stack": get_stack(ctx.conn, ctx.settings.owner_id, stack_id),
+            {"stack": get_stack(ctx.conn, current_owner(), stack_id),
              "stack_id": stack_id},
             status_code=status_code,
         )
@@ -59,7 +60,7 @@ def register(
     def _act(request: Request, stack_id: int, photo_id: int, action: StackAction) -> HTMLResponse:
         # `stack_id` is only the card the page shows; a run may have renumbered it.
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         stack = stack_of_photo(ctx.conn, owner_id, photo_id)
         if stack is None:
             return _card(request, stack_id, status_code=404)
@@ -73,7 +74,7 @@ def register(
     @app.get("/stacks", response_class=HTMLResponse)
     def stacks_page(request: Request) -> HTMLResponse:
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         return templates.TemplateResponse(
             request, "stacks.html",
             {"stacks": list_stacks(ctx.conn, owner_id),
@@ -87,7 +88,7 @@ def register(
     @app.post("/stacks/run", response_class=HTMLResponse)
     def stacks_run(request: Request) -> HTMLResponse:
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         request_run(ctx.conn, owner_id)
         if ctx.settings.inline_drain:
             # No worker in a single-process run: run the queued job on a thread of its own,
@@ -104,7 +105,7 @@ def register(
     @app.post("/stacks/cancel", response_class=HTMLResponse)
     def stacks_cancel(request: Request) -> HTMLResponse:
         ctx = context()
-        request_cancel(ctx.conn, ctx.settings.owner_id)
+        request_cancel(ctx.conn, current_owner())
         return _job_line(request)
 
     @app.post("/stacks/{stack_id}/cover", response_class=HTMLResponse)

@@ -5,7 +5,9 @@ from pathlib import Path
 import sqlite_vec
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
+# The first version with accounts: model choices moved from owner 1 to the app scope.
+_ACCOUNTS_VERSION = 17
 
 
 class SchemaTooOldError(RuntimeError):
@@ -115,6 +117,8 @@ def _migrate_locked(conn: sqlite3.Connection) -> None:
     if legacy_faces:
         _move_legacy_faces_to_people(conn)
     _backfill_memory_fts(conn)
+    if 0 < version < _ACCOUNTS_VERSION:
+        _move_model_slots_to_app_scope(conn)
     for table in ("saved_voices", "face_groups", "faces"):
         broken = conn.execute(f"PRAGMA foreign_key_check({table})").fetchall()
         if broken:
@@ -122,6 +126,18 @@ def _migrate_locked(conn: sqlite3.Connection) -> None:
                 f"migration left {len(broken)} rows of {table} with a broken foreign key"
             )
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _move_model_slots_to_app_scope(conn: sqlite3.Connection) -> None:
+    """Models are app-wide since accounts (§4.1): the choice the single owner made
+    before them becomes every account's choice."""
+    from db.settings import APP_SCOPE
+
+    conn.execute(
+        "UPDATE OR IGNORE app_settings SET owner_id = ? WHERE owner_id = 1 AND key LIKE 'model_slot.%'",
+        (APP_SCOPE,),
+    )
+    conn.execute("DELETE FROM app_settings WHERE owner_id = 1 AND key LIKE 'model_slot.%'")
 
 
 def _statements(script: str) -> list[str]:

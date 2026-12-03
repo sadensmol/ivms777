@@ -131,7 +131,15 @@ class Settings(BaseSettings):
     # backend. `app`/`worker` reach every model/LLM through `build_models_client()`.
     models_base_url: str | None = None
 
+    # The one owner when login is off, and the owner of the library that existed
+    # before accounts (the first account gets this id, §3.2).
     owner_id: int = 1
+    # Every page and API needs a logged-in account (§3.2). False keeps the
+    # single-owner app: no login, every request is `owner_id`.
+    require_login: bool = True
+    # The running build, shown by the update notice (§13). `make run-jetson` sets the
+    # short git commit; unset, the app's start time stands in for it.
+    version: str | None = None
     thumb_grid_px: int = 320
     thumb_detail_px: int = 1600
     page_size: int = Field(default=100, ge=1, le=500)
