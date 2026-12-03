@@ -2756,7 +2756,7 @@ flowchart TB
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3256,14 +3256,19 @@ again after each cut, until it fits.
 - The title, the notes, the directions and the cast list are never cut: the notes are
   the viewer's own words.
 
-When even the floor length (one short line each) does not fit, **no call is sent** and
-one error line names the prompt's tokens and the context — a prompt with no room for
-its answer is never sent. Unsent, the telling call leaves no story; the dressing call
-leaves the told story standing, each sentence on its own photograph, with no title
-cards and no cast, as after a failed call. A dressing prompt for a three-photograph
-memory is ~6 500 characters, ~2 180 tokens by the estimate, so on a 4096 context it
-fits only when the server counts it lower than that; by the estimate alone it is not
-sent.
+When even the floor length (one short line each) does not fit:
+
+- **Tell the story** is **not sent**, whichever way it was counted, and one error line
+  names the prompt's tokens and the context. Its answer IS the story and needs its full
+  room; sending it with less is how the answer was cut mid-JSON. Unsent, there is no
+  story.
+- **Dress it** is **not sent when the server counted it** over the room: one error
+  line, and the told story stands, each sentence on its own photograph, with no title
+  cards and no cast, as after a failed call. When only the ESTIMATE puts it over, it is
+  **sent anyway** with a warning: the estimate errs high and this answer is short
+  (numbers and a few cards). A dressing prompt for a three-photograph memory is ~6 500
+  characters, ~2 180 tokens by the estimate, so refusing on the estimate would leave
+  every memory on a 4096 context undressed whenever the server cannot count.
 
 **A CUT ANSWER IS NAMED, NOT PARSED.** When the server stops an answer at its token
 limit (`finish_reason = "length"`), the models service logs a warning with the model,
