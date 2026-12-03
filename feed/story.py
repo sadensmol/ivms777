@@ -618,7 +618,7 @@ def _fitted(client, prompt_with: Callable[[Sequence[str]], str], texts: list[str
             return prompt
     logger.error(
         "the story prompt is %d tokens against a %d-token context with %d kept for the "
-        "answer, and nothing more can be cut: no story is asked for",
+        "answer, and nothing more can be cut: it is not sent",
         tokens, context_tokens, RESERVED_TOKENS,
     )
     return None
@@ -664,7 +664,8 @@ def _token_counter(client) -> Callable[[str], int]:
                 if type(tokens) is int and tokens > 0:
                     return tokens
                 server = None
-        return _estimated_tokens(text)
+        # Rounded UP: a whole-token estimate must never round a prompt under the room.
+        return math.ceil(len(text) / CHARS_PER_TOKEN)
 
     return count
 
@@ -1110,22 +1111,27 @@ def _attempt(client, model, title, description, edit, shots, language, digest=""
              notes="", directions="", speakers="", *, insist: bool,
              context_tokens: int | None = None,
              told: list[str] | None = None, idea: str = "") -> Story:
-    prompt = _prompt(title, description, edit, shots, language, digest, notes,
+    prompt = _prompt(client, title, description, edit, shots, language, digest, notes,
                      directions, speakers, insist=insist,
                      context_tokens=context_tokens, told=told, idea=idea)
-    try:
-        raw = client.text_complete(
-            model,
-            [{"role": "user", "content": prompt}],
-            json_schema=(STORY_SCHEMA | {"required": [*STORY_SCHEMA["required"], "music_asked"]}
-                         if idea else STORY_SCHEMA),
-            temperature=0.8,
-            max_tokens=MAX_OUTPUT_TOKENS,
-        )
-        payload = _loads(raw)
-    except Exception:  # a wordless film beats no film
-        logger.exception("story pass failed; falling back to a wordless film")
-        payload = {}
+    # No prompt: it cannot fit with room for its answer, and `_fitted` said so. The told
+    # story then stands without cards or a cast, as for a failed call.
+    payload = {}
+    if prompt is not None:
+        try:
+            raw = client.text_complete(
+                model,
+                [{"role": "user", "content": prompt}],
+                json_schema=(STORY_SCHEMA
+                             | {"required": [*STORY_SCHEMA["required"], "music_asked"]}
+                             if idea else STORY_SCHEMA),
+                temperature=0.8,
+                max_tokens=MAX_OUTPUT_TOKENS,
+            )
+            payload = _loads(raw)
+        except Exception:  # a wordless film beats no film
+            logger.exception("story pass failed; falling back to a wordless film")
+            payload = {}
     if not isinstance(payload, dict):
         payload = {}
     script, voices, matched = _script(payload.get("script"), len(edit.shots), told)
@@ -1334,37 +1340,30 @@ def _listing(texts: list[str], shot_count: int, cap: int | None) -> str:
 
 
 def _prompt(
-    title: str, description: str, edit: Edit, shots: list[str] | None, language: str,
-    digest: str = "", notes: str = "", directions: str = "", speakers: str = "",
-    *, insist: bool = False, context_tokens: int | None = None,
+    client, title: str, description: str, edit: Edit, shots: list[str] | None,
+    language: str, digest: str = "", notes: str = "", directions: str = "",
+    speakers: str = "", *, insist: bool = False, context_tokens: int | None = None,
     told: list[str] | None = None, idea: str = "",
-) -> str:
-    """The story prompt, CUT TO FIT the server's context (§11.1).
+) -> str | None:
+    """The story prompt, CUT TO FIT the server's context (§11.1), or None when even the
+    shortest form leaves no room for the answer.
 
-    Assembled twice on purpose: once with no listing at all, to measure what the fixed
-    instructions, the notes and the digest already cost, and again with the listing
-    given whatever room is left. Guessing that share in advance would either waste
-    context or overrun it, and an overrun costs the whole call.
+    The description, the idea, the digest, each photograph's brief and each told
+    sentence can be clipped, to one shared length; the title, the notes, the directions
+    and the cast list cannot. Numbering is the contract, so a brief or a sentence is
+    clipped, never dropped.
     """
     texts = shots or [shot.line for shot in edit.shots]
-    fixed = _assemble(title, description, edit, language, digest, notes, directions,
-                      speakers, listing="", insist=insist, told=told, idea=idea)
-    cap = brief_chars(len(edit.shots), len(fixed), context_tokens)
-    listing = _listing(texts, len(edit.shots), cap)
-    prompt = _assemble(title, description, edit, language, digest, notes, directions,
-                       speakers, listing=listing, insist=insist, told=told, idea=idea)
-    if context_tokens and _estimated_tokens(prompt) + RESERVED_TOKENS > context_tokens:
-        # Nothing left to cut: the instructions, the notes and one floor-width line per
-        # photograph already fill the context. Say so — if the server does reject this,
-        # the film fails for want of narration, and that reads as a broken feature
-        # unless the log says otherwise. The estimate is deliberately pessimistic, so
-        # this is a warning about a risk, not a prediction of a failure.
-        logger.warning(
-            "the story prompt is ~%d estimated tokens against a %d-token context and "
-            "may be rejected: this memory has too many photographs for this context",
-            _estimated_tokens(prompt), context_tokens,
-        )
-    return prompt
+    briefs = [texts[index] if index < len(texts) else "" for index in range(len(edit.shots))]
+
+    def prompt_with(cuttable: Sequence[str]) -> str:
+        description, idea, digest, *rest = cuttable
+        return _assemble(title, description, edit, language, digest, notes, directions,
+                         speakers, listing=_listing(rest[:len(briefs)], len(briefs), None),
+                         insist=insist, told=rest[len(briefs):], idea=idea)
+
+    return _fitted(client, prompt_with, [description, idea, digest, *briefs, *(told or [])],
+                   context_tokens)
 
 
 def _estimated_tokens(text: str) -> int:
