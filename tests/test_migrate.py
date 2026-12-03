@@ -84,7 +84,7 @@ V15_FACES_ROWS = ((11, 5), (13, 5), (14, 6), (17, 8))
 def _v15_db(tmp_path, *, with_faces: bool = True):
     from tests.factories import add_photo
 
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION >= 16
     conn = connect(tmp_path / "v15.db")
     migrate(conn)
     conn.execute("PRAGMA foreign_keys=OFF")
@@ -138,20 +138,20 @@ def _parents(conn, table: str, column: str) -> set[str]:
 
 
 def test_schema_16_has_people_and_links_voices_and_face_groups_to_them(tmp_path):
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION >= 16
     conn = connect(tmp_path / "fresh.db")
     migrate(conn)
 
     people = {r["name"] for r in conn.execute("PRAGMA table_info(people)")}
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert {"id", "owner_id", "name", "created_at", "updated_at"} <= people
     assert _parents(conn, "saved_voices", "person_id") == {"people"}
     assert _parents(conn, "face_groups", "person_id") == {"people"}
 
 
 def test_a_person_name_is_unique_per_owner(tmp_path):
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION >= 16
     conn = connect(tmp_path / "fresh.db")
     migrate(conn)
     insert = "INSERT INTO people(owner_id, name, created_at) VALUES (?, ?, ?)"

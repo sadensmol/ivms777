@@ -23,6 +23,7 @@ _STAMP = "%Y-%m-%dT%H:%M:%SZ"
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ShareLink:
     id: int
+    owner_id: int
     token: str
     kind: str
     group_id: int | None
@@ -60,7 +61,7 @@ class ShareExpiryInPast(ShareError):
 
 
 _SELECT = (
-    "SELECT l.id, l.token, l.kind, l.group_id, l.show_names, l.created_at, l.expires_at,"
+    "SELECT l.id, l.owner_id, l.token, l.kind, l.group_id, l.show_names, l.created_at, l.expires_at,"
     " CASE WHEN l.kind = 'memory' THEN g.name ELSE l.title END AS title,"
     " CASE WHEN l.kind = 'memory' THEN COALESCE(g.description, '') ELSE l.description END"
     " AS description"
@@ -83,6 +84,7 @@ def _expires_at(expires_on: date | None, now: datetime) -> str | None:
 def _to_link(row: sqlite3.Row) -> ShareLink:
     return ShareLink(
         id=int(row["id"]),
+        owner_id=int(row["owner_id"]),
         token=row["token"],
         kind=row["kind"],
         group_id=row["group_id"],

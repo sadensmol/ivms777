@@ -36,6 +36,7 @@ from feed.language import LANGUAGES as FILM_LANGUAGES
 from feed.store import Presentation, read_presentation
 from i18n import UserMessage, get_ui_language
 from ingest.thumbs import thumb_key
+from web.accounts_api import current_owner, working_for
 from web.deps import AppContext
 
 VIEWER_HEADERS = {
@@ -104,7 +105,7 @@ def register(
         ctx = context()
         return [
             {"link": link, "url": link_url(request, link)}
-            for link in list_active_links(ctx.conn, ctx.settings.owner_id, now())
+            for link in list_active_links(ctx.conn, current_owner(), now())
         ]
 
     @app.post("/shares", response_class=HTMLResponse)
@@ -121,7 +122,7 @@ def register(
         of the album it showed; when the album the key names now differs (the list moved:
         an upload, a rebuild, a retelling), the answer is 409 and nothing is written."""
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         options = LinkOptions(expires_on=_expiry(expires_on), show_names=show_names == "1")
         organizer = ORGANIZERS.get(by)
         if organizer is None:
@@ -157,7 +158,7 @@ def register(
     @app.post("/shares/{link_id}/revoke", response_class=HTMLResponse)
     def revoke_share(request: Request, link_id: int) -> HTMLResponse:
         ctx = context()
-        if not revoke_link(ctx.conn, ctx.settings.owner_id, link_id):
+        if not revoke_link(ctx.conn, current_owner(), link_id):
             raise HTTPException(status_code=404, detail=NO_LINK)
         return templates.TemplateResponse(request, "_share_rows.html", {"rows": rows(request)})
 
@@ -183,7 +184,7 @@ def register(
         if link.show_names:
             return False
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = link.owner_id
         if link.kind == "memory" and link.group_id is not None and (
             tribute_person(ctx.conn, link.group_id) is not None
             or people_linked_to_photos(ctx.conn, owner_id, photo_ids(link))
@@ -195,7 +196,7 @@ def register(
         if link.show_names:
             return False
         ctx = context()
-        return (people_linked_to_film(ctx.conn, ctx.settings.owner_id, film.timeline,
+        return (people_linked_to_film(ctx.conn, link.owner_id, film.timeline,
                                       film.decisions)
                 or hides_names(link, [link.title, link.description,
                                       *_film_words(film.timeline)]))
@@ -226,8 +227,9 @@ def register(
             return None, ""
         return link.title, link.description
 
-    def page(request: Request, name: str, values: dict) -> HTMLResponse:
-        response = templates.TemplateResponse(request, name, values)
+    def page(request: Request, link: ShareLink, name: str, values: dict) -> HTMLResponse:
+        with working_for(link.owner_id):
+            response = templates.TemplateResponse(request, name, values)
         response.headers.update(VIEWER_HEADERS)
         return response
 
@@ -237,7 +239,7 @@ def register(
         title, description = heading(link)
         ready = films(link)
         language = lang if lang in ready else next(iter(ready), None)
-        return page(request, "share.html", {
+        return page(request, link, "share.html", {
             "token": token,
             "kind": link.kind,
             "title": title,
@@ -254,7 +256,7 @@ def register(
         ids = in_link(link, photo_id)
         index = ids.index(photo_id)
         title, _ = heading(link)
-        return page(request, "share_photo.html", {
+        return page(request, link, "share_photo.html", {
             "token": token,
             "kind": link.kind,
             "title": title,
@@ -267,11 +269,12 @@ def register(
 
     @app.get("/s/{token}/img/{photo_id}")
     def shared_image(token: str, photo_id: int, size: str = "grid") -> Response:
-        in_link(viewing(token), photo_id)
+        link = viewing(token)
+        in_link(link, photo_id)
         ctx = context()
         row = ctx.conn.execute(
             "SELECT content_hash, thumb_key FROM photos WHERE id = ? AND owner_id = ?",
-            (photo_id, ctx.settings.owner_id),
+            (photo_id, link.owner_id),
         ).fetchone()
         if row is None or row["thumb_key"] is None:
             raise HTTPException(status_code=404, headers=VIEWER_HEADERS)

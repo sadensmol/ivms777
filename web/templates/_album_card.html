@@ -59,6 +59,16 @@
           </button>
         </form>
         <p class="album-retell-note">{{ films.retell }}</p>
+        {# By stored id, not by key: keys are positions and shift after a delete (§11).
+           htmx asks first and the answer reloads the page in place, so the grid keeps its
+           scroll and every card gets its new key; without JavaScript it is a plain post. #}
+        <form class="album-delete" method="post" action="/organize/memories/{{ films.group_id }}/delete"
+              hx-post="/organize/memories/{{ films.group_id }}/delete"
+              hx-confirm="{{ t("Delete this memory? Its films, notes and edited narration are deleted too. Its photos stay in the library.") }}">
+          <button type="submit" {{ 'disabled' if retelling else '' }}>
+            {{ t("✕ Delete tribute") if active == "tributes" else t("✕ Delete memory") }}
+          </button>
+        </form>
       </div>
     {% endif %}
     {% if notes %}
