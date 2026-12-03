@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ingest.pipeline import drain_pass
-from ingest.stacks import get_stack, list_stacks
+from ingest.stacks import StackState, get_stack, job_status, list_stacks
 from ingest.vocab import load_vocab
 from tests.stacks_qa.support import (
     add_indexed_photo,
@@ -166,3 +166,16 @@ def test_a_drain_pass_stacks_every_accounts_photos_under_its_own_account(setting
 
     assert stack_sets(list_stacks(context.conn, ALICE)) == {frozenset(ALICE_BURST)}
     assert stack_sets(list_stacks(context.conn, BOBBY)) == {frozenset(BOBBY_BURST)}
+
+
+def test_find_stacks_again_of_an_account_with_no_photos_ends_after_a_drain_pass(app):
+    _account(app, ALICE_LOGIN)
+    bobby = _account(app, BOBBY_LOGIN)
+    conn = app.state.context.conn
+    _burst(conn, ALICE, ALICE_BURST)
+    assert bobby.post("/stacks/run").status_code == 200
+
+    drain_pass(app.state.context, load_vocab(VOCAB_PATH))
+
+    assert job_status(conn, BOBBY).state == StackState.IDLE
+    assert "starting soon" not in bobby.get("/stacks/job").text
