@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from config import Settings
-from db.settings import get_setting
+from db.settings import APP_SCOPE, get_setting
 from inference.models_client import ModelsClient
 from modelsvc.app import create_models_app
 from modelsvc.backends.fake import FakeBackend
@@ -38,7 +38,8 @@ def client(settings, monkeypatch):
 @pytest.fixture
 def cloud_client(tmp_path, monkeypatch):
     settings = Settings(
-        data_dir=tmp_path, profile="cloud", use_fake_embedder=True, use_fake_inference=True
+        data_dir=tmp_path, profile="cloud", use_fake_embedder=True, use_fake_inference=True,
+        require_login=False,
     )
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     service = _service_client("cloud")
@@ -140,7 +141,7 @@ def test_switching_stores_the_choice_and_pushes_it_to_the_service(client):
     resp = client.post("/settings/models", data={"slot": "caption", "key": "qwen3-vl-4b"})
     assert resp.status_code == 200
     conn = client.app_state.context.conn
-    assert get_setting(conn, 1, "model_slot.caption") == "qwen3-vl-4b"
+    assert get_setting(conn, APP_SCOPE, "model_slot.caption") == "qwen3-vl-4b"
     assert client.service.models_state()["slots"]["caption"] == "qwen3-vl-4b"
     assert "qwen3-vl-4b" in _checked(resp.text)
 
@@ -158,7 +159,7 @@ def test_switching_requeues_the_invalidated_stages(client):
 def test_an_unknown_model_is_a_400_and_changes_nothing(client):
     resp = client.post("/settings/models", data={"slot": "caption", "key": "nope"})
     assert resp.status_code == 400
-    assert get_setting(client.app_state.context.conn, 1, "model_slot.caption") is None
+    assert get_setting(client.app_state.context.conn, APP_SCOPE, "model_slot.caption") is None
 
 
 def test_cloud_slots_render_read_only_and_refuse_a_switch(cloud_client):

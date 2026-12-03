@@ -78,9 +78,9 @@ def _heal_vector_width(conn: sqlite3.Connection, settings: Settings) -> None:
     table is rebuilt and the embed stage requeued, exactly as a switch would.
     """
     from db.vectors import ensure_vec_dim
-    from ingest.jobs import reprocess
+    from ingest.jobs import reprocess_library
     from models.slots import resolve
 
     dim = resolve(conn, settings)["image_embed"].dim
     if ensure_vec_dim(conn, dim):
-        reprocess(conn, settings.owner_id, "embed", "taxonomy")
+        reprocess_library(conn, "embed", "taxonomy")
