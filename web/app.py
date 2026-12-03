@@ -1825,8 +1825,10 @@ def create_app(settings: Settings) -> FastAPI:
             # — same resolution as `album:memories`, only the origin differs (close
             # returns to /chat, see _origin_url). §10, §13.1.
             key = ctx_param.split(":", 1)[1]
-            for album in [*get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner),
-                          *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner)]:
+            for album in [*get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner,
+                                                                          language=language),
+                          *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner,
+                                                                          language=language)]:
                 if album.key == key:
                     return {"ids": album.photo_ids, "title": album.title,
                             "description": album.description,
@@ -2142,9 +2144,10 @@ def create_app(settings: Settings) -> FastAPI:
         memories = memories_for_show(ctx.conn, owner, question)
         if not memories:
             return None
+        language = ui_language()
         albums = {a.key: a for a in [
-            *get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner),
-            *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner)]}
+            *get_organizer(MemoriesOrganizer.name).organize(ctx.conn, owner, language=language),
+            *get_organizer(TributesOrganizer.name).organize(ctx.conn, owner, language=language)]}
         cards: list[str] = []
         for memory in memories:
             key = album_key_for_group(ctx.conn, owner, memory["id"])
@@ -2152,8 +2155,8 @@ def create_app(settings: Settings) -> FastAPI:
             if album is None:
                 continue
             cards.append(templates.env.get_template("_album_card.html").render(
-                translation_context(ui_language()) | {"album": album,
-                                                      "ctx": f"ctx=chat-memory:{key}"}
+                translation_context(language) | {"album": album,
+                                                 "ctx": f"ctx=chat-memory:{key}"}
             ))
         return "\n".join(cards) if cards else None
 

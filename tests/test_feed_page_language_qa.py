@@ -1,5 +1,6 @@
 """TECH-66 AC9–AC11: the film page shows the memory's title and description in the
-film's language; the Organize grid and the chat memory index stay English (§13.2)."""
+film's language; the chat memory index stays English (§13.2). TECH-70 AC9: the Organize
+grid follows the interface language, and the English film page stays English."""
 
 import re
 
@@ -135,18 +136,25 @@ def test_an_unknown_language_reads_the_english_text(client):
     assert memory_text(_conn(client), _group_id(client), "de") == MemoryText(TITLE, DESCRIPTION)
 
 
-# --- AC11: the grid and the chat index stay English ----------------------------------
+# --- AC11: the chat index stays English; the grid follows the interface language -----
 
 
-def test_the_organize_grid_stays_english_while_the_russian_film_is_russian(client):
+def test_the_organize_grid_is_russian_while_the_english_film_and_the_index_stay_english(
+    client,
+):
     set_setting(_conn(client), OWNER, "ui_language", "ru")
 
     grid = client.get("/organize?by=memories").text
-    film = client.get("/feed/memory-0?lang=ru").text
+    film = client.get("/feed/memory-0?lang=en").text
+    index = _conn(client).execute(
+        "SELECT name, description FROM memory_fts WHERE rowid = ?",
+        (_group_id(client),)).fetchone()
 
-    assert TITLE in grid
-    assert RUSSIAN.title not in grid
-    assert _page_title(film) == f"{RUSSIAN.title} — ivms777"
+    assert RUSSIAN.title in grid
+    assert TITLE not in grid
+    assert _page_title(film) == f"{TITLE} — ivms777"
+    assert _prepare_screen(film) == (TITLE, DESCRIPTION)
+    assert (index["name"], index["description"]) == (TITLE, DESCRIPTION)
 
 
 def test_the_chat_memory_index_stays_english_while_the_russian_text_is_stored(client):
