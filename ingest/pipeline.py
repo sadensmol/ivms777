@@ -107,9 +107,13 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
 
     # Group 2a' — near-duplicate stacks (§6.3): no model, only the stored vectors, so it
     # runs as soon as embedding is done and before the slow captions. Each account's
-    # library has its own stacks (§3.2). An error is logged and never fails the pass.
+    # library has its own stacks (§3.2); an account with no photos still ends a run it
+    # asked for. An error is logged and never fails the pass.
     stack_params = params_from(settings)
-    for (owner_id,) in conn.execute("SELECT DISTINCT owner_id FROM photos").fetchall():
+    owners = conn.execute(
+        "SELECT owner_id FROM photos UNION SELECT owner_id FROM stack_runs"
+    ).fetchall()
+    for (owner_id,) in owners:
         try:
             if stacking_due(conn, owner_id, stack_params):
                 run_stacking(conn, owner_id, stack_params)

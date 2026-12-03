@@ -1485,12 +1485,13 @@ library with its best shot, the **cover**, on top.
   A photo with no vector, no capture time or no thumbnail is never stacked. The
   perceptual-hash column `photos.phash` is unused.
 - **The stacking job** runs in the `worker`'s drain pass right after the embed group
-  (§8), once for each account that has photos (each account has its own stacks and
-  its own job state, §3.2), when no `embed` job is pending or running and either the owner asked for a run
-  or the library signature (the stackable photos, their capture times and vector
-  models, and both bounds) differs from the one the stored stacks were built from. It
-  reads the photos in capture-time order with a sliding window, so it holds only a few
-  vectors at once. Its stages are **Reading photos**, **Comparing photos** and
+  (§8), once for each account that has photos or a stacking job row (each account has
+  its own stacks and its own job state, §3.2), when no `embed` job is pending or
+  running and either the owner asked for a run or the library signature (the
+  stackable photos, their capture times and vector models, and both bounds) differs
+  from the one the stored stacks were built from. It reads the photos in capture-time
+  order with a sliding window, so it holds only a few vectors at once. Its stages are
+  **Reading photos**, **Comparing photos** and
   **Saving stacks**; it writes the stage, the progress and its state to `stack_runs`,
   and checks the cancel flag there at every progress step. It replaces the owner's
   stacks in one transaction at the end, so a cancel or a crash leaves the old stacks.
@@ -1604,8 +1605,9 @@ The design decisions that matter:
 - **Near-duplicate stacks run after embed** (§6.3). The stacking job is an owner-level
   step of the drain pass, not a per-photo stage: right after the embed group, when it
   is due, it groups look-alike photos into stacks, before captions start, for every
-  account that has photos (§3.2). It needs no model (it reads stored vectors), and an
-  error in it is logged, skips only that account and never fails the pass.
+  account that has photos or a stacking job row (§3.2). It needs no model (it reads
+  stored vectors), and an error in it is logged, skips only that account and never
+  fails the pass.
 - **Degrade, never crash.** A drain pass runs the GPU-free stages (thumbnail, place
   facets, deletions) first, then the inference stages; if the `models` service is
   down the inference group is skipped and retried next pass, so photos still appear
