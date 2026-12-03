@@ -14,7 +14,6 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from albums.memories import MemoriesOrganizer
 from albums.memory_store import group_id_for_album_key
 from albums.registry import ORGANIZERS
 from albums.share_links import (
@@ -135,7 +134,7 @@ def register(
         if fingerprint and fingerprint != album.fingerprint:
             raise HTTPException(status_code=409, detail=ALBUM_CHANGED)
         try:
-            if organizer.name == MemoriesOrganizer.name:
+            if album.meta.get("kind") == "memory":
                 group_id = group_id_for_album_key(ctx.conn, owner_id, key)
                 if group_id is None:
                     raise HTTPException(status_code=404, detail=NO_ALBUM)

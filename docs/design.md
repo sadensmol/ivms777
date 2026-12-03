@@ -268,7 +268,8 @@ exactly its own pages and nothing else of the app.
 - **The token** is 32 bytes from the OS random source (`secrets.token_urlsafe(32)`), 43
   URL-safe characters, unique per link. It is stored as it is, so the owner can copy a
   link again from `/shares`; whoever can read the database already holds every photo.
-- **A memory link** follows the stored memory (`groups(kind='memory')`): its current
+- **A memory link** follows the stored memory (`groups(kind='memory')`), shared from
+  the Memories or the Tributes page (a tribute is a memory, §11): its current
   title, description, photos and every film that is ready, one choice per language.
   **Retell** changes the memory in place, so the link shows the retold memory. A full
   **Rebuild memories** deletes the memories, and their links go with them
