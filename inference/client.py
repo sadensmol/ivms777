@@ -244,6 +244,11 @@ class OpenAICompatClient:
         except Exception:  # noqa: BLE001 - best-effort probe; the caller has a fallback
             return None
 
+    def count_tokens(self, text: str, *, timeout: float = 5.0) -> int | None:
+        """How many tokens `text` is, from llama.cpp's `/tokenize`. None when the server
+        cannot say."""
+        return None
+
     def loaded_models(self, *, timeout: float = 2.0) -> list[str]:
         """The text models Ollama currently holds resident (native `/api/ps`).
 

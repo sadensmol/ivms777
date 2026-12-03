@@ -535,7 +535,7 @@ _TELL_NOTES = {
 
 def _tell(client, model: str, title: str, description: str, known: str, notes: str,
           language: str, low: int, high: int, teller: str, idea: str = "",
-          tribute: str = "") -> str:
+          tribute: str = "", *, context_tokens: int | None = None) -> str:
     """The story. One call, one job, no bookkeeping. "" when it could not be written."""
     template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
     note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)

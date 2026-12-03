@@ -217,6 +217,11 @@ class ModelsClient:
         value = response.json().get("context")
         return int(value) if value else None
 
+    def text_tokens(self, text: str, *, timeout: float = 30.0) -> int | None:
+        """How many tokens `text` is, counted by the text server (§5.1). `None` when it
+        cannot say."""
+        return None
+
     def text_embed(
         self, model: str, texts: list[str], *, timeout: float = 60.0
     ) -> list[list[float]]:

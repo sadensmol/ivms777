@@ -312,6 +312,9 @@ class CompositeBackend:
             raise NotImplementedError("text backend not wired")
         return self._text.text_context()
 
+    def text_tokens(self, text: str) -> int | None:
+        return None
+
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         if self._text is None:
             raise NotImplementedError("text backend not wired")

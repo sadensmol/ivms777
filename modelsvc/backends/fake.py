@@ -197,6 +197,9 @@ class FakeBackend:
     def text_context(self) -> int | None:
         return FAKE_CONTEXT
 
+    def text_tokens(self, text: str) -> int | None:
+        return 0
+
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         return [_vector_from_bytes(b"text-embed:" + text.encode()) for text in texts]
 

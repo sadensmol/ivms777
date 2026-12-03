@@ -211,6 +211,14 @@ class TextStreamRequest(BaseModel):
     messages: list[dict[str, Any]]
 
 
+class TextTokensRequest(BaseModel):
+    text: str
+
+
+class TextTokensResponse(BaseModel):
+    tokens: int | None
+
+
 class TextGenEmbedRequest(BaseModel):
     model: str
     texts: list[str]
@@ -552,6 +560,10 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
     @app.get("/text/context")
     def text_context() -> dict:
         return {"context": backend.text_context()}
+
+    @app.post("/text/tokens", response_model=TextTokensResponse)
+    def text_tokens(req: TextTokensRequest) -> TextTokensResponse:
+        return TextTokensResponse(tokens=None)
 
     @app.post("/text/embed", response_model=EmbedResponse)
     def text_embed(req: TextGenEmbedRequest) -> EmbedResponse:
