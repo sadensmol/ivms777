@@ -412,3 +412,36 @@ def test_a_short_memory_is_still_dressed_when_the_server_cannot_count(client_typ
 
     assert client.prompts_of("dress"), [name for name, _ in client.calls]
     assert story.narrator == DRESSED["narrator"]
+
+
+# --- without a count, the dressing call sees the memory's texts whole, as on main (round 4) ---
+
+MUSIC_IDEA = ("Смешной тост для бабушки Нины на её восьмидесятилетие, с добрыми шутками про "
+              "дачу и танцы, а музыка пусть будет весёлым джазовым фортепиано")
+LONG_PASSAGES = [
+    ("Мы приехали к бабушке Нине рано утром, когда над дачей ещё висел туман, и сразу "
+     "начали накрывать длинный стол в саду под старой яблоней."),
+    ("Бабушка смеялась над каждым тостом, вспоминала, как в молодости танцевала по "
+     "субботам в городском парке, и требовала, чтобы мы танцевали тоже."),
+    ("Поздно вечером мы пели её любимые песни под гитару, задували свечи на огромном "
+     "торте и разошлись по домам совершенно счастливыми людьми."),
+]
+
+
+@pytest.mark.parametrize(
+    "client_type",
+    [
+        pytest.param(FailingCountingClient, id="count-raises"),
+        pytest.param(SilentCountingClient, id="count-none"),
+    ],
+)
+def test_without_a_count_the_dressing_prompt_carries_the_idea_and_passages_whole(client_type):
+    client = client_type(tell_answer=json.dumps({"story": " ".join(LONG_PASSAGES)}))
+
+    tell(client, context_tokens=CONTEXT, idea=MUSIC_IDEA)
+
+    dressing = client.prompts_of("dress")
+    assert dressing, [name for name, _ in client.calls]
+    assert_whole(dressing[0], MUSIC_IDEA)
+    for passage in LONG_PASSAGES:
+        assert_whole(dressing[0], passage)
