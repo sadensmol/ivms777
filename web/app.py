@@ -1692,14 +1692,16 @@ def create_app(settings: Settings) -> FastAPI:
         Not by its `memory-<index>` key: keys are positions, so after one delete a stale
         page's key names a different memory."""
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         if album_key_for_group(ctx.conn, owner_id, group_id) is None:
             raise HTTPException(status_code=404)
         grid_url = _grid_url(group_id)
         # A retelling writes to its memory by id; Retell is refused the same way.
         if app.state.memories_building:
             return RedirectResponse(grid_url, status_code=303)
-        building, queued = app.state.feed_building, app.state.feed_queued
+        # Only the account's own film is keyed by its memories (§3.2).
+        building = app.state.feed_building if app.state.feed_owner == owner_id else None
+        queued = app.state.feed_queued if app.state.feed_queued_owner == owner_id else None
         building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
                        if building is not None else None)
         queued_id = (group_id_for_album_key(ctx.conn, owner_id, queued[0])
