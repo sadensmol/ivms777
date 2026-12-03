@@ -393,3 +393,22 @@ def test_no_dressing_call_is_sent_when_its_prompt_cannot_fit():
     assert client.prompts_of("tell"), [name for name, _ in client.calls]
     assert client.prompts_of("dress") == []
     assert story.narration
+
+
+# --- a failed count does not cost a short memory its dressing (verify round 3) ----------------
+
+
+@pytest.mark.parametrize(
+    "client_type",
+    [
+        pytest.param(FailingCountingClient, id="count-raises"),
+        pytest.param(SilentCountingClient, id="count-none"),
+    ],
+)
+def test_a_short_memory_is_still_dressed_when_the_server_cannot_count(client_type):
+    client = client_type()
+
+    story = tell(client, context_tokens=CONTEXT)
+
+    assert client.prompts_of("dress"), [name for name, _ in client.calls]
+    assert story.narrator == DRESSED["narrator"]
