@@ -9,6 +9,7 @@ different inputs (almost) never collide — reproducible offline, no model.
 
 import hashlib
 import itertools
+import math
 from collections.abc import Iterator
 
 import numpy as np
@@ -34,7 +35,7 @@ _DIM = 16
 MUSIC_MAX_SECONDS = 47.0
 # The context the fake server "serves" — the smallest one we actually run (jetson's
 # `llm_ctx`), so a test that builds a prompt is budgeted like the tightest real box.
-FAKE_CONTEXT = 2048
+FAKE_CONTEXT = 4096
 # The scripted bake: each status read moves one row on, and the last row stays.
 FAKE_BAKE_ADAPTER = b"fake-adapter"
 FAKE_BAKE_SCRIPT = (
@@ -198,7 +199,7 @@ class FakeBackend:
         return FAKE_CONTEXT
 
     def text_tokens(self, text: str) -> int | None:
-        return 0
+        return math.ceil(len(text) / 3)
 
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         return [_vector_from_bytes(b"text-embed:" + text.encode()) for text in texts]

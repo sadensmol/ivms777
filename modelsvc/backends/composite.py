@@ -313,7 +313,13 @@ class CompositeBackend:
         return self._text.text_context()
 
     def text_tokens(self, text: str) -> int | None:
-        return None
+        # Under the `llm` unit, unlike `text_context`: the count needs the server UP, and
+        # the supervised jetson server stops after its idle timeout. The story call that
+        # follows needs it loaded anyway.
+        if self._text is None:
+            raise NotImplementedError("text backend not wired")
+        return self._run(["llm"], Priority.INTERACTIVE, "planning",
+                         lambda: self._text.text_tokens(text))
 
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         if self._text is None:

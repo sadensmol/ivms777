@@ -220,7 +220,10 @@ class ModelsClient:
     def text_tokens(self, text: str, *, timeout: float = 30.0) -> int | None:
         """How many tokens `text` is, counted by the text server (§5.1). `None` when it
         cannot say."""
-        return None
+        response = self._client.post("/text/tokens", json={"text": text}, timeout=timeout)
+        response.raise_for_status()
+        value = response.json().get("tokens")
+        return int(value) if value is not None else None
 
     def text_embed(
         self, model: str, texts: list[str], *, timeout: float = 60.0

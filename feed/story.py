@@ -12,6 +12,7 @@ write under a photograph.
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -96,6 +97,10 @@ MIN_BRIEF_CHARS = 80
 # `"40. "` plus the clip marker and the newline — charged per line so the estimate is
 # the WHOLE listing rather than just its briefs.
 LINE_OVERHEAD_CHARS = 7
+# How many times the telling prompt is cut and counted again. A cut is sized from the
+# last count, so one round is normally enough; the rest absorb rounding and a server
+# count that is not linear in characters.
+MAX_FIT_ROUNDS = 6
 _MUSIC_TAIL = (
     "Atmospheric cinematic instrumental, slow, warm pads and soft piano, gentle, "
     "unobtrusive, no vocals, no drums."
@@ -286,8 +291,8 @@ def write_story(
     low, high = narration_words(len(edit.shots), _note_count(notes))
     known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos or [], 1)]
                       + ([facts] if facts else []))
-    prose = _tell(client, model, title, description, known, notes, language, low, high,
-                  teller, idea, tribute)
+    prose = _tell(client, model, title, description, photos or [], facts, notes, language,
+                  low, high, teller, idea, tribute, context_tokens=context_tokens)
     if prose and not _is_in_language(prose, language):
         # Composing in a second language is hard for a small model; TRANSLATING text it
         # can already see is much easier, so the fallback is a translation pass rather
@@ -533,33 +538,135 @@ _TELL_NOTES = {
 }
 
 
-def _tell(client, model: str, title: str, description: str, known: str, notes: str,
-          language: str, low: int, high: int, teller: str, idea: str = "",
-          tribute: str = "", *, context_tokens: int | None = None) -> str:
-    """The story. One call, one job, no bookkeeping. "" when it could not be written."""
+def _tell(client, model: str, title: str, description: str, photos: Sequence[str],
+          facts: str, notes: str, language: str, low: int, high: int, teller: str,
+          idea: str = "", tribute: str = "", *, context_tokens: int | None = None) -> str:
+    """The story. One call, one job, no bookkeeping. "" when it could not be written.
+
+    The prompt is CUT TO FIT `context_tokens` with the answer's room kept (§11.1): the
+    description, the idea, each photo line and the facts can be clipped; the title and
+    the notes cannot."""
     template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
     note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)
                   if notes.strip() else "")
     teller_block = (_TELLER.get(language, _TELLER[DEFAULT]).format(name=teller)
                     if teller else "")
-    idea_block = (_TELL_IDEA.get(language, _TELL_IDEA[DEFAULT]).format(idea=idea)
-                  if idea else "")
     if tribute:
         teller_block = (_TRIBUTE.get(language, _TRIBUTE[DEFAULT]).format(name=tribute)
                         + teller_block)
-    prompt = template.format(title=title, description=description, teller=teller_block,
-                             idea=idea_block, known=known or "-", notes=note_block,
-                             low=low, high=high)
+
+    def prompt_with(texts: Sequence[str]) -> str:
+        description, idea, facts, *photos = texts
+        known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos, 1)]
+                          + ([facts] if facts else []))
+        idea_block = (_TELL_IDEA.get(language, _TELL_IDEA[DEFAULT]).format(idea=idea)
+                      if idea else "")
+        return template.format(title=title, description=description, teller=teller_block,
+                               idea=idea_block, known=known or "-", notes=note_block,
+                               low=low, high=high)
+
+    prompt = _fitted(client, prompt_with, [description, idea, facts, *photos],
+                     context_tokens)
+    if prompt is None:
+        return ""
     try:
-        payload = _loads(client.text_complete(
+        raw = client.text_complete(
             model, [{"role": "user", "content": prompt}],
             json_schema=_STORY_SCHEMA_TEXT, temperature=0.85,
             max_tokens=MAX_OUTPUT_TOKENS,
-        ))
+        )
     except Exception:
         logger.exception("the story pass failed; falling back to a wordless film")
         return ""
+    try:
+        payload = _loads(raw)
+    except ValueError:
+        # The call is grammar-constrained, so JSON that does not close was stopped
+        # mid-answer — by the token limit. A parse traceback here hid that cause.
+        logger.error("the story answer is incomplete JSON (%d characters): the server most "
+                     "likely cut it at its token limit; the film has no story", len(raw))
+        return ""
     return str(payload.get("story") or "").strip()
+
+
+def _fitted(client, prompt_with: Callable[[Sequence[str]], str], texts: list[str],
+            context_tokens: int | None) -> str | None:
+    """`prompt_with(texts)`, with `texts` clipped to ONE shared length so that the prompt
+    plus `RESERVED_TOKENS` fits `context_tokens`; a text shorter than that length stays
+    whole. None when even the floor length does not fit: a prompt with no room for its
+    answer is never sent (§11.1). `context_tokens` None: nothing is cut."""
+    prompt = prompt_with(texts)
+    if not context_tokens:
+        return prompt
+    count = _token_counter(client)
+    room = context_tokens - RESERVED_TOKENS
+    cap: int | None = None
+    for _ in range(MAX_FIT_ROUNDS):
+        tokens = count(prompt)
+        if tokens <= room:
+            return prompt
+        if cap == MIN_BRIEF_CHARS:
+            break
+        clipped = _clipped(texts, cap)
+        cut = math.ceil((tokens - room) * len(prompt) / tokens)
+        cap = _shared_cap([len(text) for text in texts],
+                          sum(len(text) for text in clipped) - cut)
+        prompt = prompt_with(_clipped(texts, cap))
+    else:
+        tokens = count(prompt)
+        if tokens <= room:
+            return prompt
+    logger.error(
+        "the story prompt is %d tokens against a %d-token context with %d kept for the "
+        "answer, and nothing more can be cut: no story is asked for",
+        tokens, context_tokens, RESERVED_TOKENS,
+    )
+    return None
+
+
+def _clipped(texts: Sequence[str], cap: int | None) -> list[str]:
+    return [text if cap is None or len(text) <= cap else f"{text[:cap].rstrip()}…"
+            for text in texts]
+
+
+def _shared_cap(lengths: Sequence[int], budget: int) -> int:
+    """The largest length every text may keep so that, clipped to it with its "…", the
+    texts total at most `budget` characters. Never below `MIN_BRIEF_CHARS`."""
+    def total(cap: int) -> int:
+        return sum(min(length, cap) + (length > cap) for length in lengths)
+
+    low, high = MIN_BRIEF_CHARS, max([MIN_BRIEF_CHARS, *lengths])
+    while low < high:
+        middle = (low + high + 1) // 2
+        if total(middle) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _token_counter(client) -> Callable[[str], int]:
+    """Counts with the text server when the client can (`text_tokens`), else from
+    characters. The first failure or missing answer switches to the estimate for good:
+    a server that could not count once is not asked on every round."""
+    server = getattr(client, "text_tokens", None)
+
+    def count(text: str) -> int:
+        nonlocal server
+        if server is not None:
+            try:
+                tokens = server(text)
+            except Exception as error:  # noqa: BLE001 - the estimate is the fallback
+                logger.warning("the text server could not count the story prompt (%s); "
+                               "estimating it from its characters", error)
+                server = None
+            else:
+                if type(tokens) is int and tokens > 0:
+                    return tokens
+                server = None
+        return _estimated_tokens(text)
+
+    return count
 
 
 # Sentence boundaries for the cut. Deterministic on purpose: splitting prose is

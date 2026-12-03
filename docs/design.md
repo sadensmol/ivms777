@@ -139,8 +139,10 @@ The projector is the **Q8_0** build — `mmproj-gemma-4-E2B-it-Q8_0.gguf` (531 M
 `ggml-org/gemma-4-E2B-it-GGUF`, the default since the F16 projector (985 MB) is what
 OOM-aborted `llama-server`: its CLIP tensor buffer (589 MiB) was the allocation that
 failed. The weights still come from `unsloth/…`, so the projector has its own repo
-var (`LLAMA_MMPROJ_REPO`). A small KV context (`IVMS777_LLM_CTX`, jetson 2048) keeps
-the rest down. **mac is not memory-bound and does not pay that price: it serves
+var (`LLAMA_MMPROJ_REPO`). The jetson KV context (`IVMS777_LLM_CTX`) is **4096**: the
+story pass asks for up to 2000 answer tokens, and at 2048 there was never room for them —
+a long idea left ~273 tokens, the server cut the answer mid-JSON and the film failed for
+want of narration. 4096 fits a cut-to-fit prompt (§11.1) plus that answer. **mac is not memory-bound and does not pay that price: it serves
 `-c 32768`** (`make up` passes `LLAMA_CTX` and exports the same number to `app`/
 `worker`). Measured on a 32 GB machine, llama-server is 4.11 GiB resident at 4096 and
 4.28 GiB at 32768 — gemma's sliding window keeps the KV cache small, so the whole
@@ -1142,6 +1144,13 @@ HTTP.
   it cannot be asked. Callers that assemble a large prompt cut it to fit (§11.1);
   the setting alone will not do, because it disagrees with the server exactly when it
   matters — after a `-c` change and before a restart.
+- `POST /text/tokens` — `{"text"}` → `{"tokens": n | null}`: how many tokens the text
+  is, counted by the text server's own tokenizer (llama.cpp `/tokenize`). `null` when
+  the backend cannot count (vLLM, or the server is unreachable); the caller then
+  estimates from characters. It runs under the `llm` unit like a completion, so a
+  supervised server stopped by its idle timeout is started for the count. A character
+  estimate is not enough on its own: measured on gemma, Russian prose is ~3.5
+  characters per token, but capitals are 1.6 and emoji 1.1.
 - `POST /text/embed` — caption-meaning text embeddings (§9) from the **dedicated
   text embedder `nomic-embed-text-v1.5`**, in its own worker child (`TextBackend`,
   `embedding/text_embedder.py`) — NOT `/embed/text` (that is SigLIP, image↔text
@@ -2747,7 +2756,7 @@ flowchart TB
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>the telling prompt is counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3237,6 +3246,22 @@ floor of one short line per photograph nothing more can be cut; that memory is o
 the context however it is written, and it is logged as such rather than failing
 silently. Token counts are estimated from characters (~3.5 measured; 3.0 used, so the
 estimate errs towards trimming): `app` is a thin client and holds no tokenizer.
+
+**THE TELLING PROMPT IS CUT TO FIT TOO.** The first call (tell the story) is counted
+before it is sent — by the text server (`POST /text/tokens`, §5.1), else by the
+character estimate — and the full answer room (2000 tokens plus 256 for the chat
+template) is kept free. When it does not fit, the idea, the description, each photo's
+line and the facts line are clipped to ONE shared length, each ending in "…"; a text
+shorter than that length stays whole, so a long idea is what gets cut. The title and
+the notes are never cut: the notes are the viewer's own words. The count is taken
+again after each cut, until it fits. When even the floor length (one short line each)
+does not fit, **no call is sent** and one error line names the prompt's tokens and the
+context — a prompt with no room for its answer is never sent.
+
+**A CUT ANSWER IS NAMED, NOT PARSED.** When the server stops an answer at its token
+limit (`finish_reason = "length"`), the models service logs a warning with the model,
+the prompt tokens and the answer tokens. The story pass logs one error that the answer
+is incomplete JSON — not a parse traceback — and the film degrades as for no story.
 
 **A NOTE THE MODEL WILL NOT WRITE IN IS PUT IN ANYWAY.** Asking twice is not a
 guarantee, and it was measured not to be one: on a real film gemma4-E2B dropped the same

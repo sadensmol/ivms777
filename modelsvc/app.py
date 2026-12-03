@@ -563,7 +563,7 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
 
     @app.post("/text/tokens", response_model=TextTokensResponse)
     def text_tokens(req: TextTokensRequest) -> TextTokensResponse:
-        return TextTokensResponse(tokens=None)
+        return TextTokensResponse(tokens=backend.text_tokens(req.text))
 
     @app.post("/text/embed", response_model=EmbedResponse)
     def text_embed(req: TextGenEmbedRequest) -> EmbedResponse:

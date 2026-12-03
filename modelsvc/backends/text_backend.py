@@ -70,7 +70,10 @@ class TextBackend:
         return served or self._context_default
 
     def text_tokens(self, text: str) -> int | None:
-        return None
+        """Tokens in `text`, counted by the text server (§5.1). `None` when the client
+        cannot count."""
+        counter = getattr(self._client, "count_tokens", None)
+        return counter(text) if counter is not None else None
 
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         # nomic runs in a killable child (plan 20, §8.1) so evicting it really
