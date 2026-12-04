@@ -3928,6 +3928,12 @@ that the six top-level links swap without re-rendering the nav. The routes:
   pushes no history entry and changes no URL, so §13.1's `[grid, leaf]` invariant is
   untouched, and Esc/close simply closes it.
 
+**A confirmation question is data, never script source.** A plain form button that
+asks first carries the class `js-confirm` and its question in `data-confirm`;
+`web/static/confirm.js`, loaded on every page, asks on its click and cancels the
+submit on "no". No template writes a text — least of all a folder or person name —
+into an inline `on…` handler, where a quote in it would run as code.
+
 **Per-route detail — the resource-bar internals, the full `/photo` panel, the feed
 player's controls, throughput readouts — is in [`docs/ui.md`](ui.md).** The nav order **Upload → Library → Chat →
 Organize → People → Voices** follows the workflow: bring photos in, browse, understand, then

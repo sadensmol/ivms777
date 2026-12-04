@@ -8,10 +8,10 @@
         {% if f.deleting %}
           <span class="folder-deleting">{{ t("deleting…") }}</span>
         {% else %}
-          <form method="post" action="/upload/folder/delete" class="folder-delete"
-                onsubmit="return confirm('{{ t("Delete “{name}” and its {count} photo(s) from the library? Your folder on disk is NOT touched.", name=f.name, count=f.photos) }}');">
+          <form method="post" action="/upload/folder/delete" class="folder-delete">
             <input type="hidden" name="root_label" value="{{ f.name }}">
-            <button type="submit" class="danger reprocess-btn">{{ t("Delete from library") }}</button>
+            <button type="submit" class="danger reprocess-btn js-confirm"
+                    data-confirm="{{ t("Delete “{name}” and its {count} photo(s) from the library? Your folder on disk is NOT touched.", name=f.name, count=f.photos) }}">{{ t("Delete from library") }}</button>
           </form>
         {% endif %}
       </li>
