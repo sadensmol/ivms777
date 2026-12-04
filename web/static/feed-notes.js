@@ -37,7 +37,7 @@
   const toggle = document.getElementById('notes-toggle');
   const sheetBody = document.getElementById('notes-body');
   const count = document.getElementById('notes-count');
-  const regenerate = document.querySelector('.feed-regen button');
+  const regenerate = document.querySelector('.feed-regen button[type="submit"]');
   const rephrase = document.getElementById('rephrase');
   const rephraseLog = document.getElementById('rephrase-log');
   const rephraseForm = document.getElementById('rephrase-form');

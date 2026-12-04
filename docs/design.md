@@ -2712,9 +2712,21 @@ that click, so time spent idle on the title card or paused does not count.
 
 **Controls.** The page's controls sit in ONE header, the only fixed element among
 them: an action row (language, ↓ Download, ×) that wraps, and, on a ready film, a
-settings region below it with the ↻ Regenerate form, which scrolls inside its own
-bounded height. Both film forms, Prepare and ↻ Regenerate, start with **The film's idea**:
-one field that holds the memory's stored idea, and under it buttons that fill it — each
+settings region below it with the ↻ Regenerate form. **The settings fold like Tell the
+story better** (§11.3): a bar holds ↻ Regenerate and the **Film settings ▾** toggle, and
+the body under it holds the "This film" lines, the film's idea and the narrator picker
+with its help lines. The region is folded on the first visit, so it covers only the bar's
+width of the film; a click on the toggle is remembered per browser
+(`ivms777.settings.collapsed`), apart from the notes sheet. ↻ Regenerate stays in the bar,
+so it works while folded with the values in the body, and its "out of date" light (§11.3)
+stays in sight. Open, the body scrolls inside a bounded height with the notes sheet's thin
+dark scrollbar. A refused Regenerate says why under the form, outside the fold. The
+**Prepare** screen has no settings bar: the memory's title and description stay centred over
+the form, a left-aligned card at most 36rem wide, and the screen scrolls as one region with
+the same thin scrollbar when it is taller than the window; on a window 66rem or wider it
+leaves the right column to the notes sheet while the sheet shows. Both film forms, Prepare and ↻ Regenerate, start with
+**The film's idea**: one full-width field that grows with its text (no scrollbar or resize
+handle of its own) and holds the memory's stored idea, and under it buttons that fill it — each
 idea a stored film of this memory used (any language, newest first), and **The memory's
 plot**, the memory's description in the film's language. A button posts nothing; the
 form does. A post without the field keeps the stored idea; an idea over 1000 characters
@@ -2724,7 +2736,7 @@ and narrator**, above the Prepare button, so a first film starts from one button
 fields still post with the form, so a folded Prepare sends the stored idea and the stored
 narrator (Automatic when none). The fold opens on load when the memory has a stored idea
 or a stored narrator choice for the film's language, so no choice is applied unseen. The
-↻ Regenerate form is never folded. There are no fixed offsets between controls, so a wider control
+↻ Regenerate form has no Customize fold-out: its fields fold with the Film settings body. There are no fixed offsets between controls, so a wider control
 pushes the others along instead of covering them. Each control fades on its own,
 never the header as a whole, so an exporting ↓ Download stays fully visible. The
 header's empty parts pass clicks through to the film (`docs/ui.md`).
