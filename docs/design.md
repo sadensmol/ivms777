@@ -2737,9 +2737,18 @@ fields still post with the form, so a folded Prepare sends the stored idea and t
 narrator (Automatic when none). The fold opens on load when the memory has a stored idea
 or a stored narrator choice for the film's language, so no choice is applied unseen. The
 ↻ Regenerate form has no Customize fold-out: its fields fold with the Film settings body. There are no fixed offsets between controls, so a wider control
-pushes the others along instead of covering them. Each control fades on its own,
-never the header as a whole, so an exporting ↓ Download stays fully visible. The
-header's empty parts pass clicks through to the film (`docs/ui.md`).
+pushes the others along instead of covering them. The header's empty parts pass clicks
+through to the film (`docs/ui.md`).
+**While the film plays, the controls leave the picture** — they are hidden, not dimmed,
+because a dimmed panel still reads clearly over a bright frame. The settings region is
+hidden for the whole playback, folded or open, its scrollbar with it; it returns on a
+pause, at the end and on Esc to the title card. The action row and the busy notice hide
+(opacity 0, no clicks) after 2.5 s without pointer activity: a pointer move, a pointer
+press or the Tab key shows them again at their normal look, and they stay while the
+pointer is over a header control. No idle hiding happens outside playback. Each control
+hides on its own, never the header as a whole, so two exceptions hold: an exporting
+↓ Download (the stop button) stays fully visible and clickable, and a lit ↻ Regenerate
+(§11.3) stays, as the button alone, without the Film settings toggle and body.
 
 **Language.** `feed_language` (§6, `app_settings`) is `en` by default and may be `ru`.
 It selects the language the story pass writes in, and therefore the language the voice
@@ -3651,7 +3660,9 @@ Four things then happen with the notes:
 
 - **Regenerate says so.** A note changes nothing until the film is rebuilt, and nothing
   else on the page admits that. So writing one lights the Regenerate control and keeps
-  it lit — even while the film plays, where the controls normally fade back. A note
+  it lit — even while the film plays, where the other controls are hidden. During
+  playback it shows as the button alone, without the rest of the settings panel and its
+  scrim, so the reminder stays and the picture stays clear. A note
   written and then forgotten is worse than one never written: the viewer believes they
   have been heard.
 
