@@ -480,7 +480,7 @@ def page(tmp_path_factory) -> Page:
             client.app.state.await_feed_build()
             html = client.get("/feed/memory-0").text
             css = client.get("/static/feed.css").text
-    assert 'class="feed-settings"' in html
+    assert re.search(r'class="feed-settings[\s"]', html)
     return Page(html, css)
 
 
@@ -534,22 +534,29 @@ def test_an_exporting_download_stays_visible_and_clickable_when_idle(page):
 )
 def test_a_lit_regenerate_shows_alone_while_the_film_plays(page, states):
     dom = page.dom(*states, stale=True)
+    settings = dom.find("feed-settings")
     submit = _submit(dom)
-    others = {
-        f"{index}:{child.tag}.{'.'.join(sorted(child.classes))}": page.rendered(child)
-        for index, child in enumerate(dom.find("feed-regen").children)
-        if child is not submit and child.attrs.get("type") != "hidden"
-    }
+    containers = set()
+    ancestor = submit.parent
+    while ancestor is not settings.parent:
+        containers.add(id(ancestor))
+        ancestor = ancestor.parent
+    inside = {id(node) for node in submit.walk()}
+    shown_others = [
+        f"{index}:{node.tag}.{'.'.join(sorted(node.classes))}"
+        for index, node in enumerate(settings.walk())
+        if id(node) not in containers | inside and page.rendered(node)
+    ]
     assert {
-        "settings": page.rendered(dom.find("feed-settings")),
+        "settings": page.rendered(settings),
         "button": page.rendered(submit),
         "button_look": page.look(submit),
-        "others": others,
+        "shown_others": shown_others,
     } == {
         "settings": True,
         "button": True,
         "button_look": SHOWN,
-        "others": {label: False for label in others},
+        "shown_others": [],
     }
 
 
