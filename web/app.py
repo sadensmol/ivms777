@@ -2673,6 +2673,11 @@ def create_app(settings: Settings) -> FastAPI:
     def progress(request: Request) -> HTMLResponse:
         return templates.TemplateResponse(request, "_progress.html", progress_payload())
 
+    @app.get("/upload/folders", response_class=HTMLResponse)
+    def upload_folders(request: Request) -> HTMLResponse:
+        folders = list_folders(context().conn, current_owner())
+        return templates.TemplateResponse(request, "_folders.html", {"folders": folders})
+
     @app.post("/upload/folder/delete")
     def delete_folder(root_label: str = Form(...)) -> RedirectResponse:
         # Remove a folder from the LIBRARY (never the source folder on disk, §3.2c):

@@ -367,7 +367,9 @@ The library is organised as a **list of folders** — one per distinct
 `uploads.root_label` — persisted in the database, so it survives restarts (the
 browser file picker cannot remember a selection). `/upload` shows every folder
 with its live photo count; a directory-only picker adds a new one and uploads its
-photos into the library.
+photos into the library. The list is its own fragment (`GET /upload/folders`):
+when an upload ends — finished or failed — the page reloads that fragment, so a new
+folder and its count show without reloading the page.
 
 **Deleting a folder removes it from the LIBRARY, never from disk.** The source
 folder on the user's machine is a *source* and is never read, moved, or deleted by

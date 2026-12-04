@@ -255,5 +255,10 @@ startButton.addEventListener('click', () => {
     say(t('upload failed: {reason}', { reason: error.message }));
     startButton.disabled = false;
     clearButton.disabled = selectedByPath.size === 0;
-  }).finally(() => globalThis.pageWork?.end('upload'));
+  }).finally(() => {
+    // The folder list is rendered once with the page: reload it, so the folder of
+    // this upload and its new count show without a page reload (§3.2c).
+    if (window.htmx) htmx.trigger('#folders', 'refresh');
+    globalThis.pageWork?.end('upload');
+  });
 });
