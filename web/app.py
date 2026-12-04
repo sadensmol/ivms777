@@ -153,6 +153,7 @@ from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.notice import clear_update, planned_update
 from web.people_api import register as register_people_api
+from web.shares_api import register as register_shares_api
 from web.translation import (
     StalePageLanguage,
     facet_value,
@@ -483,6 +484,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
     register_tributes_api(app, context, planner_model)
+    register_shares_api(app, context, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
         # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.

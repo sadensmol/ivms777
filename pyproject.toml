@@ -18,6 +18,7 @@ dependencies = [
     "reverse-geocoder>=1.5.1",
     "pycountry>=26.2.16",
     "psutil>=7.2.2",
+    "pyjwt>=2.10",
 ]
 
 # The `models` service is the only process that loads torch/transformers

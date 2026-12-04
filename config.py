@@ -143,6 +143,14 @@ class Settings(BaseSettings):
     version: str | None = None
     thumb_grid_px: int = 320
     thumb_detail_px: int = 1600
+    # Film sharing (§11.4). The public address of the player app, for an owner who runs
+    # a named Cloudflare tunnel; unset, the address is the quick tunnel's.
+    player_public_url: str | None = None
+    # cloudflared's local metrics address, where `/quicktunnel` names the quick tunnel.
+    tunnel_metrics_url: str | None = None
+    # The key that signs share links; unset, `share_secret_path` holds it.
+    share_secret: str | None = None
+    player_port: int = 8001
     page_size: int = Field(default=100, ge=1, le=500)
     # Minimum tag score for a model tag to count in the sidebar and filters.
     tag_score_min: float = Field(default=0.2, ge=0.0, le=1.0)
@@ -312,6 +320,12 @@ class Settings(BaseSettings):
         """Generated feed audio (§11.1) — derived and content-addressed, like thumbs.
         Never a source folder: nothing here is ever read from the user's disk."""
         return self.data_dir / "audio"
+
+    @property
+    def share_secret_path(self) -> Path:
+        """The share-link signing key when `share_secret` is unset (§11.4). Read by the
+        app and the player; never in the database."""
+        return self.data_dir / "player" / "share.key"
 
     @property
     def voices_dir(self) -> Path:

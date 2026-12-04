@@ -179,6 +179,23 @@ CREATE TABLE IF NOT EXISTS memory_notes (
 CREATE INDEX IF NOT EXISTS memory_notes_by_memory
   ON memory_notes(group_id, at_seconds);
 
+-- A link that plays one film to someone with no account (design §11.4). The link holds a
+-- signed token naming `id`; this row decides whether it still plays, so a revoke (a
+-- DELETE) stops it at once. Cascades with the memory. `password_hash` is scrypt, like an
+-- account's; `login` and `password_hash` are both set or both NULL.
+CREATE TABLE IF NOT EXISTS film_shares (
+  id            TEXT PRIMARY KEY,
+  owner_id      INTEGER NOT NULL,
+  group_id      INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+  language      TEXT NOT NULL,
+  login         TEXT COLLATE NOCASE,
+  password_hash TEXT,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS film_shares_group_id_language_idx
+  ON film_shares(group_id, language);
+
 CREATE TABLE IF NOT EXISTS chat_sessions (
   id         INTEGER PRIMARY KEY,
   owner_id   INTEGER NOT NULL,
