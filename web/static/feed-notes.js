@@ -1,9 +1,8 @@
 // The viewer's notes on a memory (design §11.3) — the panel, independent of playback.
 //
 // Split out of the player on purpose. Notes are the input to the NEXT generation, so
-// the screen where you most want to read and write them is the one where the film does
-// not exist yet: the Prepare card. That screen has no canvas, no timeline and no
-// `feed-gl.js`, and while the panel lived inside the player it simply was not there.
+// the panel also shows on the Prepare card when notes or an edited narration already
+// wait for that generation. That screen has no canvas, no timeline and no `feed-gl.js`.
 //
 // So this file owns everything about notes that does not need a running film — the
 // list, the form, editing, deleting, the bracket legend, the Regenerate nudge — and the
@@ -818,11 +817,13 @@
   // Lit at load only when the draft says something the film does not (D120).
   if (narration.state === 'draft' && narration.changed) { markStale(); }
 
-  // With no film there is nothing to pause, so the panel is simply always open: the
-  // Prepare screen is exactly where these are worth writing.
+  // With no film there is nothing to pause, so the panel stays as the server rendered
+  // it: open only when notes or an edited narration already steer the next Prepare
+  // (§11.3). A fresh Prepare screen has no film to tell better.
   //
-  // EXCEPT while one is being made. That run has already read the notes and cannot act
+  // Never while one is being made. That run has already read the notes and cannot act
   // on an edit, so offering the panel would be a lie; the only controls that mean
   // anything then are close and cancel.
-  window.feedNotes.open(!hasPlayer && !body.classList.contains('is-building'), 0);
+  window.feedNotes.open(
+    !hasPlayer && !panel.hidden && !body.classList.contains('is-building'), 0);
 })();

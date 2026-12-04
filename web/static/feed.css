@@ -206,9 +206,11 @@
 }
 .feed-prepare form .feed-note { max-width: none; font-size: 0.8rem; margin: 0; }
 .feed-prepare form button[type="submit"] { align-self: center; margin-top: 0.4rem; }
-/* On a wide window the open notes sheet owns the right column; leave it free. */
+/* On a wide window the notes sheet, when it shows, owns the right column; leave it free. */
 @media (min-width: 66rem) {
-  .feed-body:not(.is-building) .feed-prepare { padding-right: calc(min(26rem, 90vw) + 2rem); }
+  .feed-body:not(.is-building):has(.feed-notes:not([hidden])) .feed-prepare {
+    padding-right: calc(min(26rem, 90vw) + 2rem);
+  }
 }
 .feed-prepare button:not(.feed-idea-suggestion) {
   padding: 0.7rem 1.6rem;
@@ -220,6 +222,17 @@
   cursor: pointer;
 }
 .feed-note { max-width: 44ch; opacity: 0.6; font-size: 0.9rem; }
+
+/* The Prepare form's folded idea and narrator: a quiet line above the one button. */
+.feed-customize { margin-bottom: 1rem; }
+.feed-customize > summary {
+  cursor: pointer;
+  opacity: 0.7;
+  font-size: 0.9rem;
+}
+.feed-customize > summary:hover, .feed-customize > summary:focus-visible { opacity: 1; }
+.feed-customize[open] > summary { margin-bottom: 0.8rem; }
+.feed-customize > * + * { margin-top: 0.6rem; }
 
 /* The narrator select of both forms. It never widens its region past the viewport. */
 .feed-narrator {

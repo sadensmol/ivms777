@@ -264,10 +264,16 @@
             <p class="feed-step">{{ t("starting", context="job stage") }} · 0%</p>
           </div>
         {% else %}
+          {# A first film starts from one button (§11.1): the idea and the narrator fold
+             away, and still post with the form while folded. A stored choice opens the
+             fold, so nothing the user set is applied unseen. #}
           <form method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
-            {{ idea_field() }}
-            {{ narrator_picker() }}
+            <details class="feed-customize" {{ 'open' if idea or picker.selected else '' }}>
+              <summary>{{ t("Customize the idea and narrator") }}</summary>
+              {{ idea_field() }}
+              {{ narrator_picker() }}
+            </details>
             <button type="submit"
                     {% if narration.state == 'draft' %}title="{{ t("Speak your edited narration, and score this memory again") }}"{% endif %}
                     data-title-draft="{{ t("Speak your edited narration, and score this memory again") }}"
@@ -281,9 +287,9 @@
     {% endif %}
 
     {# Notes belong to the MEMORY, not to a film, so this sits OUTSIDE the
-       ready/not-ready branch: the screen where you most want to write them is the
-       one where the film does not exist yet (§11.3). `feed-notes.js` works with or
-       without a player. #}
+       ready/not-ready branch: on the Prepare screen it shows the notes and the edited
+       narration that will steer the next film, and stays hidden when there are none
+       (§11.3). `feed-notes.js` works with or without a player. #}
     {# `| safe` because this is a JSON document, not HTML: autoescaping turns every
        quote into &#34; and `JSON.parse` then throws, which showed up as a panel that
        renders but never lists anything. It is safe to mark: `json.dumps` has already
@@ -297,7 +303,7 @@
          is standing — or at 0:00 on the Prepare screen, where a note is about the
          film as a whole. #}
       <div class="feed-notes" id="notes-panel"
-           {{ "hidden" if ready else "" }}>
+           {{ "hidden" if ready or not notes_offered else "" }}>
         {# The whole sheet slides down to this bar. It sits over the memory's own
            description on the Prepare screen, and covering the thing you are writing
            notes ABOUT is not a trade worth making. #}
@@ -429,6 +435,12 @@
         for (const field of ideaFields) {
           field.addEventListener('input', () => fitToText(field));
           fitToText(field);
+        }
+        // A closed Customize fold-out lays nothing out, so its field measured 0 at load.
+        for (const fold of document.querySelectorAll('details.feed-customize')) {
+          fold.addEventListener('toggle', () => {
+            if (fold.open) { fold.querySelectorAll('textarea[name="idea"]').forEach(fitToText); }
+          });
         }
         // A suggestion fills the idea field of its own form (§11.1); nothing is posted.
         for (const button of document.querySelectorAll('button[data-idea]')) {

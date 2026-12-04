@@ -459,13 +459,13 @@ def test_after_the_drain_the_voice_is_gone_and_a_delete_is_404(queued):
 def test_the_delete_reply_does_not_wait_for_the_drain(client, monkeypatch):
     voice, example = voice_with_example(client)
     release = threading.Event()
-    real = sv.process_voice_deletions
+    real = sv.process_all_voice_deletions
 
-    def slow(conn, storage, owner_id):
+    def slow(conn, storage):
         release.wait(5)
-        return real(conn, storage, owner_id)
+        return real(conn, storage)
 
-    monkeypatch.setattr(voices_api, "process_voice_deletions", slow)
+    monkeypatch.setattr(voices_api, "process_all_voice_deletions", slow)
     response = client.post(f"/voices/{voice.id}/delete")
     assert response.status_code == 200 and "deleting…" in response.text
     assert not release.is_set()
@@ -480,14 +480,14 @@ def test_two_deletes_during_one_drain_use_one_thread(client, monkeypatch):
     second, _ = voice_with_example(client, "Grandpa", data=clip(freq=330.0))
     release = threading.Event()
     threads: set[int] = set()
-    real = sv.process_voice_deletions
+    real = sv.process_all_voice_deletions
 
-    def slow(conn, storage, owner_id):
+    def slow(conn, storage):
         threads.add(threading.get_ident())
         release.wait(5)
-        return real(conn, storage, owner_id)
+        return real(conn, storage)
 
-    monkeypatch.setattr(voices_api, "process_voice_deletions", slow)
+    monkeypatch.setattr(voices_api, "process_all_voice_deletions", slow)
     client.post(f"/voices/{first.id}/delete")
     client.post(f"/voices/{second.id}/delete")
     release.set()
@@ -556,12 +556,12 @@ def test_a_schedule_in_the_exit_window_gets_one_more_pass(monkeypatch):
     go = threading.Event()
     passes: list[int] = []
 
-    def stub(conn, storage, owner_id):
+    def stub(conn, storage):
         go.wait(5)
         passes.append(1)
         return 0
 
-    monkeypatch.setattr(voices_api, "process_voice_deletions", stub)
+    monkeypatch.setattr(voices_api, "process_all_voice_deletions", stub)
     context = SimpleNamespace(
         settings=SimpleNamespace(inline_drain=True, owner_id=OWNER), conn=None, voices=None
     )

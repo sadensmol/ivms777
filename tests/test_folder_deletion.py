@@ -74,6 +74,30 @@ def test_delete_folder_keeps_a_photo_shared_with_another_folder(conn, tmp_path):
     assert conn.execute("SELECT 1 FROM uploads WHERE id = ?", (up_b,)).fetchone() is not None
 
 
+def test_delete_folder_keeps_the_files_another_account_still_uses(conn, tmp_path):
+    originals, derived = _storages(tmp_path)
+    h = "cc" * 32
+    owner_a, owner_b = 1, 2
+    up_a = add_upload(conn, owner_id=owner_a, root_label="Trip")
+    up_b = add_upload(conn, owner_id=owner_b, root_label="Trip")
+    kept = add_photo(conn, owner_id=owner_a, content_hash=h, sources=("Trip/a.jpg",),
+                     upload_id=up_a, thumb_key=thumb_key(h, 320))
+    gone = add_photo(conn, owner_id=owner_b, content_hash=h, sources=("Trip/a.jpg",),
+                     upload_id=up_b, thumb_key=thumb_key(h, 320))
+    originals.write(content_key(h, ".jpg"), b"orig")
+    derived.write(thumb_key(h, 320), b"t")
+    derived.write(thumb_key(h, 1600), b"t")
+
+    enqueue_folder_deletion(conn, owner_b, "Trip")
+    process_folder_deletions(conn, originals, derived, owner_b, 320, 1600)
+
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (gone,)).fetchone() is None
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (kept,)).fetchone() is not None
+    assert originals.exists(content_key(h, ".jpg"))
+    assert derived.exists(thumb_key(h, 320))
+    assert derived.exists(thumb_key(h, 1600))
+
+
 def test_delete_folder_prunes_a_memory_left_empty_and_keeps_a_surviving_one(conn, tmp_path):
     originals, derived = _storages(tmp_path)
     up_trip = add_upload(conn, root_label="Trip")
