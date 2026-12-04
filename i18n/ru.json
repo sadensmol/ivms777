@@ -902,5 +902,26 @@
  "↻ Retelling…": "↻ Пересказываем…",
  "▶ Play": "▶ Смотреть",
  "▶ Play {language} film": "▶ Смотреть фильм — {language}",
- "❚❚ Paused — click to resume": "❚❚ Пауза — нажмите, чтобы продолжить"
+ "❚❚ Paused — click to resume": "❚❚ Пауза — нажмите, чтобы продолжить",
+ "{count} near-duplicate photo hidden": [
+  "Скрыт {count} почти одинаковый снимок",
+  "Скрыто {count} почти одинаковых снимка",
+  "Скрыто {count} почти одинаковых снимков"
+ ],
+ "Near-duplicates — {count} photo": [
+  "Почти одинаковые — {count} снимок",
+  "Почти одинаковые — {count} снимка",
+  "Почти одинаковые — {count} снимков"
+ ],
+ "The library shows only the main photo of this group. Memories and films use only the main photo. Remove takes a photo out of the library; the file on your disk stays.": "Библиотека показывает только главный снимок этой группы. Воспоминания и фильмы берут только главный снимок. «Убрать» убирает снимок из библиотеки; файл на вашем диске остаётся.",
+ "Main photo": "Главный снимок",
+ "Likeness to the main photo": "Сходство с главным снимком",
+ "Removing…": "Убираем…",
+ "Remove this photo from the library? The file on your disk stays.": "Убрать этот снимок из библиотеки? Файл на вашем диске останется.",
+ "Remove from library": "Убрать из библиотеки",
+ "Remove every photo of this group except the main photo from the library? The files on your disk stay.": "Убрать из библиотеки все снимки этой группы, кроме главного? Файлы на вашем диске останутся.",
+ "Remove all duplicates — keep the main photo": "Убрать все повторы — оставить главный снимок",
+ "Near-duplicates of {label}": "Почти одинаковые с «{label}»",
+ "This photo has no near-duplicates, so it cannot be removed here.": "У этого снимка нет почти одинаковых, поэтому здесь его убрать нельзя.",
+ "At least one photo of the group must stay in the library.": "Хотя бы один снимок группы должен остаться в библиотеке."
 }
