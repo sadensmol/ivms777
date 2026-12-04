@@ -319,6 +319,8 @@ def _matches_from(
             ancestor = ancestor.parent
         return False
     siblings = _element_siblings(node)
+    if node not in siblings:
+        return False
     before = siblings[: siblings.index(node)]
     if combinator == "+":
         return bool(before) and _matches_from(before[-1], parts, k - 1, scope)
@@ -452,6 +454,7 @@ def page(tmp_path_factory) -> Page:
         use_fake_embedder=True,
         use_fake_inference=True,
         models_base_url="http://models.invalid:9000",
+        require_login=False,
     )
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     with pytest.MonkeyPatch.context() as patch:
