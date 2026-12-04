@@ -1360,7 +1360,8 @@ def _prompt(
     The description, the idea, the digest, each photograph's brief and each told
     sentence can be clipped, to one shared length; the title, the notes, the directions
     and the cast list cannot. Numbering is the contract, so a brief or a sentence is
-    clipped, never dropped.
+    clipped, never dropped. When only the ESTIMATE says even the shortest form does not
+    fit, nothing but the photo listing is clipped and the prompt is sent.
     """
     texts = shots or [shot.line for shot in edit.shots]
     briefs = [texts[index] if index < len(texts) else "" for index in range(len(edit.shots))]
@@ -1384,13 +1385,19 @@ def _prompt(
         return None
     # Over only by the ESTIMATE, which errs high, and this answer is short (numbers, a
     # few cards): sent, as before the check existed. Refusing here undressed every
-    # memory on a 4096 context whenever the server could not count.
+    # memory on a 4096 context whenever the server could not count, and a floor-cut
+    # prompt cut the idea and the story it is asked to dress. So only the listing is
+    # clipped, to its share of what is left; every other text goes whole.
+    fixed = _assemble(title, description, edit, language, digest, notes, directions,
+                      speakers, listing="", insist=insist, told=told, idea=idea)
+    cap = brief_chars(len(briefs), len(fixed), context_tokens)
+    prompt = prompt_with([description, idea, digest, *_clipped(briefs, cap), *(told or [])])
     logger.warning(
         "the dressing prompt is ~%d estimated tokens against a %d-token context with %d "
         "kept for the answer; the server could not count it, so it is sent anyway",
-        fit.tokens, context_tokens, RESERVED_TOKENS,
+        _estimated_tokens(prompt), context_tokens, RESERVED_TOKENS,
     )
-    return fit.prompt
+    return prompt
 
 
 def _estimated_tokens(text: str) -> int:

@@ -3266,7 +3266,9 @@ When even the floor length (one short line each) does not fit:
   line, and the told story stands, each sentence on its own photograph, with no title
   cards and no cast, as after a failed call. When only the ESTIMATE puts it over, it is
   **sent anyway** with a warning: the estimate errs high and this answer is short
-  (numbers and a few cards). A dressing prompt for a three-photograph memory is ~6 500
+  (numbers and a few cards). It is then cut no further than before this check: only
+  the photo listing is clipped, to its share of what is left; the idea, the
+  description, the digest and the told sentences go whole. A dressing prompt for a three-photograph memory is ~6 500
   characters, ~2 180 tokens by the estimate, so refusing on the estimate would leave
   every memory on a 4096 context undressed whenever the server cannot count.
 
