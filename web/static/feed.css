@@ -94,16 +94,69 @@
 .feed-actions > * { pointer-events: auto; }
 /* Download and close go to the right; the row wraps on a narrow window. */
 .feed-actions > .feed-lang { margin-right: auto; }
-/* Bounded and scrolling inside itself, left-aligned: the notes sheet and the bubbles
-   own the right column. */
+/* Left-aligned: the notes sheet and the bubbles own the right column. Folded, the
+   region is only as wide as its bar, so it covers as little of the film as it can;
+   open, its body is the region's one scroller (`.feed-settings-body`). */
 .feed-settings {
   pointer-events: auto;
   width: min(36rem, 100%);
-  max-height: 45vh;
-  overflow-y: auto;
 }
+.feed-settings.is-collapsed { width: auto; max-width: min(36rem, 100%); }
 @media (max-width: 66rem) {
-  .feed-body:has(.feed-settings) .feed-notes { max-height: calc(55vh - 7rem); }
+  .feed-body:has(.feed-settings:not(.is-collapsed)) .feed-notes { max-height: calc(55vh - 7rem); }
+}
+/* The settings' handle, the twin of the notes sheet's title bar: ↻ Regenerate stays
+   here, so a film that is out of date still says so while the settings are folded. */
+.feed-settings-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.feed-settings-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.feed-settings-chevron { opacity: 0.6; transition: transform 0.25s ease; }
+.feed-settings:not(.is-collapsed) .feed-settings-chevron { transform: rotate(-180deg); }
+.feed-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: calc(45vh - 2.5rem);
+  max-width: 36rem;
+  overflow-y: auto;
+  transition: max-height 0.28s ease, opacity 0.2s ease;
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a transparent;
+}
+.feed-settings-body::-webkit-scrollbar { width: 12px; }
+.feed-settings-body::-webkit-scrollbar-track { background: transparent; }
+.feed-settings-body::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 8px;
+  border: 3px solid transparent; background-clip: content-box; }
+.feed-settings-body::-webkit-scrollbar-thumb:hover { background: #555; background-clip: content-box; }
+.feed-settings:not(.is-collapsed) .feed-settings-body { margin-top: 0.6rem; }
+/* Folded, the body adds no width, so the region is the bar's width, and it leaves the
+   Tab order; both wait for the slide to end. */
+.feed-settings.is-collapsed .feed-settings-body {
+  overflow: hidden;
+  max-height: 0;
+  max-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: max-height 0.28s ease, opacity 0.2s ease,
+    max-width 0s linear 0.28s, visibility 0s linear 0.28s;
 }
 
 .feed-close {
@@ -117,20 +170,48 @@
   cursor: pointer;
   transition: opacity 0.4s ease;
 }
-.feed-body.is-playing .feed-close { opacity: 0.25; }
 .feed-close:hover, .feed-close:focus { opacity: 1; }
 
+/* The Prepare screen scrolls as ONE region when it is taller than the window, with the
+   notes sheet's thin dark scrollbar. The auto margins centre short content and let tall
+   content start at the top: a centred column would cut off both of its ends. */
 .feed-prepare {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 1rem;
   height: 100vh;
-  padding: 2rem;
+  padding: 2rem 2rem 5rem;
+  overflow-y: auto;
   text-align: center;
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a transparent;
 }
-.feed-prepare button {
+.feed-prepare::-webkit-scrollbar { width: 12px; }
+.feed-prepare::-webkit-scrollbar-track { background: transparent; }
+.feed-prepare::-webkit-scrollbar-thumb { background: #3a3a3a; border-radius: 8px;
+  border: 3px solid transparent; background-clip: content-box; }
+.feed-prepare > :first-child { margin-top: auto; }
+.feed-prepare > :last-child { margin-bottom: auto; }
+.feed-prepare h1, .feed-prepare > p { margin-left: 0; margin-right: 0; max-width: 46rem; }
+/* The form is a card under the memory's title: left-aligned, as wide as the regenerate
+   settings. Only its main button is centred. */
+.feed-prepare form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: min(36rem, 100%);
+  text-align: left;
+}
+.feed-prepare form .feed-note { max-width: none; font-size: 0.8rem; margin: 0; }
+.feed-prepare form button[type="submit"] { align-self: center; margin-top: 0.4rem; }
+/* On a wide window the notes sheet, when it shows, owns the right column; leave it free. */
+@media (min-width: 66rem) {
+  .feed-body:not(.is-building):has(.feed-notes:not([hidden])) .feed-prepare {
+    padding-right: calc(min(26rem, 90vw) + 2rem);
+  }
+}
+.feed-prepare button:not(.feed-idea-suggestion) {
   padding: 0.7rem 1.6rem;
   border: 1px solid #555;
   border-radius: 0.4rem;
@@ -180,16 +261,21 @@
   max-width: 100%;
   font-size: 0.85rem;
 }
+/* Full width and sized to its text by the page script, like a note's field (§11.3): no
+   little window with its own scrollbar, no resize handle. */
 .feed-idea textarea {
+  width: 100%;
   min-width: 0;
   max-width: 100%;
+  min-height: 2.1rem;
   padding: 0.3rem 0.4rem;
   border: 1px solid #444;
   border-radius: 0.35rem;
   background: #161616;
   color: #fff;
   font: inherit;
-  resize: vertical;
+  resize: none;
+  overflow: hidden;
 }
 .feed-idea-suggestions {
   display: flex;
@@ -219,6 +305,7 @@
   align-items: center;
   gap: 0.4rem;
   margin: 0;
+  transition: opacity 0.4s ease;
 }
 .feed-lang-label { font-size: 0.8rem; opacity: 0.7; }
 .feed-lang button {
@@ -236,12 +323,10 @@
 .feed-lang button.is-current { opacity: 1; border-color: #999; }
 
 /* Regenerate, with what this film is and the narrator for the next one. The panel
-   carries its own scrim, so it fades with the control while the film plays. */
+   carries its own scrim. */
 .feed-regen {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 0.4rem;
   margin: 0;
   padding: 0.6rem 0.8rem;
   border-radius: 0.5rem;
@@ -253,7 +338,7 @@
 .feed-this-film { font-weight: 600; }
 .feed-other-voices { opacity: 0.8; }
 .feed-regen .feed-note { max-width: none; font-size: 0.8rem; }
-.feed-regen button {
+.feed-regen button[type="submit"] {
   padding: 0.25rem 0.7rem;
   border: 1px solid #444;
   border-radius: 1rem;
@@ -265,10 +350,22 @@
   opacity: 0.55;
   transition: opacity 0.4s ease;
 }
-.feed-regen button:hover { opacity: 1; }
-.feed-body.is-playing .feed-regen { opacity: 0.12; }
-.feed-body.is-playing .feed-lang { opacity: 0.15; }
+.feed-regen button[type="submit"]:hover { opacity: 1; }
 .feed-lang:hover { opacity: 1 !important; }
+
+/* WHILE THE FILM PLAYS the controls leave the picture (design §11.1). Dimmed was not
+   enough: a 12 % panel still reads clearly over a bright frame, and the region's own
+   scrollbar was never dimmed at all. The settings region goes for the whole playback;
+   the action row goes once the pointer rests (`is-idle`, set by feed-gl.js) and comes
+   back at its normal look on any pointer activity. */
+.feed-body.is-playing .feed-settings:not(:has(button.is-stale)) { display: none; }
+.feed-body.is-playing.is-idle .feed-lang,
+.feed-body.is-playing.is-idle .feed-close,
+.feed-body.is-playing.is-idle .feed-busy,
+.feed-body.is-playing.is-idle:not(.is-exporting) .feed-download {
+  opacity: 0;
+  pointer-events: none;
+}
 
 /* Only the CAPTION's slide-in is dropped here. The CAMERA is deliberately NOT gated
    on this: freezing it turned the film into a slideshow for anyone with macOS "Reduce
@@ -330,6 +427,7 @@
   font-size: 0.9rem;
   max-width: 80vw;
   text-align: center;
+  transition: opacity 0.4s ease;
 }
 
 /* What a film is missing, and why — shown on the title card so a silent film
@@ -446,7 +544,6 @@
   transition: opacity 0.4s ease;
 }
 .feed-download:hover { opacity: 1; }
-.feed-body.is-playing .feed-download { opacity: 0.12; }
 /* WHILE RECORDING it must stay readable and stay clickable — it is also the stop
    button, and a control that fades out mid-export is a control that looks broken. */
 .feed-body.is-exporting .feed-download {
@@ -730,22 +827,28 @@
    says so. A note written and then forgotten is worse than one never written — the
    viewer believes they have been heard. So the control announces itself until it is
    used (design §11.3). */
-.feed-regen button.is-stale {
+.feed-regen button[type="submit"].is-stale {
   opacity: 1;
   border-color: #7ab8ff;
   background: rgba(30, 80, 140, 0.9);
   animation: feed-nudge 2.2s ease-in-out infinite;
 }
-/* It stays lit even while the film plays, where the controls normally fade right
-   back — that is exactly when it would otherwise be missed. */
-.feed-body.is-playing .feed-regen:has(button.is-stale) { opacity: 1; }
+/* It stays lit even while the film plays, where the other controls are hidden — that
+   is exactly when it would otherwise be missed. It shows as the button ALONE: the rest
+   of the panel and its scrim would cover half the picture again (design §11.3). */
+.feed-body.is-playing .feed-regen:has(button.is-stale) {
+  padding: 0;
+  background: transparent;
+}
+.feed-body.is-playing .feed-regen:has(button.is-stale) .feed-settings-title,
+.feed-body.is-playing .feed-regen:has(button.is-stale) .feed-settings-body { display: none; }
 @keyframes feed-nudge {
   0%, 100% { box-shadow: 0 0 0 0 rgba(122, 184, 255, 0.55); }
   50%      { box-shadow: 0 0 0 0.5rem rgba(122, 184, 255, 0); }
 }
 /* Pulsing is a nudge, not the message: the colour alone still carries it. */
 @media (prefers-reduced-motion: reduce) {
-  .feed-regen button.is-stale { animation: none; }
+  .feed-regen button[type="submit"].is-stale { animation: none; }
 }
 
 /* WHILE A FILM IS BEING MADE, only two controls mean anything: close, and cancel. The

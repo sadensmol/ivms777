@@ -12,6 +12,7 @@ write under a photograph.
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -85,9 +86,25 @@ MAX_OUTPUT_TOKENS = 2000
 # 6 388 (en), i.e. ~3.5 chars/token; 3.0 is used here so the estimate errs towards
 # trimming a little too much rather than one token too few.
 CHARS_PER_TOKEN = 3.0
-# Room kept for the answer plus the chat template's own tokens — the server counts the
-# request as prompt + what it is asked to generate.
-RESERVED_TOKENS = MAX_OUTPUT_TOKENS + 256
+# The chat template's own tokens, which the server counts on top of the prompt.
+CHAT_TEMPLATE_TOKENS = 256
+# Room kept for the answer plus the chat template — the server counts the request as
+# prompt + what it is asked to generate.
+RESERVED_TOKENS = MAX_OUTPUT_TOKENS + CHAT_TEMPLATE_TOKENS
+# The DRESS answer is not a story: one `{"sentence", "shot", "voice"}` entry per passage,
+# at most six cards, a cast, a music prompt and a two-to-four-part score plan. Keeping the
+# story's 2000 tokens free for it refused ordinary memories on a 4096 context (a 3-photo
+# Automatic memory's prompt is ~1900 tokens, and only 1840 were left). These are
+# ESTIMATES from the schema, not measurements: ~20 tokens per entry, ~450 for the rest.
+# They decide only the cut and the refusal; the call still asks for up to
+# MAX_OUTPUT_TOKENS, so an answer longer than the estimate runs on into whatever room the
+# context has left rather than being stopped at the estimate.
+DRESS_ANSWER_BASE_TOKENS = 450
+DRESS_ANSWER_TOKENS_PER_PASSAGE = 20
+# How short a text the story prompts' cut may leave (§11.1). Lower than a brief's floor
+# below: a 40-photograph memory with 40 passages fits a 4096 context only with its lines
+# near this length, and a short line beats no title cards and no cast at all.
+MIN_CUT_CHARS = 30
 # Below this a brief says nothing about its photograph, and a story written from
 # nothing is worse than a shorter listing. A memory whose listing cannot fit even at
 # this width is over the context however it is cut — that is a floor, not a promise,
@@ -96,6 +113,10 @@ MIN_BRIEF_CHARS = 80
 # `"40. "` plus the clip marker and the newline — charged per line so the estimate is
 # the WHOLE listing rather than just its briefs.
 LINE_OVERHEAD_CHARS = 7
+# How many times the telling prompt is cut and counted again. A cut is sized from the
+# last count, so one round is normally enough; the rest absorb rounding and a server
+# count that is not linear in characters.
+MAX_FIT_ROUNDS = 6
 _MUSIC_TAIL = (
     "Atmospheric cinematic instrumental, slow, warm pads and soft piano, gentle, "
     "unobtrusive, no vocals, no drums."
@@ -286,8 +307,8 @@ def write_story(
     low, high = narration_words(len(edit.shots), _note_count(notes))
     known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos or [], 1)]
                       + ([facts] if facts else []))
-    prose = _tell(client, model, title, description, known, notes, language, low, high,
-                  teller, idea, tribute)
+    prose = _tell(client, model, title, description, photos or [], facts, notes, language,
+                  low, high, teller, idea, tribute, context_tokens=context_tokens)
     if prose and not _is_in_language(prose, language):
         # Composing in a second language is hard for a small model; TRANSLATING text it
         # can already see is much easier, so the fallback is a translation pass rather
@@ -533,33 +554,145 @@ _TELL_NOTES = {
 }
 
 
-def _tell(client, model: str, title: str, description: str, known: str, notes: str,
-          language: str, low: int, high: int, teller: str, idea: str = "",
-          tribute: str = "") -> str:
-    """The story. One call, one job, no bookkeeping. "" when it could not be written."""
+def _tell(client, model: str, title: str, description: str, photos: Sequence[str],
+          facts: str, notes: str, language: str, low: int, high: int, teller: str,
+          idea: str = "", tribute: str = "", *, context_tokens: int | None = None) -> str:
+    """The story. One call, one job, no bookkeeping. "" when it could not be written.
+
+    The prompt is CUT TO FIT `context_tokens` with the answer's room kept (§11.1): the
+    description, the idea, each photo line and the facts can be clipped; the title and
+    the notes cannot."""
     template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
     note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)
                   if notes.strip() else "")
     teller_block = (_TELLER.get(language, _TELLER[DEFAULT]).format(name=teller)
                     if teller else "")
-    idea_block = (_TELL_IDEA.get(language, _TELL_IDEA[DEFAULT]).format(idea=idea)
-                  if idea else "")
     if tribute:
         teller_block = (_TRIBUTE.get(language, _TRIBUTE[DEFAULT]).format(name=tribute)
                         + teller_block)
-    prompt = template.format(title=title, description=description, teller=teller_block,
-                             idea=idea_block, known=known or "-", notes=note_block,
-                             low=low, high=high)
+
+    def prompt_with(texts: Sequence[str]) -> str:
+        description, idea, facts, *photos = texts
+        known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos, 1)]
+                          + ([facts] if facts else []))
+        idea_block = (_TELL_IDEA.get(language, _TELL_IDEA[DEFAULT]).format(idea=idea)
+                      if idea else "")
+        return template.format(title=title, description=description, teller=teller_block,
+                               idea=idea_block, known=known or "-", notes=note_block,
+                               low=low, high=high)
+
+    fit = _fitted(client, prompt_with, [description, idea, facts, *photos],
+                  context_tokens - RESERVED_TOKENS if context_tokens else None)
+    if not fit.fits:
+        # Refused on an estimate too: the answer here IS the story, and sending it with
+        # less than its room is how the answer gets cut mid-JSON.
+        logger.error(
+            "the telling prompt is %d tokens against a %d-token context with %d kept for "
+            "the answer, and nothing more can be cut: it is not sent",
+            fit.tokens, context_tokens, RESERVED_TOKENS,
+        )
+        return ""
     try:
-        payload = _loads(client.text_complete(
-            model, [{"role": "user", "content": prompt}],
+        raw = client.text_complete(
+            model, [{"role": "user", "content": fit.prompt}],
             json_schema=_STORY_SCHEMA_TEXT, temperature=0.85,
             max_tokens=MAX_OUTPUT_TOKENS,
-        ))
+        )
     except Exception:
         logger.exception("the story pass failed; falling back to a wordless film")
         return ""
+    try:
+        payload = _loads(raw)
+    except ValueError:
+        # The call is grammar-constrained, so JSON that does not close was stopped
+        # mid-answer — by the token limit. A parse traceback here hid that cause.
+        logger.error("the story answer is incomplete JSON (%d characters): the server most "
+                     "likely cut it at its token limit; the film has no story", len(raw))
+        return ""
     return str(payload.get("story") or "").strip()
+
+
+@dataclass(frozen=True, slots=True)
+class _Fit:
+    """The most-cut prompt `_fitted` reached and its last count. `counted`: the text
+    server counted it; False when it was estimated from characters."""
+
+    prompt: str
+    tokens: int
+    counted: bool
+    fits: bool
+
+
+def _fitted(client, prompt_with: Callable[[Sequence[str]], str], texts: list[str],
+            room: int | None) -> _Fit:
+    """`prompt_with(texts)`, with `texts` clipped to ONE shared length so that the prompt
+    is at most `room` tokens — the context less what the caller keeps for its answer; a
+    text shorter than that length stays whole. When even the floor length does not fit,
+    the floor-length prompt comes back with `fits` False and the caller decides (§11.1).
+    `room` None (the context is unknown): nothing is cut."""
+    prompt = prompt_with(texts)
+    if room is None:
+        return _Fit(prompt=prompt, tokens=0, counted=False, fits=True)
+    count = _token_counter(client)
+    cap: int | None = None
+    for _ in range(MAX_FIT_ROUNDS):
+        tokens, counted = count(prompt)
+        if tokens <= room or cap == MIN_CUT_CHARS:
+            break
+        clipped = _clipped(texts, cap)
+        cut = math.ceil((tokens - room) * len(prompt) / tokens)
+        cap = _shared_cap([len(text) for text in texts],
+                          sum(len(text) for text in clipped) - cut)
+        prompt = prompt_with(_clipped(texts, cap))
+    else:
+        tokens, counted = count(prompt)
+    return _Fit(prompt=prompt, tokens=tokens, counted=counted, fits=tokens <= room)
+
+
+def _clipped(texts: Sequence[str], cap: int | None) -> list[str]:
+    return [text if cap is None or len(text) <= cap else f"{text[:cap].rstrip()}…"
+            for text in texts]
+
+
+def _shared_cap(lengths: Sequence[int], budget: int) -> int:
+    """The largest length every text may keep so that, clipped to it with its "…", the
+    texts total at most `budget` characters. Never below `MIN_CUT_CHARS`."""
+    def total(cap: int) -> int:
+        return sum(min(length, cap) + (length > cap) for length in lengths)
+
+    low, high = MIN_CUT_CHARS, max([MIN_CUT_CHARS, *lengths])
+    while low < high:
+        middle = (low + high + 1) // 2
+        if total(middle) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _token_counter(client) -> Callable[[str], tuple[int, bool]]:
+    """Counts with the text server when the client can (`text_tokens`), else from
+    characters; the flag says which. The first failure or missing answer switches to the
+    estimate for good: a server that could not count once is not asked on every round."""
+    server = getattr(client, "text_tokens", None)
+
+    def count(text: str) -> tuple[int, bool]:
+        nonlocal server
+        if server is not None:
+            try:
+                tokens = server(text)
+            except Exception as error:  # noqa: BLE001 - the estimate is the fallback
+                logger.warning("the text server could not count the story prompt (%s); "
+                               "estimating it from its characters", error)
+                server = None
+            else:
+                if type(tokens) is int and tokens > 0:
+                    return tokens, True
+                server = None
+        # Rounded UP: a whole-token estimate must never round a prompt under the room.
+        return math.ceil(len(text) / CHARS_PER_TOKEN), False
+
+    return count
 
 
 # Sentence boundaries for the cut. Deterministic on purpose: splitting prose is
@@ -1003,22 +1136,27 @@ def _attempt(client, model, title, description, edit, shots, language, digest=""
              notes="", directions="", speakers="", *, insist: bool,
              context_tokens: int | None = None,
              told: list[str] | None = None, idea: str = "") -> Story:
-    prompt = _prompt(title, description, edit, shots, language, digest, notes,
+    prompt = _prompt(client, title, description, edit, shots, language, digest, notes,
                      directions, speakers, insist=insist,
                      context_tokens=context_tokens, told=told, idea=idea)
-    try:
-        raw = client.text_complete(
-            model,
-            [{"role": "user", "content": prompt}],
-            json_schema=(STORY_SCHEMA | {"required": [*STORY_SCHEMA["required"], "music_asked"]}
-                         if idea else STORY_SCHEMA),
-            temperature=0.8,
-            max_tokens=MAX_OUTPUT_TOKENS,
-        )
-        payload = _loads(raw)
-    except Exception:  # a wordless film beats no film
-        logger.exception("story pass failed; falling back to a wordless film")
-        payload = {}
+    # No prompt: it cannot fit with room for its answer, and `_prompt` said so. The told
+    # story then stands without cards or a cast, as for a failed call.
+    payload = {}
+    if prompt is not None:
+        try:
+            raw = client.text_complete(
+                model,
+                [{"role": "user", "content": prompt}],
+                json_schema=(STORY_SCHEMA
+                             | {"required": [*STORY_SCHEMA["required"], "music_asked"]}
+                             if idea else STORY_SCHEMA),
+                temperature=0.8,
+                max_tokens=MAX_OUTPUT_TOKENS,
+            )
+            payload = _loads(raw)
+        except Exception:  # a wordless film beats no film
+            logger.exception("story pass failed; falling back to a wordless film")
+            payload = {}
     if not isinstance(payload, dict):
         payload = {}
     script, voices, matched = _script(payload.get("script"), len(edit.shots), told)
@@ -1226,37 +1364,65 @@ def _listing(texts: list[str], shot_count: int, cap: int | None) -> str:
     return "\n".join(lines)
 
 
-def _prompt(
-    title: str, description: str, edit: Edit, shots: list[str] | None, language: str,
-    digest: str = "", notes: str = "", directions: str = "", speakers: str = "",
-    *, insist: bool = False, context_tokens: int | None = None,
-    told: list[str] | None = None, idea: str = "",
-) -> str:
-    """The story prompt, CUT TO FIT the server's context (§11.1).
+def dress_reserved_tokens(passages: int) -> int:
+    """The tokens the dress prompt leaves free for a story of `passages` passages: its
+    estimated answer plus the chat template, never more than the story's own reserve
+    (§11.1)."""
+    return min(RESERVED_TOKENS,
+               DRESS_ANSWER_BASE_TOKENS + DRESS_ANSWER_TOKENS_PER_PASSAGE * passages
+               + CHAT_TEMPLATE_TOKENS)
 
-    Assembled twice on purpose: once with no listing at all, to measure what the fixed
-    instructions, the notes and the digest already cost, and again with the listing
-    given whatever room is left. Guessing that share in advance would either waste
-    context or overrun it, and an overrun costs the whole call.
+
+def _prompt(
+    client, title: str, description: str, edit: Edit, shots: list[str] | None,
+    language: str, digest: str = "", notes: str = "", directions: str = "",
+    speakers: str = "", *, insist: bool = False, context_tokens: int | None = None,
+    told: list[str] | None = None, idea: str = "",
+) -> str | None:
+    """The story prompt, CUT TO FIT the server's context (§11.1), or None when the server
+    counts even the shortest form over the room for the answer.
+
+    The description, the idea, the digest, each photograph's brief and each told
+    sentence can be clipped, to one shared length; the title, the notes, the directions
+    and the cast list cannot. Numbering is the contract, so a brief or a sentence is
+    clipped, never dropped. When only the ESTIMATE says even the shortest form does not
+    fit, nothing but the photo listing is clipped and the prompt is sent.
     """
     texts = shots or [shot.line for shot in edit.shots]
+    briefs = [texts[index] if index < len(texts) else "" for index in range(len(edit.shots))]
+
+    def prompt_with(cuttable: Sequence[str]) -> str:
+        description, idea, digest, *rest = cuttable
+        return _assemble(title, description, edit, language, digest, notes, directions,
+                         speakers, listing=_listing(rest[:len(briefs)], len(briefs), None),
+                         insist=insist, told=rest[len(briefs):], idea=idea)
+
+    reserved = dress_reserved_tokens(len(told or edit.shots))
+    fit = _fitted(client, prompt_with, [description, idea, digest, *briefs, *(told or [])],
+                  context_tokens - reserved if context_tokens else None)
+    if fit.fits:
+        return fit.prompt
+    if fit.counted:
+        logger.error(
+            "the dressing prompt is %d tokens against a %d-token context with %d kept "
+            "for the answer, and nothing more can be cut: it is not sent",
+            fit.tokens, context_tokens, reserved,
+        )
+        return None
+    # Over only by the ESTIMATE, which errs high, and this answer is short (numbers, a
+    # few cards): sent, as before the check existed. Refusing here undressed every
+    # memory on a 4096 context whenever the server could not count, and a floor-cut
+    # prompt cut the idea and the story it is asked to dress. So only the listing is
+    # clipped, to its share of what is left; every other text goes whole.
     fixed = _assemble(title, description, edit, language, digest, notes, directions,
                       speakers, listing="", insist=insist, told=told, idea=idea)
-    cap = brief_chars(len(edit.shots), len(fixed), context_tokens)
-    listing = _listing(texts, len(edit.shots), cap)
-    prompt = _assemble(title, description, edit, language, digest, notes, directions,
-                       speakers, listing=listing, insist=insist, told=told, idea=idea)
-    if context_tokens and _estimated_tokens(prompt) + RESERVED_TOKENS > context_tokens:
-        # Nothing left to cut: the instructions, the notes and one floor-width line per
-        # photograph already fill the context. Say so — if the server does reject this,
-        # the film fails for want of narration, and that reads as a broken feature
-        # unless the log says otherwise. The estimate is deliberately pessimistic, so
-        # this is a warning about a risk, not a prediction of a failure.
-        logger.warning(
-            "the story prompt is ~%d estimated tokens against a %d-token context and "
-            "may be rejected: this memory has too many photographs for this context",
-            _estimated_tokens(prompt), context_tokens,
-        )
+    cap = brief_chars(len(briefs), len(fixed), context_tokens)
+    prompt = prompt_with([description, idea, digest, *_clipped(briefs, cap), *(told or [])])
+    logger.warning(
+        "the dressing prompt is ~%d estimated tokens against a %d-token context with %d "
+        "kept for the answer; the server could not count it, so it is sent anyway",
+        _estimated_tokens(prompt), context_tokens, reserved,
+    )
     return prompt
 
 
