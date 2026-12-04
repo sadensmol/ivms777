@@ -15,7 +15,11 @@ from ingest.duplicates import (
     regroup_duplicates,
 )
 from ingest.folders import PhotoRemovalRefused, request_group_removal, request_photo_removal
+from ingest.pipeline import drain_pass
+from ingest.vocab import load_vocab
 from tests.factories import add_photo
+from web.app import VOCAB_PATH
+from web.deps import build_context
 
 OWNER = 1
 RULE = DuplicateRule(phash_max=10, image_min=0.90)
@@ -124,3 +128,18 @@ def test_a_photo_in_no_group_cannot_be_removed(conn):
         request_group_removal(conn, OWNER, alone)
     with pytest.raises(PhotoRemovalRefused):
         request_photo_removal(conn, OWNER, alone)
+
+
+def test_a_worker_pass_groups_every_account_on_its_own(settings):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    ctx = build_context(settings)
+    other = OWNER + 1
+    main = _photo(ctx.conn, "f1", pixels=4000, thumb_key="t1")
+    member = _photo(ctx.conn, "f2", thumb_key="t2")
+    their_main = _photo(ctx.conn, "f3", owner_id=other, pixels=4000, thumb_key="t3")
+    their_member = _photo(ctx.conn, "f4", owner_id=other, thumb_key="t4")
+
+    drain_pass(ctx, load_vocab(VOCAB_PATH))
+
+    assert duplicate_group(ctx.conn, OWNER, member) == [main, member]
+    assert duplicate_group(ctx.conn, other, their_member) == [their_main, their_member]

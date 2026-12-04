@@ -662,3 +662,24 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
 .person-photo-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px;
   background: #222; }
 .photo-people { margin: 8px 0; color: #ddd; }
+
+/* Accounts (§3.2): the login and create-account pages, and the nav's account. */
+.nav-account { color: #bbb; font-size: 13px; }
+.nav-logout { margin: 0; }
+.nav-logout button { background: none; border: 0; color: #888; cursor: pointer; font: inherit; font-size: 13px; padding: 0; }
+.nav-logout button:hover { color: #fff; }
+.account-page { max-width: 22rem; margin: 4rem auto; padding: 0 1rem; }
+.account-form { display: flex; flex-direction: column; gap: 0.9rem; }
+.account-form label { display: flex; flex-direction: column; gap: 0.3rem; color: #bbb; }
+.account-form input { padding: 0.5rem 0.6rem; font: inherit; }
+.account-form button { padding: 0.55rem; font: inherit; cursor: pointer; }
+.account-intro, .account-switch { color: #999; }
+.account-error { color: #e07a6a; }
+.settings-scope { color: #999; font-size: 13px; margin-top: -0.25rem; }
+
+/* The update notice (§13): one bar over every page, never a reload. */
+.update-notice { position: fixed; top: 0; left: 0; right: 0; z-index: 1000;
+                 display: flex; align-items: center; justify-content: center; gap: 1rem;
+                 padding: 0.5rem 1rem; background: #2d3a55; color: #f2f4f8; font-size: 14px; }
+.update-notice[hidden] { display: none; }
+.update-notice button { font: inherit; cursor: pointer; }

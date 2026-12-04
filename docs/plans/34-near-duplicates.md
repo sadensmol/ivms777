@@ -70,7 +70,7 @@ none
 - [D8](#decisions) — Model: a new `ctx=duplicates:<id>` that mirrors `similar:<id>`.
 - [D9](#decisions) — Model: a `photo_removals` outbox that reuses the folder-deletion photo cascade.
 - [D10](#decisions) — Model: members are filtered where photos are picked, plus at the film's photo read.
-- [D11](#decisions) — Model: the plan is also copied to `docs/plans/33-near-duplicates.md` (project convention).
+- [D11](#decisions) — Model: the plan is also copied to `docs/plans/34-near-duplicates.md` (project convention).
 
 **Risks**
 - The 0.90 cosine bar is not measured on the owner's library ([M2](#appendix)). A bar that is too high only leaves some near-duplicates visible. That is the safe direction: no photo is hidden by mistake. Both values are settings.
@@ -175,12 +175,12 @@ Add `duplicate_of IS NULL` to both `seed_candidates` queries and to `tribute_can
 
 ### S8 — Plan snapshot in the repo
 
-Copy the final plan to `docs/plans/33-near-duplicates.md`. This is the project's plan convention.
+Copy the final plan to `docs/plans/34-near-duplicates.md`. This is the project's plan convention.
 
 <details>
 <summary>S8 details</summary>
 
-- where: `docs/plans/33-near-duplicates.md`
+- where: `docs/plans/34-near-duplicates.md`
 - needs: [S1](#s1-write-the-design-first)–[S7](#s7-memories-tributes-and-films-use-main-photos-only)
 - check: the file exists and matches the final design
 
@@ -369,7 +369,7 @@ none yet
 
 #### D11 — Plan copy in `docs/plans/` (2026-12-02, PLAN, builder)
 
-- decided: I decided to add `docs/plans/33-near-duplicates.md` as the project's plan snapshot. The run plan stays at the run base and is not committed.
+- decided: I decided to add `docs/plans/34-near-duplicates.md` as the project's plan snapshot. The run plan stays at the run base and is not committed.
 - done: Wrote [S8](#s8-plan-snapshot-in-the-repo); no implementation yet.
 - why: project `CLAUDE.md` says every plan lives in `docs/plans/NN-*.md`; the last one is `32-tributes.md`.
 - where: [S8](#s8-plan-snapshot-in-the-repo)

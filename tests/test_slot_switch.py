@@ -5,9 +5,10 @@ import pytest
 
 from config import Settings
 from db.connection import connect, migrate
-from db.settings import get_setting
+from db.settings import APP_SCOPE, get_setting
 from db.vectors import ensure_vec_dim, vec_dim
 from embedding.store import read_vector, write_vector
+from ingest.jobs import reprocess
 from models import slots
 from tests.factories import add_photo
 
@@ -70,7 +71,7 @@ def test_switching_the_image_embedder_requeues_embed_and_taxonomy(tmp_path):
     assert result.stages == ("embed", "taxonomy")
     assert result.photos_requeued == 1
     assert _stages(conn, pid) == {"embed": "pending", "taxonomy": "pending"}
-    assert get_setting(conn, 1, "model_slot.image_embed") == "siglip2-so400m-512"
+    assert get_setting(conn, APP_SCOPE, "model_slot.image_embed") == "siglip2-so400m-512"
     assert slots.resolve_key(conn, settings, "image_embed") == "siglip2-so400m-512"
 
 
@@ -110,7 +111,7 @@ def test_switching_the_planner_requeues_nothing(tmp_path):
     assert result.stages == ()
     assert result.photos_requeued == 0
     assert _stages(conn, pid) == {}  # the planner stores nothing
-    assert get_setting(conn, 1, "model_slot.planner") == "qwen3-4b-2507"
+    assert get_setting(conn, APP_SCOPE, "model_slot.planner") == "qwen3-4b-2507"
 
 
 def test_switching_to_the_active_model_is_a_noop(tmp_path):
@@ -122,11 +123,20 @@ def test_switching_to_the_active_model_is_a_noop(tmp_path):
 
 
 def test_only_the_owners_photos_are_requeued(tmp_path):
+    # The per-account Reprocess (/upload) stays the owner's own; a model switch is
+    # app-wide (design §4.1) and requeues every account's photos (the test below).
+    conn = _conn(tmp_path)
+    mine, theirs = _photo(conn, 1, "a"), _photo(conn, 2, "b")
+    assert reprocess(conn, 1, "caption", "caption_embed") == 1
+    assert _stages(conn, mine) and not _stages(conn, theirs)
+
+
+def test_a_switch_requeues_the_photos_of_every_account(tmp_path):
     conn = _conn(tmp_path)
     mine, theirs = _photo(conn, 1, "a"), _photo(conn, 2, "b")
     result = slots.switch(conn, _settings(tmp_path), "caption", "qwen3-vl-4b")
-    assert result.photos_requeued == 1
-    assert _stages(conn, mine) and not _stages(conn, theirs)
+    assert result.photos_requeued == 2
+    assert _stages(conn, mine) and _stages(conn, theirs)
 
 
 def test_an_unknown_model_is_refused_and_writes_nothing(tmp_path):
@@ -134,7 +144,7 @@ def test_an_unknown_model_is_refused_and_writes_nothing(tmp_path):
     pid = _photo(conn)
     with pytest.raises(ValueError):
         slots.switch(conn, _settings(tmp_path), "caption", "no-such-model")
-    assert get_setting(conn, 1, "model_slot.caption") is None
+    assert get_setting(conn, APP_SCOPE, "model_slot.caption") is None
     assert _stages(conn, pid) == {}
 
 
@@ -162,10 +172,10 @@ def test_a_failed_requeue_rolls_back_the_whole_switch(tmp_path, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(ingest.jobs, "reprocess", boom)
+    monkeypatch.setattr(ingest.jobs, "reprocess_library", boom)
     with pytest.raises(RuntimeError):
         slots.switch(conn, _settings(tmp_path), "image_embed", "siglip2-so400m-512")
-    assert get_setting(conn, 1, "model_slot.image_embed") is None
+    assert get_setting(conn, APP_SCOPE, "model_slot.image_embed") is None
     assert read_vector(conn, pid) is not None
     assert _stages(conn, pid) == {}
 
@@ -180,7 +190,7 @@ def test_preview_reports_the_same_cost_without_touching_anything(tmp_path):
     preview = slots.preview(conn, settings, "caption", "qwen3-vl-4b")
     assert (preview.stages, preview.photos_requeued) == (("caption", "caption_embed"), 1)
     assert _stages(conn, pid) == {}
-    assert get_setting(conn, 1, "model_slot.caption") is None
+    assert get_setting(conn, APP_SCOPE, "model_slot.caption") is None
     switched = slots.switch(conn, settings, "caption", "qwen3-vl-4b")
     assert (switched.stages, switched.photos_requeued) == (
         preview.stages,

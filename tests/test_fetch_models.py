@@ -51,13 +51,13 @@ def test_a_stored_voice_choice_is_ignored_because_voice_is_automatic():
     # `voice` is not switchable: the film's language picks the model (§11.1), so a
     # leftover stored choice must not override it.
     from db.connection import connect, migrate
-    from db.settings import set_setting
+    from db.settings import APP_SCOPE, set_setting
 
     settings = Settings(data_dir=Path("/tmp/pl-url"), profile="mac")
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     conn = connect(settings.db_path)
     migrate(conn)
-    set_setting(conn, settings.owner_id, "model_slot.voice", "silero-v4-ru")
+    set_setting(conn, APP_SCOPE, "model_slot.voice", "silero-v4-ru")
     # Both voices are fetched regardless, because the slot is automatic — the stored
     # choice simply has no say in it.
     voices = [t for slot, t in wanted(settings, conn) if slot == "voice"]
