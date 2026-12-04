@@ -590,7 +590,13 @@ and Esc/backdrop/× just closes it.
   short (design §11.1). Its controls sit in **one header** at the top: an **action
   row** — the language selector, ↓ Download (ready film only) and the × close — that
   wraps on a narrow window, and below it, on a ready film, a **settings region** with
-  the ↻ Regenerate form, which scrolls inside its own bounded height. No control has a
+  the ↻ Regenerate form. The region folds like **Tell the story better**: a bar with
+  **↻ Regenerate** and the **Film settings ▾** toggle (Russian: «Настройки фильма»), and a
+  body with the lines below, the film's idea and the narrator picker. It is folded on the
+  first visit; each click on the toggle is remembered in the browser
+  (`ivms777.settings.collapsed`), apart from the notes sheet's state. ↻ Regenerate works
+  while folded and is the button that lights up when the film is out of date. Open, the
+  body scrolls inside its own bounded height with a thin dark scrollbar. No control has a
   fixed offset from another, each fades on its own (an exporting ↓ Download stays
   fully visible), and the header's empty parts pass clicks through to the film. The
   language selector reads **Film language** (English / Русский), with a **✓** on each
@@ -612,7 +618,8 @@ and Esc/backdrop/× just closes it.
   It is the one route that does **not** use the app shell — a fullscreen player has
   no room for the nav, and boosting it would break §13.1's history invariant — so it
   renders its own black page with its own stylesheet.
-  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one field,
+  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one full-width
+    field that grows with its text (no scrollbar or resize handle of its own),
     **The film's idea** (design §11.1), holding the memory's stored idea. Under it, **Use
     an idea:** buttons fill the field: each idea a stored film of this memory used (its
     text, cut to 60 characters, the whole text as the tooltip) and **The memory's plot**
@@ -620,12 +627,15 @@ and Esc/backdrop/× just closes it.
     edited narration the form also says "Your edited narration is spoken as written: the
     idea changes none of its words." An idea over 1000 characters is refused under the
     form with its length.
-  - **Not prepared yet:** the memory's title and description over a **Prepare this
-    memory** button. Above the button, one closed fold-out, **Customize the idea and
-    narrator**, holds The film's idea and the Narrator select with their help lines; it
-    opens on load when the memory has a stored idea or a stored narrator for the
-    language. Under the button sits a one-line note that generating the soundtrack and
-    narration runs once, on this machine, and is kept until the memory is rebuilt.
+  - **Not prepared yet:** the memory's title and description, centred, over the Prepare
+    form — a left-aligned card at most 36rem wide with a **Prepare this memory** button.
+    Above the button, one closed fold-out, **Customize the idea and narrator**, holds The
+    film's idea and the Narrator select with their help lines; it opens on load when the
+    memory has a stored idea or a stored narrator for the language. Under the button sits
+    a one-line note that generating the soundtrack and narration runs once, on this
+    machine, and is kept until the memory is rebuilt. The screen scrolls as one region,
+    with a thin dark scrollbar, when it is taller than the window; on a window 66rem or
+    wider it leaves the right column free while the notes sheet shows.
     While the background job runs, an HTMX poll shows "Composing music and
     narration…" and reloads the page the moment it finishes.
   - **Tell the story better:** the notes panel (design §11.3) also lists the film's
