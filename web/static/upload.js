@@ -48,9 +48,11 @@ function isPhoto(name) {
 }
 
 picker.addEventListener('change', () => {
+  let photos = 0;
   let added = 0;
   for (const file of picker.files) {
     if (!isPhoto(file.name)) continue;
+    photos += 1;
     const relPath = file.webkitRelativePath || file.name;
     if (selectedByPath.has(relPath)) continue;
     selectedByPath.set(relPath, { file, relPath });
@@ -59,9 +61,15 @@ picker.addEventListener('change', () => {
   // Reset the input so picking the very same folder again still fires 'change'.
   picker.value = '';
   const total = selectedByPath.size;
-  say(t(added ? '{count} photos selected — pick more folders or start'
-    : '{count} photos selected (folder already added) — pick more folders or start',
-  { count: total }));
+  if (photos === 0) {
+    say(t('no photos found in the chosen folder or its subfolders — {count} photos selected',
+      { count: total }));
+  } else if (added === 0) {
+    say(t('{count} photos selected (folder already added) — pick more folders or start',
+      { count: total }));
+  } else {
+    say(t('{count} photos selected — pick more folders or start', { count: total }));
+  }
   startButton.disabled = total === 0;
   clearButton.disabled = total === 0;
 });

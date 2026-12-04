@@ -308,7 +308,14 @@ folder picker, and no path the server walks. The server never sees your
 filesystem; it sees the bytes you chose to send.
 
 The upload screen accepts a whole directory (`<input webkitdirectory>`) or a
-drag-and-drop selection, and runs in three steps:
+drag-and-drop selection. The directory input has no file-type filter (`accept`):
+a browser's folder dialog may apply such a filter to the chosen folder's own
+files, so a folder that holds only subfolders could not be chosen. The page
+script keeps photos by file name instead and skips videos. Every file under the
+chosen folder counts, in subfolders at any depth, with its full path from that
+folder. A pick that holds no photos says so ("no photos found in the chosen folder
+or its subfolders"), never that the folder was already added. The upload then
+runs in three steps:
 
 1. **Hash locally.** A Web Worker computes each file's SHA-256, one file at a
    time, off the main thread. WebCrypto has no incremental digest, so a file is
