@@ -3240,13 +3240,26 @@ narration, naming the language rather than the real cause. So the story pass ask
 models service what the running server accepts (`GET /text/context`, §5.1), and BOTH
 story calls — tell the story, then dress it — are counted before they are sent: by the
 text server (`POST /text/tokens`, §5.1), else by the character estimate (~3.5 measured;
-3.0 used and rounded up, so it errs towards trimming — `app` holds no tokenizer). The
-full answer room (2000 tokens plus 256 for the chat template) is kept free.
+3.0 used and rounded up, so it errs towards trimming — `app` holds no tokenizer).
+Each call keeps room free for ITS answer, plus 256 tokens for the chat template:
+
+- **Tell the story** keeps 2000 tokens: its answer IS the story.
+- **Dress it** keeps an ESTIMATE of its much shorter answer — ~20 tokens per passage
+  for its `{sentence, shot, voice}` entry and ~450 for the cards, the cast, the music
+  prompt and the score plan — so 766 tokens for 3 passages and 1 506 for 40. These come
+  from the schema, not from a measurement. They decide only the cut and the refusal: the
+  call still asks for up to 2000 tokens, so a longer answer runs on into what is left of
+  the context. Keeping the story's 2000 tokens for it refused ordinary memories on a
+  4096 context: a 3-photograph Automatic memory's dress prompt is ~1 900 tokens by a
+  realistic count, and only 1 840 were left.
 
 When a prompt does not fit, its long texts are clipped to ONE shared length, each
 ending in "…"; a text shorter than that length stays whole, so whatever is longest —
 usually the idea, or a big memory's photo listing — is cut first. The count is taken
-again after each cut, until it fits.
+again after each cut, until it fits. The shared length goes down to 30 characters: a
+40-photograph memory told in 40 passages fits a 4096 context only with its lines near
+that length (~2 530 tokens of prompt by a realistic count, plus its 1 506), and a short
+line beats a film with no title cards and no cast.
 
 - **Tell the story** may clip the idea, the description, each photo's line and the
   facts line.
@@ -3256,7 +3269,7 @@ again after each cut, until it fits.
 - The title, the notes, the directions and the cast list are never cut: the notes are
   the viewer's own words.
 
-When even the floor length (one short line each) does not fit:
+When even that floor length does not fit:
 
 - **Tell the story** is **not sent**, whichever way it was counted, and one error line
   names the prompt's tokens and the context. Its answer IS the story and needs its full
@@ -3268,9 +3281,7 @@ When even the floor length (one short line each) does not fit:
   **sent anyway** with a warning: the estimate errs high and this answer is short
   (numbers and a few cards). It is then cut no further than before this check: only
   the photo listing is clipped, to its share of what is left; the idea, the
-  description, the digest and the told sentences go whole. A dressing prompt for a three-photograph memory is ~6 500
-  characters, ~2 180 tokens by the estimate, so refusing on the estimate would leave
-  every memory on a 4096 context undressed whenever the server cannot count.
+  description, the digest and the told sentences go whole.
 
 **A CUT ANSWER IS NAMED, NOT PARSED.** When the server stops an answer at its token
 limit (`finish_reason = "length"`), the models service logs a warning with the model,
