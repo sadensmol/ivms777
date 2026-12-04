@@ -385,6 +385,7 @@ def build_presentation(
         "votes": list(story.votes),
         "photos": [index for index, _text in story.script],
         "matched": story.matched,
+        "held": list(story.held),
         "narrator_asked": story.narrator,
         "score_plan": [{"from": index, "brief": brief} for index, brief in story.score],
         "music_prompt": story.music_prompt,

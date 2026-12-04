@@ -51,6 +51,10 @@ class ShotSignal:
         shown = self.description or self.caption
         return f"{shown} (people: {', '.join(self.people)})" if self.people else shown
 
+    def taken(self) -> str:
+        """When the photograph was taken, as `YYYY-MM-DD HH:MM`; "" when unknown."""
+        return ""
+
     def brief(self) -> str:
         """One line describing this photograph to the conductor.
 

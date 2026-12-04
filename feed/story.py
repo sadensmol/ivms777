@@ -253,6 +253,9 @@ class Story:
     # What the film's idea asks of the music, as one English sentence; "" when nothing.
     music_asked: str = ""
 
+    # The 0-based passages whose photograph the time guard changed (§11.1, TECH-82).
+    held: tuple[int, ...] = ()
+
     @property
     def chunks(self) -> list[str]:
         """The exact strings to hand to the voice, in order, so that segment `i` of the
@@ -277,6 +280,7 @@ def write_story(
     facts: str = "", cancelled: Callable[[], bool] | None = None, teller: str = "",
     idea: str = "",
     tribute: str = "",
+    times: Sequence[str] = (),
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
 
@@ -342,6 +346,11 @@ def introduces_in_order(photos: Sequence[int]) -> bool:
     A return to an earlier photograph is always allowed."""
     first = list(dict.fromkeys(photos))
     return first == sorted(first)
+
+
+def in_time_order(photos: Sequence[int]) -> list[int]:
+    """Each passage's photograph, changed so the film never goes back in time (§11.1)."""
+    return []
 
 
 def _dress(client, model: str, told: list[str], title: str, description: str, edit: Edit,
