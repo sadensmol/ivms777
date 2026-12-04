@@ -17,7 +17,9 @@ from tests.test_feed_build import (
     PresetModels,
     SavedModels,
     clip,
+    edit_passage,
     hear,
+    match_prompts,
     narrate_with,
     narrate_with_preset,
     told,
@@ -29,6 +31,7 @@ SERGEY = "Sergey"
 ANNA = "Anna"
 MAX = "Max"
 PHOTOS = (1, 2, 3)
+EDITED = "The light was silver."
 
 PHRASES_EN = {
     Relation.ME: "me", Relation.WIFE: "my wife", Relation.HUSBAND: "my husband",
@@ -231,6 +234,27 @@ def test_an_automatic_film_keeps_the_bare_names(conn, family, memory_group, audi
 
     assert result.decisions["story"]["teller"] is None
     _assert_bare_names(result, models)
+
+
+def test_an_edited_narration_of_a_film_in_my_voice_keeps_the_bare_names(
+        conn, family, memory_group, audio, voices):
+    _assert_family_related(conn)
+    narrate_with(conn, memory_group, _voice_of(conn, voices, family[SERGEY]))
+    build_presentation(conn, SavedModels(), audio, OWNER, memory_group, voices=voices)
+    edit_passage(conn, memory_group, 1, EDITED)
+    models = SavedModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_group, voices=voices)
+
+    assert result.decisions["story"]["source"] == "draft"
+    assert result.decisions["story"]["teller"] is None
+    assert result.decisions["story"]["teller_is_me"] is False
+    prompts = match_prompts(models)
+    assert prompts
+    for prompt in prompts:
+        first, second = _photo_line(prompt, 1), _photo_line(prompt, 2)
+        assert SERGEY in first and f"{SERGEY} (" not in first
+        assert ANNA in second and f"{ANNA} (" not in second
 
 
 # --- AC9: the film of a tribute about me is told by me ------------------------------------
