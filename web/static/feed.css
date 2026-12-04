@@ -170,6 +170,20 @@
   cursor: pointer;
   transition: opacity 0.4s ease;
 }
+/* The shell's resource bar, shown only while a film is made or waits (design §13). The
+   backing keeps it legible over the drifting photographs; the auto margin keeps × at
+   the right end; it wraps on a narrow window instead of widening the row. */
+.feed-resbar {
+  margin-right: auto;
+  padding: 0.3rem 0.6rem;
+  border-radius: 0.4rem;
+  background: rgba(0, 0, 0, 0.55);
+  color: #bbb;
+  font: 12px/1.6 ui-monospace, monospace;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
 .feed-body.is-playing .feed-close { opacity: 0.25; }
 .feed-close:hover, .feed-close:focus { opacity: 1; }
 

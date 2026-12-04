@@ -15,7 +15,9 @@ model; this file is the per-route detail. Section references point into
   the menu never re-renders and the resource bar never blanks. Boost is **scoped to
   these links only**: every grid↔leaf drill-down (photo, similar, prev/next) is a
   full navigation, so §13.1's bfcache-based `history.back()` is unaffected.
-- **Resource bar** — live status at the **right of the nav row** on **every** page.
+- **Resource bar** — live status at the **right of the nav row** on **every** page
+  of the app shell, and on the film page (`/feed/{key}`) while its film is made or
+  waits, first in that page's top control row.
   It polls `GET /api/resources` (~2 s) and always renders the same shape:
 
   `RAM 7.1/7.4 GB · CPU 5% 51°C · GPU 99% 58°C · captioning · gemma4-E2B +vision`
@@ -637,7 +639,11 @@ and Esc/backdrop/× just closes it.
     with a thin dark scrollbar, when it is taller than the window; on a window 66rem or
     wider it leaves the right column free while the notes sheet shows.
     While the background job runs, an HTMX poll shows "Composing music and
-    narration…" and reloads the page the moment it finishes.
+    narration…" and reloads the page the moment it finishes. While the film is made
+    or waits behind another film, the top control row starts with the app's live
+    resource bar (the shell's `resources.js`, same text, ~2 s), and × stays at the
+    right end; the bar wraps on a narrow window. The ready player and the Prepare
+    screen with no build have no resource bar.
   - **Tell the story better:** the notes panel (design §11.3) also lists the film's
     narration, one row per passage, so the user edits the words instead of writing the
     story again. Its data is `<script id="narration-data" type="application/json">`

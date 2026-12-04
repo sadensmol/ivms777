@@ -3964,6 +3964,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   the background job runs; otherwise it plays. It is a **leaf** under the memory
   grid (§13.1), and it is the one page that does not use the app shell — a
   fullscreen player has no room for the nav, and the nav must not boost it.
+  While its film is being made or waits behind another film, the page shows the
+  shell's live **resource bar** (the same element, script and `GET /api/resources`
+  data) first in its top control row, before ×, so the box's load stays in sight
+  during the heaviest job it runs. The ready player and the Prepare screen with no
+  build show no resource bar.
 - **`/chat`** — the persisted conversation with streamed answers and thumbnail
   citations (§10).
 - **Settings (⚙, in the nav beside the resource bar)** — a modal `<dialog>`. It opens
