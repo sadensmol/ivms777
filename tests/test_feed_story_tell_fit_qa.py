@@ -2,11 +2,12 @@
 
 The fake records every prompt and tells the story calls apart by the stage markers the
 other story tests use. Token counts are re-derived here from the plan's rule: the
-character estimate is `int(len / 3)`, and the answer room is 2000 tokens plus 256 for the
-chat template."""
+character estimate is `int(len / 3)`, and the telling call's answer room is 2000 tokens
+plus 256 for the chat template."""
 
 import json
 import logging
+import math
 import re
 
 import httpx
@@ -349,10 +350,29 @@ def test_an_incomplete_telling_answer_is_logged_without_a_traceback(caplog, answ
     assert story.narration == ""
 
 
-# --- the dressing call keeps room for its answer too (verify round 2) -----------------------
+# --- the dressing call keeps room for its own answer (verify rounds 2 and 6) -----------------
 
 WIDE_CONTEXT = 8192
 HUGE_IDEA = LONG_IDEA * 3
+# The least a dressing call must leave free: the chat template plus a short answer (a few
+# script entries, cards, a cast and a music line). The dress answer is not a story, so it
+# is not held to the telling call's 2000 tokens.
+DRESS_ANSWER_FLOOR = 256 + 256
+OVERFULL_CAST = "".join(
+    f"- voice_{i}: a warm, slow, low female voice for quiet family scenes, number {i}\n"
+    for i in range(110)
+)
+AUTOMATIC_BRIEFS = [
+    ("Grandma Nina blows out the candles on a big birthday cake while the grandchildren "
+     "clap around the table vibe=festive palette=warm light=golden_hour quality=sharp "
+     "subject=people place=Moscow when=2026-07-12T18:40 camera=Pixel 8 focal_length=24mm"),
+    ("The grandchildren hold up a hand-painted poster with the number eighty in the "
+     "garden vibe=playful palette=vivid light=daylight quality=sharp subject=people "
+     "place=Moscow when=2026-07-12T17:05 camera=Pixel 8 focal_length=24mm iso=50"),
+    ("The whole family sings at a long table under an old apple tree as the evening "
+     "falls vibe=warm palette=amber light=dusk quality=soft subject=people place=Moscow "
+     "when=2026-07-12T21:15 camera=Pixel 8 focal_length=24mm aperture=f/1.7"),
+]
 
 
 class QuarterCountingClient(FakeClient):
@@ -360,6 +380,22 @@ class QuarterCountingClient(FakeClient):
 
     def text_tokens(self, text: str) -> int:
         return -(-len(text) // 4)
+
+
+class MixedCountingClient(FakeClient):
+    """A server that counts as gemma was measured: ~3.15 characters per token for
+    Russian, ~4.02 for English (PLAN.md, measurements)."""
+
+    def text_tokens(self, text: str) -> int:
+        cyrillic = sum(1 for char in text if "\u0400" <= char <= "\u04ff")
+        return math.ceil(cyrillic / 3.15 + (len(text) - cyrillic) / 4.02)
+
+
+def dress(client: FakeClient, *, context_tokens: int, speakers: str):
+    return write_story(
+        client, "gemma", title=TITLE, description=DESCRIPTION, edit=EDIT, language="ru",
+        shots=AUTOMATIC_BRIEFS, photos=PHOTOS, notes=NOTES, idea=SHORT_IDEA,
+        speakers=speakers, context_tokens=context_tokens)
 
 
 def test_the_dressing_prompt_with_a_long_idea_fits_by_the_servers_count():
@@ -370,7 +406,7 @@ def test_the_dressing_prompt_with_a_long_idea_fits_by_the_servers_count():
     dressing = client.prompts_of("dress")
     assert dressing, [name for name, _ in client.calls]
     for prompt in dressing:
-        assert client.text_tokens(prompt) + ANSWER_ROOM <= CONTEXT
+        assert client.text_tokens(prompt) + DRESS_ANSWER_FLOOR <= CONTEXT
 
 
 def test_the_dressing_prompt_with_a_long_idea_fits_by_the_estimate_without_a_count():
@@ -381,18 +417,31 @@ def test_the_dressing_prompt_with_a_long_idea_fits_by_the_estimate_without_a_cou
     dressing = client.prompts_of("dress")
     assert dressing, [name for name, _ in client.calls]
     for prompt in dressing:
-        assert estimated_tokens(prompt) + ANSWER_ROOM <= WIDE_CONTEXT
+        assert estimated_tokens(prompt) + DRESS_ANSWER_FLOOR <= WIDE_CONTEXT
 
 
 def test_no_dressing_call_is_sent_when_its_prompt_cannot_fit():
     client = QuarterCountingClient()
-    context = ANSWER_ROOM + 1000
 
-    story = tell(client, context_tokens=context)
+    story = dress(client, context_tokens=CONTEXT, speakers=OVERFULL_CAST)
 
     assert client.prompts_of("tell"), [name for name, _ in client.calls]
     assert client.prompts_of("dress") == []
     assert story.narration
+
+
+def test_an_ordinary_automatic_memory_is_dressed_and_an_overfull_one_is_not():
+    from feed.voice import automatic_for_prompt
+
+    ordinary = MixedCountingClient(tell_answer=json.dumps({"story": " ".join(LONG_PASSAGES)}))
+    overfull = MixedCountingClient(tell_answer=json.dumps({"story": " ".join(LONG_PASSAGES)}))
+
+    dressed = dress(ordinary, context_tokens=CONTEXT, speakers=automatic_for_prompt("ru", []))
+    dress(overfull, context_tokens=CONTEXT, speakers=OVERFULL_CAST)
+
+    assert ordinary.prompts_of("dress"), [name for name, _ in ordinary.calls]
+    assert dressed.narrator == DRESSED["narrator"]
+    assert overfull.prompts_of("dress") == []
 
 
 # --- a failed count does not cost a short memory its dressing (verify round 3) ----------------
