@@ -1996,6 +1996,35 @@ def create_app(settings: Settings) -> FastAPI:
                 _take_queued_film()
         return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
 
+    # --- generated videos (design §11.2, §13) -----------------------------------
+    @app.post("/feed/{key}/video")
+    def feed_video(key: str, lang: str = Form(default="")) -> RedirectResponse:
+        # Make video on a ready film: a job in the one generation slot (§3.2).
+        return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
+
+    @app.get("/feed/{key}/video/progress", response_class=HTMLResponse)
+    def feed_video_progress(key: str, lang: str | None = None) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/feed/{key}/video/cancel")
+    def feed_video_cancel(key: str, lang: str = Form(default="")) -> RedirectResponse:
+        return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
+
+    @app.get("/library/videos", response_class=HTMLResponse)
+    def library_videos(request: Request) -> HTMLResponse:
+        # The Generated videos grid: the owner's ready videos, newest first (§13.1).
+        return HTMLResponse("")
+
+    @app.get("/video/{video_id}", response_class=HTMLResponse)
+    def video_page(request: Request, video_id: int) -> HTMLResponse:
+        # A leaf one level under the Generated videos grid (`ctx=videos`, §13.1).
+        return HTMLResponse("")
+
+    @app.get("/video/{video_id}/file")
+    def video_file(request: Request, video_id: int, download: int = 0) -> Response:
+        # The MP4, with byte ranges for seeking; `download=1` saves it as an attachment.
+        return Response(b"", media_type="video/mp4")
+
     @app.get("/thumb/{photo_id}")
     def thumb(photo_id: int, size: str = "grid") -> Response:
         ctx = context()

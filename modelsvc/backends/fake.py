@@ -321,6 +321,11 @@ class FakeBackend:
         return {"vector": vector, "model": "fake-speaker", "revision": "fake",
                 "seconds": len(samples) / rate, "elapsed_s": 0.0, "pipeline": PIPELINE}
 
+    def video_clip(self, image: bytes, prompt: str, seconds: float,
+                   seed: int | None = None) -> dict:
+        return {"video": b"", "last_frame": b"", "seconds": 0.0, "fps": 0,
+                "width": 0, "height": 0, "model": ""}
+
     def detect_faces(self, image: bytes) -> dict:
         if self._catalog.face_model_for(self._profile) is None:
             raise FaceNotOffered("finding faces is not offered on this device yet")

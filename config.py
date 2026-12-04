@@ -320,6 +320,12 @@ class Settings(BaseSettings):
         deletion drain removes a file here."""
         return self.data_dir / "voices"
 
+    @property
+    def videos_dir(self) -> Path:
+        """Generated videos and their posters (§6, §11.2) — library items the app made,
+        content-addressed. Never a source folder."""
+        return self.data_dir / "videos"
+
     def embed_model_key(self, conn=None) -> str:
         """The name to record against a vector this process produces — the catalog
         key the `image_embed` slot holds right now (§4.1), or `"fake"` when the

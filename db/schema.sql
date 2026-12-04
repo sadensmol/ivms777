@@ -179,6 +179,32 @@ CREATE TABLE IF NOT EXISTS memory_notes (
 CREATE INDEX IF NOT EXISTS memory_notes_by_memory
   ON memory_notes(group_id, at_seconds);
 
+-- A video the app MADE from a memory's film (design §6, §11.2), kept in the library.
+-- Its own table, never `photos`: no ingest stage, search, organizer or plan reads it.
+-- `group_id` is not a foreign key — a video outlives its memory and its film.
+CREATE TABLE IF NOT EXISTS videos (
+  id             INTEGER PRIMARY KEY,
+  owner_id       INTEGER NOT NULL,
+  group_id       INTEGER,
+  language       TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  generated      INTEGER NOT NULL DEFAULT 1 CHECK (generated IN (0, 1)),
+  status         TEXT NOT NULL CHECK (status IN ('running', 'ready', 'failed')),
+  error          TEXT,
+  storage_key    TEXT,
+  poster_key     TEXT,
+  seconds        REAL NOT NULL DEFAULT 0,
+  width          INTEGER NOT NULL DEFAULT 0,
+  height         INTEGER NOT NULL DEFAULT 0,
+  bytes          INTEGER NOT NULL DEFAULT 0,
+  model          TEXT,
+  decisions_json TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS videos_by_owner ON videos(owner_id, status, created_at);
+CREATE INDEX IF NOT EXISTS videos_by_film ON videos(owner_id, group_id, language);
+
 CREATE TABLE IF NOT EXISTS chat_sessions (
   id         INTEGER PRIMARY KEY,
   owner_id   INTEGER NOT NULL,

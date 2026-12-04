@@ -227,6 +227,11 @@ class CompositeBackend:
                 "seconds": result["seconds"], "elapsed_s": result["elapsed_s"],
                 "pipeline": result["pipeline"]}
 
+    def video_clip(self, image: bytes, prompt: str, seconds: float,
+                   seed: int | None = None) -> dict:
+        return {"video": b"", "last_frame": b"", "seconds": 0.0, "fps": 0,
+                "width": 0, "height": 0, "model": ""}
+
     def detect_faces(self, image: bytes) -> dict:
         entry = catalog.face_model_for(self._profile)
         if entry is None or self._slots is None or not self._slots.has_unit(FACES_UNIT):

@@ -647,6 +647,16 @@ def face_model_for(profile: str) -> ModelEntry | None:
     return None
 
 
+# No slot and no user choice: it animates one photograph into a short clip for a
+# generated video (§11.2). Offered only where it fits the profile budget.
+VIDEO_MODELS: tuple[ModelEntry, ...] = ()
+
+
+def video_model_for(profile: str) -> ModelEntry | None:
+    """The `VIDEO_MODELS` entry offered on `profile`, or None (§4.1, §11.2)."""
+    return None
+
+
 def cloning_languages(profile: str) -> tuple[str, ...]:
     """The film languages a saved voice can narrate on `profile`, in the order the
     feed lists its languages."""

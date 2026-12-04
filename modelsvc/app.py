@@ -307,6 +307,26 @@ class FaceDetectResponse(BaseModel):
     elapsed_s: float
 
 
+class VideoClipRequest(BaseModel):
+    """One clip of a generated video (design §5.1, §11.2): `image` is base64 of the
+    upright photograph or of the previous clip's last frame."""
+
+    image: str
+    prompt: str
+    seconds: float
+    seed: int | None = None
+
+
+class VideoClipResponse(BaseModel):
+    video: str            # base64 MP4
+    last_frame: str       # base64 PNG — the next chained clip starts from it
+    seconds: float
+    fps: int
+    width: int
+    height: int
+    model: str
+
+
 class SetSlotsRequest(BaseModel):
     slots: dict[str, str]
 
@@ -717,6 +737,11 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
             status = 503 if FACE_WEIGHTS_MISSING in str(exc) else 500
             raise HTTPException(status_code=status, detail=str(exc) or type(exc).__name__) from exc
         return FaceDetectResponse(**result)
+
+    @app.post("/video/clip", response_model=VideoClipResponse)
+    def video_clip(req: VideoClipRequest) -> VideoClipResponse:
+        return VideoClipResponse(video="", last_frame="", seconds=0.0, fps=0, width=0,
+                                 height=0, model="")
 
     return app
 
