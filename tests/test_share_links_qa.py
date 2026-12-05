@@ -1006,3 +1006,55 @@ def test_deleting_a_memory_removes_its_links(client):
     assert link_count(client) == 0
     assert f"/s/{token}" not in client.get("/shares").text
     assert_not_found_everywhere(client, token, 1)
+
+
+def _memory_group_id(app, owner_id: int) -> int:
+    row = app.state.context.conn.execute(
+        "SELECT id FROM groups WHERE owner_id = ? AND kind = 'memory'", (owner_id,)
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def test_an_account_deletes_its_own_memory_and_its_links(login_app):
+    anna, ben = _two_accounts_with_a_memory_each(login_app)
+    anna_token = share(anna, "memories", "memory-0")
+    ben_token = share(ben, "memories", "memory-0")
+
+    deleted = ben.post(f"/organize/memories/{_memory_group_id(login_app, BEN)}/delete")
+
+    assert deleted.status_code == 303
+    assert f"/s/{ben_token}" not in ben.get("/shares").text
+    assert link_count(ben) == 1
+    viewer = TestClient(login_app, follow_redirects=False)
+    assert viewer.get(f"/s/{ben_token}").status_code == 404
+    assert viewer.get(f"/s/{anna_token}").status_code == 200
+
+
+def test_an_account_cannot_delete_another_accounts_memory(login_app):
+    anna, ben = _two_accounts_with_a_memory_each(login_app)
+    anna_group = _memory_group_id(login_app, OWNER)
+    anna_token = share(anna, "memories", "memory-0")
+
+    refused = ben.post(f"/organize/memories/{anna_group}/delete")
+
+    assert refused.status_code == 404
+    assert _memory_group_id(login_app, OWNER) == anna_group
+    assert f"/s/{anna_token}" in anna.get("/shares").text
+
+
+def test_deleting_a_memory_leaves_another_accounts_film_running(login_app):
+    _, ben = _two_accounts_with_a_memory_each(login_app)
+    state = login_app.state
+    state.feed_owner = OWNER
+    state.feed_building = ("memory-0", "en")
+    state.feed_queued_owner = OWNER
+    state.feed_queued = ("memory-0", "ru")
+    run = state.feed_run
+
+    deleted = ben.post(f"/organize/memories/{_memory_group_id(login_app, BEN)}/delete")
+
+    assert deleted.status_code == 303
+    assert state.feed_building == ("memory-0", "en")
+    assert state.feed_queued == ("memory-0", "ru")
+    assert state.feed_run == run
