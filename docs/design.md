@@ -2777,7 +2777,7 @@ flowchart TB
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
     beats["4c · Beats (PURE numpy, feed/beats.py)<br/>spectral flux → onset envelope → tempo → downbeats<br/>NO model"] --> cond
-    cond["5 · Conduct (model call 2, feed/conductor.py)<br/>briefed with: every photo's description + 10 tag dimensions +<br/>place/time/EXIF + people · every narration sentence's timing ·<br/>every downbeat · the whole effect library · the film's idea + the notes<br/>returns: WHEN each shot plays, with which effect + params<br/>never reorders a film with a script: the shots keep the told order<br/>repaired by director.with_arrangement · fallback = even + snapped"] --> persist
+    cond["5 · Conduct (model call 2, feed/conductor.py)<br/>briefed with: every photo's description + 10 tag dimensions +<br/>place/time/EXIF + people · every narration sentence's timing ·<br/>every downbeat · the whole effect library · the film's idea + the notes<br/>returns: WHEN each shot plays, with which effect + params<br/>never reorders any film: a film with a script keeps the told order, one with none keeps capture-time order<br/>repaired by director.with_arrangement · fallback = even + snapped"] --> persist
     persist["6 · Persist<br/>WAVs → data_dir/audio (content-addressed, §6.1)<br/>row → memory_presentations(group_id, language)<br/>saved film: voice check → WAVs → row in one transaction<br/>timeline.passages + script · a used draft is rebased in the same transaction"] --> play
     persist -- "a used saved voice was deleted (no WAV written)" --> failed
     play["/feed/{key}?lang=… — WebGL2 player<br/>CLOCK = the soundtrack's currentTime, never a timer<br/>36 shot effects + 14 transitions, one fragment shader<br/>NO model · NO ffmpeg · a LEAF under the memory grid (§13.1)"] --> save
@@ -2910,11 +2910,13 @@ With a draft (`feed/narration.py`):
 - **Each passage's photograph is matched again.** A stored photograph can be wrong, and
   edited words can describe another picture. So after `draft_story` the build runs
   `story.match_photographs` (below), with the photographs' descriptions, the context the
-  server reports and Cancel. A vote sets its passage's photograph. No vote, a failed call
-  or Cancel keeps the stored photograph. The words, their order, the voices, the narrator,
-  the cards and the score plan do not change. The film records the diagnostic
-  `memory_order`, "kept" or "broken", from the final photographs (below); nothing relabels
-  them.
+  server reports and Cancel. A vote proposes its passage's photograph. No vote, a failed
+  call or Cancel proposes the stored photograph. The time guard (`story.in_time_order`,
+  below) then sets the final photographs, so the film never goes back in time, and the
+  film records the passages it changed in `held`. The words, their order, the voices, the
+  narrator, the cards and the score plan do not change. The film records the diagnostic
+  `memory_order`, "kept" or "broken", from the proposed photographs, before the guard
+  (below).
 - **A changed row loses its title card.** A card was written for the words of its passage.
   So a change that gives a row new text removes that row's card from the draft's script,
   at the seed and at every later change: `save_passage` and `rewrite_passages` alike. A
