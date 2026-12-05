@@ -164,6 +164,11 @@ class ModelBackend(Protocol):
         backend can say."""
         ...
 
+    def text_tokens(self, text: str) -> int | None:
+        """How many tokens `text` is, counted by the text server's tokenizer (design
+        §5.1, §11.1). `None` when no text backend can say."""
+        ...
+
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         """Text embeddings over the text-generation model — caption-meaning
         vectors (§9) and any other caller of `InferenceClient.embed`."""

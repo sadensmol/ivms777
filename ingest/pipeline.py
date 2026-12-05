@@ -5,9 +5,10 @@ The pass is split into two groups by dependency, so a failure of the heavy
 backend never blocks the light stage (§8, stages are independent):
 
 1. **GPU/inference-free** — thumbnails, EXIF place facets, folder deletions,
-   saved-voice deletions. These are what make an uploaded photo *appear in the
-   library* (the grid shows photos with a `thumb_key`), so they must run even when
-   the embedder or inference backend is unavailable.
+   photo removals, saved-voice deletions, perceptual hashes and near-duplicate
+   groups (§6.1). These are what make an uploaded photo *appear in the library*
+   (the grid shows photos with a `thumb_key`), so they must run even when the
+   embedder or inference backend is unavailable.
 2. **Embedder/inference** — embed, taxonomy, caption. If the SigLIP embedder cannot
    be built (e.g. the app/worker container cannot init CUDA on jetson — the
    observed `RuntimeError 801`), these are skipped THIS pass and retried on the
@@ -26,6 +27,7 @@ from ingest.caption import (
     backfill_captions,
     caption_handler,
 )
+from ingest.duplicates import DuplicateRule, backfill_phashes, regroup_duplicates
 from ingest.embed import backfill_embeds, embed_handler, relabel_legacy_embeds
 from ingest.faces import (
     FacesDeferred,
@@ -35,7 +37,7 @@ from ingest.faces import (
     faces_handler,
 )
 from ingest.facets import backfill_place_facets
-from ingest.folders import process_folder_deletions
+from ingest.folders import process_folder_deletions, process_photo_removals
 from ingest.jobs import stage_counts
 from ingest.taxonomy import backfill_taxonomy, taxonomy_handler
 from ingest.thumbs import backfill_thumbnails
@@ -67,6 +69,11 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
             conn, context.originals, context.derived, owner_id,
             settings.thumb_grid_px, settings.thumb_detail_px,
         )
+    for (owner_id,) in conn.execute("SELECT DISTINCT owner_id FROM photo_removals").fetchall():
+        process_photo_removals(
+            conn, context.originals, context.derived, owner_id,
+            settings.thumb_grid_px, settings.thumb_detail_px,
+        )
     # The saved-voice deletion outbox (D33). Never raises for one row (it logs it).
     process_all_voice_deletions(conn, context.voices)
     drain(conn, {
@@ -75,6 +82,15 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
             settings.thumb_grid_px, settings.thumb_detail_px,
         ),
     })
+    backfill_phashes(conn, context.derived, settings.thumb_detail_px)
+    # Near-duplicate groups never cross accounts (§6.1): each account is grouped alone.
+    rule = DuplicateRule(
+        phash_max=settings.duplicate_phash_max, image_min=settings.duplicate_image_min,
+    )
+    for (owner_id,) in conn.execute(
+        "SELECT DISTINCT owner_id FROM photos WHERE phash IS NOT NULL"
+    ).fetchall():
+        regroup_duplicates(conn, owner_id, rule)
 
     # Group 2a — SigLIP stages (embed, taxonomy), ONLY if pending. Queueing needs
     # no model, so backfill unconditionally; only build the embedder (an HTTP shim

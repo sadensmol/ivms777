@@ -139,8 +139,10 @@ The projector is the **Q8_0** build — `mmproj-gemma-4-E2B-it-Q8_0.gguf` (531 M
 `ggml-org/gemma-4-E2B-it-GGUF`, the default since the F16 projector (985 MB) is what
 OOM-aborted `llama-server`: its CLIP tensor buffer (589 MiB) was the allocation that
 failed. The weights still come from `unsloth/…`, so the projector has its own repo
-var (`LLAMA_MMPROJ_REPO`). A small KV context (`IVMS777_LLM_CTX`, jetson 2048) keeps
-the rest down. **mac is not memory-bound and does not pay that price: it serves
+var (`LLAMA_MMPROJ_REPO`). The jetson KV context (`IVMS777_LLM_CTX`) is **4096**: the
+story pass asks for up to 2000 answer tokens, and at 2048 there was never room for them —
+a long idea left ~273 tokens, the server cut the answer mid-JSON and the film failed for
+want of narration. 4096 fits a cut-to-fit prompt (§11.1) plus that answer. **mac is not memory-bound and does not pay that price: it serves
 `-c 32768`** (`make up` passes `LLAMA_CTX` and exports the same number to `app`/
 `worker`). Measured on a 32 GB machine, llama-server is 4.11 GiB resident at 4096 and
 4.28 GiB at 32768 — gemma's sliding window keeps the KV cache small, so the whole
@@ -1151,6 +1153,13 @@ HTTP.
   it cannot be asked. Callers that assemble a large prompt cut it to fit (§11.1);
   the setting alone will not do, because it disagrees with the server exactly when it
   matters — after a `-c` change and before a restart.
+- `POST /text/tokens` — `{"text"}` → `{"tokens": n | null}`: how many tokens the text
+  is, counted by the text server's own tokenizer (llama.cpp `/tokenize`). `null` when
+  the backend cannot count (vLLM, or the server is unreachable); the caller then
+  estimates from characters. It runs under the `llm` unit like a completion, so a
+  supervised server stopped by its idle timeout is started for the count. A character
+  estimate is not enough on its own: measured on gemma, Russian prose is ~3.5
+  characters per token, but capitals are 1.6 and emoji 1.1.
 - `POST /text/embed` — caption-meaning text embeddings (§9) from the **dedicated
   text embedder `nomic-embed-text-v1.5`**, in its own worker child (`TextBackend`,
   `embedding/text_embedder.py`) — NOT `/embed/text` (that is SigLIP, image↔text
@@ -1210,7 +1219,13 @@ The library is one SQLite file. **The full DDL — every table and index, the
 
 - **`photos`** — one row per distinct image, identified by its `content_hash`
   (sha256 of the bytes). All derived state hangs off it: EXIF, caption,
-  `caption_vec`, and the SigLIP vector in the `photo_vec` sqlite-vec table.
+  `caption_vec`, and the SigLIP vector in the `photo_vec` sqlite-vec table. `phash` is
+  its 64-bit perceptual hash and `duplicate_of` the main photo of its near-duplicate
+  group (§6.1): NULL for a main photo and for a photo in no group. `duplicate_of` is
+  `ON DELETE SET NULL`, so a deleted main photo never hides its members.
+- **`photo_removals`** — the outbox of removing one near-duplicate photo from the
+  library (§6.1): one row per photo (`photo_id` unique, `ON DELETE CASCADE`), with the
+  owner and the request time. The worker drains it.
 - **`photo_sources`** — every local path the bytes arrived from (many-to-one); more
   than one row is a duplicate on disk (§6.1).
 - **`photo_facets`** — EXIF-derived facets in their own table, so a *fact* is never
@@ -1443,7 +1458,55 @@ that stop appearing in later uploads are simply stale sources, marked rather
 than deleted.
 
 This is exact, byte-level matching. Visually similar but not identical shots are
-near-duplicates and are handled by perceptual hashing in section 11.
+near-duplicates, below.
+
+### Near-duplicates
+
+Two frames of a burst, a re-saved export, a resized copy: different bytes, the same
+picture. They are found with a **perceptual hash** and grouped, so the library shows
+each picture once and memories and films never use the same moment twice.
+
+- **The hash.** Every photo with a thumbnail gets a 64-bit DCT perceptual hash
+  (`photos.phash`, 16 hex characters): its upright detail thumbnail in grayscale at
+  32×32, a 2-D DCT, the top-left 8×8 block, one bit per value above that block's median.
+  It needs only Pillow and numpy, so the worker computes it in drain group 1 (§8) and no
+  model is loaded (§5.1). A photo uploaded before this gets its hash on the next pass; a
+  thumbnail that cannot be read is skipped with a warning and tried again later.
+- **The rule.** Two photos are near-duplicates when their hashes differ in **at most 10
+  of 64 bits** and, when **both** have an image vector (§9), their SigLIP image cosine is
+  **at least 0.90**. Measured on the two burst frames of TECH-73: 2 bits apart; a
+  mirrored frame (same colours, different picture) lands at ~32, the random-pair level.
+  The cosine bar sits well above the similar strip's 0.80 (top 4 % of pairs, §9), so it
+  only removes hash collisions such as two dark or plain frames. Both values are
+  settings (`duplicate_phash_max`, `duplicate_image_min`). A missed pair stays visible,
+  which is the safe direction.
+- **The groups.** The photos are ordered by how good a main photo each one is — the
+  most pixels, then the most bytes, then the lowest id — and each joins the FIRST main
+  photo it matches, else becomes a main photo itself. Every member therefore matches its
+  main photo directly: a chain of "each looks like the next" never pulls unrelated
+  photos together. A member stores its main photo in `photos.duplicate_of`; a photo is
+  in one group at most. Each account is grouped on its own (§3.2), so a group never
+  holds another account's photo, and the Duplicates section and its Remove routes act
+  only on the requesting account's photos. The pass runs in drain group 1 after the hashes and runs again
+  only when the hashed photos, their sizes or their image vectors change (a stored
+  signature in `app_settings`), so a new embedding, a removal or a new upload regroups.
+- **The library** (§13) shows only main photos and photos in no group — every sort,
+  filter and search, the infinite-scroll pages and the photo leaf's prev/next. A main
+  photo's tile wears a **`⧉ N`** badge, N = its hidden near-duplicates; the `×N` badge
+  of exact copies is unchanged. The sidebar counts still count every photo.
+- **Memories, tributes and films use main photos only** (§11, §11.1): the Rebuild pool,
+  a Retell's photos, a tribute's photos and the tribute picker's count skip members, and
+  a film reads only main photos, also from a memory built before its photos were grouped.
+- **Remove from the library.** The photo leaf's **Duplicates** section (§13) offers
+  **Remove from library** on every photo of the group and **Remove all duplicates**,
+  which keeps the main photo. Like a folder deletion (§3.2c) it runs through an outbox:
+  the request writes a `photo_removals` row and answers at once; the worker deletes the
+  photo with the folder-deletion cascade (vector, FTS, tags, facets, jobs, faces, memory
+  memberships, memories left empty, and the stored original and thumbnails when no
+  other photo has the same bytes, §3.2c), then regroups. The file on the user's disk is never touched. Removing the main photo is
+  allowed — the next pass picks a new one — but a group always keeps at least one photo
+  that is not being removed: the request that would remove the last is refused with its
+  reason, and a refused request writes nothing (Remove all is all or nothing). Uploading the same file again brings the photo back.
 
 ## 6.2 EXIF facets — external filters
 
@@ -1534,6 +1597,10 @@ The design decisions that matter:
   `caption_embed` — queued and counted per photo like every other stage, so it shows
   its own progress row, but **drained in one batch** (the text embedder loads once
   and embeds up to 50 captions per call), never interleaved per photo.
+- **Near-duplicates need no stage of their own** (§6.1). Drain group 1 — the one that
+  needs no model — drains the photo-removal outbox, then after the thumbnails hashes
+  every photo that has a thumbnail and no `phash`, then regroups the owner's
+  near-duplicates when their inputs changed.
 - **`faces` is the last stage**, drained after `caption_embed` in a guarded group of
   its own, so a Reprocess of `faces` re-runs only faces, and on jetson the `faces`
   unit is never needed beside the caption model (§8.1). Every photo gets a `faces`
@@ -2301,7 +2368,9 @@ It composes the library into named, described *memories* — "A day at Borjomi",
 "Family night in Ontario" — not sets of look-alike photos.
 
 **The governing principle: the LLM decides every membership; heuristics only make
-the problem tractable.** How photos combine into a memory is a judgement call — it
+the problem tractable.** Only main photos take part (§6.1): the pool, a Retell's photos and
+a tribute's photos skip near-duplicate members, so a memory never holds the same moment
+twice. How photos combine into a memory is a judgement call — it
 needs a model that has read what is *in* the photos, not a distance formula. So no
 heuristic ever decides a memory's contents. Time/place/retrieval are used *only*
 to hand the agent a small, relevant working set (897 photos will never fit one
@@ -2355,7 +2424,8 @@ the stage-2 plan keep the English title and description.
 **Tributes.** A **tribute** (Russian «Посвящение») is a funny, birthday-style story
 about ONE person — the hero of every line. It has its own **Tributes** entry in the
 dropdown. The owner picks a person there: anyone with a named face (§6) in at least two
-captioned photos and no tribute yet. A background job (stage, percent, Cancel; a second
+captioned photos and no tribute yet. Only main photos count and are picked: a
+near-duplicate member (§6.1) is never a tribute's photo. A background job (stage, percent, Cancel; a second
 Create cancels the running job and runs next) takes that person's captioned photos —
 all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
 smallest context — and makes ONE model call for the title, the story and the photo
@@ -2388,7 +2458,7 @@ bound context. Runs only over processed photos. A tribute is built on its own br
 ```mermaid
 flowchart TB
     mrstart["Rebuild memories (manual, background thread)<br/>agent tools + embeds call the models service (§5.1)<br/>embed calls: HIGH priority — preempt an in-flight caption on jetson (§8.1)"] --> lib
-    lib["Owner's PROCESSED photos<br/>caption + embedding present"] --> pool["1 · Pool (cheap, NO decisions)<br/>coarse sessions by time + ~50 km region<br/>6 h gap at home · 36 h while staying away<br/>(a week's trip is ONE session)<br/>undated photos: one session per upload folder<br/>— only to bound context"]
+    lib["Owner's PROCESSED photos<br/>caption + embedding present<br/>main photos only — near-duplicates out (§6.1)"] --> pool["1 · Pool (cheap, NO decisions)<br/>coarse sessions by time + ~50 km region<br/>6 h gap at home · 36 h while staying away<br/>(a week's trip is ONE session)<br/>undated photos: one session per upload folder<br/>— only to bound context"]
     pool --> events["2 · Compose events (AGENT, per session)<br/>reads summaries, decides the carve<br/>tools: similar · facets · nearby-in-time · same-subject"]
     lib --> themes["3 · Discover themes (AGENT + RAG)<br/>propose thread → retrieve candidates → curate"]
     events --> recon["4 · Reconcile (AGENT)<br/>dedupe, merge fragments, final titles/covers<br/>keeps event⇆theme overlap"]
@@ -2396,7 +2466,7 @@ flowchart TB
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
     ui --> mdelete["Delete one memory (card, confirmed)<br/>its films, notes, narration go · photos stay<br/>a later rebuild may make it again"]
-    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
+    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned MAIN photos (named face groups, §6; near-duplicates out, §6.1)<br/>at most 24, spread evenly oldest → newest"]
     tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
     tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
@@ -2442,7 +2512,9 @@ whole difference between a film and a slideshow with a soundtrack near it.
 
 **Five stages, and two of them use a model.**
 
-1. **Signals** (`feed/signals.py`) — read what the library already knows about each
+1. **Signals** (`feed/signals.py`) — read the memory's MAIN photos only (a
+   near-duplicate member is skipped, §6.1, also in a memory built before it was
+   grouped) and what the library already knows about each
    photo: orientation from `width`/`height`, the top-scoring label per tag dimension
    (`vibe`, `palette`, `light`, `quality`, `subject`, …), `place_city`, `shot_at`,
    and its SigLIP vector. Pure SQL.
@@ -2712,9 +2784,21 @@ that click, so time spent idle on the title card or paused does not count.
 
 **Controls.** The page's controls sit in ONE header, the only fixed element among
 them: an action row (language, ↓ Download, ×) that wraps, and, on a ready film, a
-settings region below it with the ↻ Regenerate form, which scrolls inside its own
-bounded height. Both film forms, Prepare and ↻ Regenerate, start with **The film's idea**:
-one field that holds the memory's stored idea, and under it buttons that fill it — each
+settings region below it with the ↻ Regenerate form. **The settings fold like Tell the
+story better** (§11.3): a bar holds ↻ Regenerate and the **Film settings ▾** toggle, and
+the body under it holds the "This film" lines, the film's idea and the narrator picker
+with its help lines. The region is folded on the first visit, so it covers only the bar's
+width of the film; a click on the toggle is remembered per browser
+(`ivms777.settings.collapsed`), apart from the notes sheet. ↻ Regenerate stays in the bar,
+so it works while folded with the values in the body, and its "out of date" light (§11.3)
+stays in sight. Open, the body scrolls inside a bounded height with the notes sheet's thin
+dark scrollbar. A refused Regenerate says why under the form, outside the fold. The
+**Prepare** screen has no settings bar: the memory's title and description stay centred over
+the form, a left-aligned card at most 36rem wide, and the screen scrolls as one region with
+the same thin scrollbar when it is taller than the window; on a window 66rem or wider it
+leaves the right column to the notes sheet while the sheet shows. Both film forms, Prepare and ↻ Regenerate, start with
+**The film's idea**: one full-width field that grows with its text (no scrollbar or resize
+handle of its own) and holds the memory's stored idea, and under it buttons that fill it — each
 idea a stored film of this memory used (any language, newest first), and **The memory's
 plot**, the memory's description in the film's language. A button posts nothing; the
 form does. A post without the field keeps the stored idea; an idea over 1000 characters
@@ -2724,10 +2808,19 @@ and narrator**, above the Prepare button, so a first film starts from one button
 fields still post with the form, so a folded Prepare sends the stored idea and the stored
 narrator (Automatic when none). The fold opens on load when the memory has a stored idea
 or a stored narrator choice for the film's language, so no choice is applied unseen. The
-↻ Regenerate form is never folded. There are no fixed offsets between controls, so a wider control
-pushes the others along instead of covering them. Each control fades on its own,
-never the header as a whole, so an exporting ↓ Download stays fully visible. The
-header's empty parts pass clicks through to the film (`docs/ui.md`).
+↻ Regenerate form has no Customize fold-out: its fields fold with the Film settings body. There are no fixed offsets between controls, so a wider control
+pushes the others along instead of covering them. The header's empty parts pass clicks
+through to the film (`docs/ui.md`).
+**While the film plays, the controls leave the picture** — they are hidden, not dimmed,
+because a dimmed panel still reads clearly over a bright frame. The settings region is
+hidden for the whole playback, folded or open, its scrollbar with it; it returns on a
+pause, at the end and on Esc to the title card. The action row and the busy notice hide
+(opacity 0, no clicks) after 2.5 s without pointer activity: a pointer move, a pointer
+press or the Tab key shows them again at their normal look, and they stay while the
+pointer is over a header control. No idle hiding happens outside playback. Each control
+hides on its own, never the header as a whole, so two exceptions hold: an exporting
+↓ Download (the stop button) stays fully visible and clickable, and a lit ↻ Regenerate
+(§11.3) stays, as the button alone, without the Film settings toggle and body.
 
 **Language.** `feed_language` (§6, `app_settings`) is `en` by default and may be `ru`.
 It selects the language the story pass writes in, and therefore the language the voice
@@ -2756,7 +2849,7 @@ flowchart TB
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3234,18 +3327,59 @@ never drops a photograph the director kept.
 
 **THE PROMPT IS CUT TO THE SERVER'S CONTEXT.** `llama-server` does not truncate a
 prompt that does not fit — it rejects the whole call ("request (6306 tokens) exceeds
-the available context size (4096 tokens)"), the story comes back empty and the film
-fails for want of narration, naming the language rather than the real cause. So the
-story pass asks the models service what the running server accepts
-(`GET /text/context`, §5.1) and budgets against it: everything else in the prompt is
-assembled first, and the **photo listing** — the only part that grows without limit,
-one ~130-token brief per photograph — is given what is left after the answer is
-reserved, shared equally and clipped per line. **Numbering is the contract** (the
-story answers with `shot` numbers), so a brief is clipped, never dropped. Below a
-floor of one short line per photograph nothing more can be cut; that memory is over
-the context however it is written, and it is logged as such rather than failing
-silently. Token counts are estimated from characters (~3.5 measured; 3.0 used, so the
-estimate errs towards trimming): `app` is a thin client and holds no tokenizer.
+the available context size (4096 tokens)") — and an answer with no room left is cut
+mid-JSON. Either way the story comes back empty and the film fails for want of
+narration, naming the language rather than the real cause. So the story pass asks the
+models service what the running server accepts (`GET /text/context`, §5.1), and BOTH
+story calls — tell the story, then dress it — are counted before they are sent: by the
+text server (`POST /text/tokens`, §5.1), else by the character estimate (~3.5 measured;
+3.0 used and rounded up, so it errs towards trimming — `app` holds no tokenizer).
+Each call keeps room free for ITS answer, plus 256 tokens for the chat template:
+
+- **Tell the story** keeps 2000 tokens: its answer IS the story.
+- **Dress it** keeps an ESTIMATE of its much shorter answer — ~20 tokens per passage
+  for its `{sentence, shot, voice}` entry and ~450 for the cards, the cast, the music
+  prompt and the score plan — so 766 tokens for 3 passages and 1 506 for 40. These come
+  from the schema, not from a measurement. They decide only the cut and the refusal: the
+  call still asks for up to 2000 tokens, so a longer answer runs on into what is left of
+  the context. Keeping the story's 2000 tokens for it refused ordinary memories on a
+  4096 context: a 3-photograph Automatic memory's dress prompt is ~1 900 tokens by a
+  realistic count, and only 1 840 were left.
+
+When a prompt does not fit, its long texts are clipped to ONE shared length, each
+ending in "…"; a text shorter than that length stays whole, so whatever is longest —
+usually the idea, or a big memory's photo listing — is cut first. The count is taken
+again after each cut, until it fits. The shared length goes down to 30 characters: a
+40-photograph memory told in 40 passages fits a 4096 context only with its lines near
+that length (~2 530 tokens of prompt by a realistic count, plus its 1 506), and a short
+line beats a film with no title cards and no cast.
+
+- **Tell the story** may clip the idea, the description, each photo's line and the
+  facts line.
+- **Dress it** may clip the description, the idea, the digest, each photograph's brief
+  and each told sentence. **Numbering is the contract** (the answer gives sentence and
+  `shot` numbers), so a brief or a sentence is clipped, never dropped.
+- The title, the notes, the directions and the cast list are never cut: the notes are
+  the viewer's own words.
+
+When even that floor length does not fit:
+
+- **Tell the story** is **not sent**, whichever way it was counted, and one error line
+  names the prompt's tokens and the context. Its answer IS the story and needs its full
+  room; sending it with less is how the answer was cut mid-JSON. Unsent, there is no
+  story.
+- **Dress it** is **not sent when the server counted it** over the room: one error
+  line, and the told story stands, each sentence on its own photograph, with no title
+  cards and no cast, as after a failed call. When only the ESTIMATE puts it over, it is
+  **sent anyway** with a warning: the estimate errs high and this answer is short
+  (numbers and a few cards). It is then cut no further than before this check: only
+  the photo listing is clipped, to its share of what is left; the idea, the
+  description, the digest and the told sentences go whole.
+
+**A CUT ANSWER IS NAMED, NOT PARSED.** When the server stops an answer at its token
+limit (`finish_reason = "length"`), the models service logs a warning with the model,
+the prompt tokens and the answer tokens. The story pass logs one error that the answer
+is incomplete JSON — not a parse traceback — and the film degrades as for no story.
 
 **A NOTE THE MODEL WILL NOT WRITE IN IS PUT IN ANYWAY.** Asking twice is not a
 guarantee, and it was measured not to be one: on a real film gemma4-E2B dropped the same
@@ -3598,7 +3732,9 @@ Four things then happen with the notes:
 
 - **Regenerate says so.** A note changes nothing until the film is rebuilt, and nothing
   else on the page admits that. So writing one lights the Regenerate control and keeps
-  it lit — even while the film plays, where the controls normally fade back. A note
+  it lit — even while the film plays, where the other controls are hidden. During
+  playback it shows as the button alone, without the rest of the settings panel and its
+  scrim, so the reminder stays and the picture stays clear. A note
   written and then forgotten is worse than one never written: the viewer believes they
   have been heard.
 
@@ -3741,7 +3877,9 @@ that the six top-level links swap without re-rendering the nav. The routes:
   account's own photos (counts, speed and failed files; never another account's) with
   per-stage **Reprocess** buttons (§8).
 - **`/library`** — infinite-scroll grid with a faceted sidebar (model tags + EXIF
-  facets, apply-on-change), sort, search box, and parsed-filter chips (§9). The sidebar
+  facets, apply-on-change), sort, search box, and parsed-filter chips (§9). It shows
+  only the main photo of each near-duplicate group, with a `⧉ N` badge for the N it
+  hides (§6.1). The sidebar
   opens with **People**: one checkbox (`person=<id>`) per person of the owner who is in
   at least one photo, with the number of their photos, the most first; absent when no
   named person is in a photo. Two checked people show only the photos that hold both.
@@ -3753,7 +3891,13 @@ that the six top-level links swap without re-rendering the nav. The routes:
   coordinates, which live only here), source paths, the **People** line — the names of
   the people recognised in it (§6: the person's name in `people`, never a voice's),
   each once, as plain text, never a link (a link to a person would open a leaf from a
-  leaf, §13.1) — and an async "similar" strip with
+  leaf, §13.1) — a **Duplicates** section when the photo is in a near-duplicate group
+  (§6.1): every photo of the group with its thumbnail, the main photo marked, each
+  photo's likeness to the main photo (100 % minus the share of hash bits that differ),
+  **Remove from library** per photo and **Remove all duplicates** (keeps the main
+  photo), each behind a confirmation and answered in place, a pending one shown as
+  "Removing…"; a refusal shows its reason. A thumbnail opens that photo with
+  `ctx=duplicates:<id>` (§13.1) — and an async "similar" strip with
   why-it-matched reasons (§9). Over the image sits the **faces layer**, loaded after
   first paint from `GET /photo/{id}/faces` like the similar strip: a **Faces (N)**
   button (N = the faces of the photo; no button for a photo with no face) shows and
@@ -4040,7 +4184,12 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    - `ctx=similar:<id>` → the library grid, with the origin photo `<id>` as an
      intermediate **step on the way up**: it is shown as clickable context (a
      thumbnail in the header) AND it is what close returns to first. Close from
-     there goes up to the library. It is the one ctx whose close takes two steps.
+     there goes up to the library.
+   - `ctx=duplicates:<id>` → the same shape as `similar:<id>`, opened from the
+     Duplicates section of photo `<id>` (§6.1): the grid is the library, the origin
+     photo is the step on the way up, and prev/next page within `<id>`'s
+     near-duplicate group, main photo first. These two are the ctx whose close takes
+     two steps.
    - The **feed** (`/feed/{key}`) needs no `ctx` at all: the key IS the memory's
      album key, so its grid is never guessed. An optional `ctx` supplies only the
      deep-link `href` fallback that close uses when the feed was opened cold from a
@@ -4073,7 +4222,7 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    Because history is `[grid, leaf]`, back always lands on the grid — it can never
    "replay" photos, because none are in history.
 
-   **A `similar:<id>` leaf has one extra level above it — the origin photo.** Close
+   **A `similar:<id>` (or `duplicates:<id>`) leaf has one extra level above it — the origin photo.** Close
    there goes to `/photo/<id>` **in place** (`location.replace`, so the history entry
    is swapped, never pushed), and closing *that* runs the normal `history.back()` to
    the grid. Two closes: similar → origin → grid. The replace is what keeps rule 3

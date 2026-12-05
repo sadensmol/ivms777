@@ -11,6 +11,7 @@ length, and every one of the viewer's notes.
 """
 
 import json
+import logging
 
 import pytest
 
@@ -577,13 +578,34 @@ def _briefs(count=40):
 
 
 def test_the_matching_prompt_is_cut_to_what_the_server_accepts():
-    from feed.story import CHARS_PER_TOKEN, RESERVED_TOKENS
+    from feed.story import CHARS_PER_TOKEN, dress_reserved_tokens
 
     client = FakeClient(GOOD)
-    write_story(client, "gemma", title="T", description="D", edit=_long_edit(),
-                shots=_briefs(), language="ru", context_tokens=8192)
+    story = write_story(client, "gemma", title="T", description="D", edit=_long_edit(),
+                        shots=_briefs(), language="ru", context_tokens=8192)
     prompt = client.prompt_of("dress")
-    assert len(prompt) / CHARS_PER_TOKEN + RESERVED_TOKENS <= 8192
+    reserved = dress_reserved_tokens(len(story.script))
+    assert len(prompt) / CHARS_PER_TOKEN + reserved <= 8192
+
+
+class _DressCountedOver(FakeClient):
+    """A server that counts every dressing prompt at 3500 tokens, and the rest at one
+    token per four characters."""
+
+    def text_tokens(self, text):
+        return 3500 if stage(text) == "dress" else -(-len(text) // 4)
+
+
+def test_a_dressing_prompt_the_server_counts_over_its_room_is_not_sent(caplog):
+    client = _DressCountedOver(GOOD)
+
+    with caplog.at_level(logging.ERROR, logger="feed.story"):
+        story = write_story(client, "gemma", title="T", description="D", edit=EDIT,
+                            language="ru", context_tokens=4096)
+
+    assert client.staged("dress") == []
+    assert story.narration
+    assert any("dressing prompt" in record.getMessage() for record in caplog.records)
 
 
 def test_every_photograph_is_still_listed_when_the_prompt_is_cut():
