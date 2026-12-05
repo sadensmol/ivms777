@@ -10,6 +10,7 @@ those labels plus the memory's own description and asked for something a person 
 write under a photograph.
 """
 
+import itertools
 import json
 import logging
 import math
@@ -239,8 +240,9 @@ class Story:
     # `feed/score.py` splits the film evenly instead.
     score: tuple[tuple[int, str], ...] = ()
 
-    # Whether the final photographs are introduced in the memory's order (§11.1), "kept"
-    # or "broken". A diagnostic: nothing acts on it.
+    # Whether the proposed photographs, before the time guard, are introduced in the
+    # order they were taken (§11.1), "kept" or "broken". A diagnostic: `held` says what
+    # the guard changed.
     memory_order: str = "kept"
 
     # False when stage 2's photographs came from `_even`, not from the model's match.
@@ -288,8 +290,10 @@ def write_story(
        and an end, carrying every note. Nothing else: no photographs to number, no
        cards, no cast. One job, which is the only way this model writes a story rather
        than a caption per picture. It is WRITTEN FROM `photos` — what each photograph
-       shows, in the memory's order — plus `facts` (the digest without its guessed
-       labels). `digest`, labels and all, goes to stage 2 only.
+       shows, in the order they were taken — plus `facts` (the digest without its guessed
+       labels). `digest`, labels and all, goes to stage 2 only. `times` holds when each
+       photograph was taken (`YYYY-MM-DD HH:MM`, "" when unknown), in the same order; it
+       ends that photograph's line.
     2. **Cut it to the pictures and dress the film** — a second call gives each SENTENCE
        its photograph and adds the title cards, the narrator, any per-passage voice and
        the score plan. It never rewrites a word: the story is already written. Each
@@ -309,9 +313,12 @@ def write_story(
     NEVER raises: a film with no words still plays.
     """
     low, high = narration_words(len(edit.shots), _note_count(notes))
-    known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos or [], 1)]
+    dated = list(itertools.zip_longest(photos or [], times[: len(photos or [])],
+                                       fillvalue=""))
+    known = "\n".join([f"{i}. {text} · {when}" if when else f"{i}. {text}"
+                       for i, (text, when) in enumerate(dated, 1)]
                       + ([facts] if facts else []))
-    prose = _tell(client, model, title, description, photos or [], facts, notes, language,
+    prose = _tell(client, model, title, description, dated, facts, notes, language,
                   low, high, teller, idea, tribute, context_tokens=context_tokens)
     if prose and not _is_in_language(prose, language):
         # Composing in a second language is hard for a small model; TRANSLATING text it
@@ -349,8 +356,39 @@ def introduces_in_order(photos: Sequence[int]) -> bool:
 
 
 def in_time_order(photos: Sequence[int]) -> list[int]:
-    """Each passage's photograph, changed so the film never goes back in time (§11.1)."""
-    return []
+    """Each passage's photograph, changed so the film never goes back in time (§11.1).
+
+    The photographs are numbered in the order they were taken. It keeps as they are the
+    most passages whose photographs never go back; on a tie, the set that shows the most
+    different photographs; on a further tie, the earliest passages. Any other passage
+    holds the photograph before it; one before the first kept passage takes that one's
+    photograph.
+    """
+    count = len(photos)
+    if not count:
+        return []
+    # From passage i on: (passages kept, different photographs) of the best forward run.
+    best = [(1, 1)] * count
+    for i in reversed(range(count)):
+        for j in range(i + 1, count):
+            if photos[j] >= photos[i]:
+                kept, shown = best[j]
+                best[i] = max(best[i], (kept + 1, shown + (photos[j] != photos[i])))
+    at = best.index(max(best))
+    kept_at = [at]
+    while best[at][0] > 1:
+        at = next(j for j in range(at + 1, count)
+                  if photos[j] >= photos[at]
+                  and (best[j][0] + 1, best[j][1] + (photos[j] != photos[at])) == best[at])
+        kept_at.append(at)
+    kept = set(kept_at)
+    final: list[int] = []
+    for i, photo in enumerate(photos):
+        if i in kept:
+            final.append(photo)
+        else:
+            final.append(final[-1] if final else photos[kept_at[0]])
+    return final
 
 
 def _dress(client, model: str, told: list[str], title: str, description: str, edit: Edit,
@@ -362,9 +400,8 @@ def _dress(client, model: str, told: list[str], title: str, description: str, ed
     score plan. Asked ONCE, then repaired — and repaired hard, because the story itself
     is already safe: the worst a bad answer here can do is show the wrong picture.
 
-    Each sentence is then matched to its photograph on its own. The result is only
-    recorded against the memory's order and its photographs, never changed for them
-    (§11.1)."""
+    Each sentence is then matched to its photograph on its own, and the film is kept from
+    going back in time (§11.1)."""
     story = _attempt(client, model, title, description, edit, shots, language,
                      digest, notes, directions, speakers, insist=False,
                      context_tokens=context_tokens, told=told, idea=idea)
@@ -394,8 +431,9 @@ def _dress(client, model: str, told: list[str], title: str, description: str, ed
     left_out = sorted(set(range(len(edit.shots))) - set(final))
     if left_out:
         logger.info("no sentence is about photographs %s; they are left out", left_out)
-    if story.memory_order == "broken":
-        logger.info("the photographs %s are out of the memory's order; they stand", final)
+    if story.held:
+        logger.info("passages %s hold the photograph before them so the film never goes "
+                    "back in time; it shows %s", list(story.held), final)
     return story
 
 
@@ -418,12 +456,13 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
     """Each passage's photograph, asked for on its own (§11.1): one call, one sentence.
 
     Stage 2 picks every photograph in one sampled answer beside everything else it is
-    asked for, which is how two cats ended up on the picture of one. A usable answer sets
-    its passage's photograph, and it stands: a return, an out-of-order match and a
-    photograph left out are all allowed. Anything else keeps the photograph the passage
-    came with: stage 2's, or an edited narration's stored one. Only photographs change, so
-    the voices, cards and score stay on their passages. `memory_order` is read from the
-    final photographs. NEVER raises.
+    asked for, which is how two cats ended up on the picture of one. A usable answer
+    proposes its passage's photograph; anything else proposes the photograph the passage
+    came with: stage 2's, or an edited narration's stored one. `in_time_order` then keeps
+    the film from going back in time, and `held` names the passages it changed. A
+    photograph left out stays left out. Only photographs change, so the voices, cards and
+    score stay on their passages. `memory_order` is read from the proposed photographs.
+    NEVER raises.
     """
     votes: list[int | None] = [None] * len(story.script)
     for at, (_index, text) in enumerate(story.script):
@@ -449,11 +488,16 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
             continue
         if type(photo) is int and 1 <= photo <= shot_count:
             votes[at] = photo - 1
-    script = tuple((index if vote is None else vote, text)
-                   for vote, (index, text) in zip(votes, story.script))
-    in_order = introduces_in_order([index for index, _text in script])
-    return replace(story, script=script, votes=tuple(votes),
-                   memory_order="kept" if in_order else "broken")
+    proposed = [index if vote is None else vote
+                for vote, (index, _text) in zip(votes, story.script)]
+    final = in_time_order(proposed)
+    return replace(story,
+                   script=tuple((photo, text) for photo, (_index, text)
+                                in zip(final, story.script)),
+                   votes=tuple(votes),
+                   held=tuple(at for at, (was, now) in enumerate(zip(proposed, final))
+                              if was != now),
+                   memory_order="kept" if introduces_in_order(proposed) else "broken")
 
 
 # --- STAGE 1: THE STORY, and nothing else (§11.1) ------------------------------------
@@ -477,10 +521,14 @@ _TELL_PROMPT = {
            "{teller}"
            "{idea}"
            "ЧТО ЭТО ЗА ДЕНЬ: {title}. {description}\n\n"
-           "ЧТО НА ФОТОГРАФИЯХ, по порядку дня. Это ФАКТЫ — рассказ строится на них; "
-           "не добавляй того, чего здесь нет (погоды, людей, событий). После описания "
-           "могут стоять имена людей на снимке — это те, кто был рядом с тобой:\n"
+           "ЧТО НА ФОТОГРАФИЯХ, в том порядке, в каком они сняты: от первой к "
+           "последней. В конце строки может стоять дата и время снимка. Это ФАКТЫ — "
+           "рассказ строится на них; не добавляй того, чего здесь нет (погоды, людей, "
+           "событий). После описания могут стоять имена людей на снимке — это те, кто "
+           "был рядом с тобой:\n"
            "{known}\n\n"
+           "РАССКАЗЫВАЙ В ЭТОМ ПОРЯДКЕ: что было раньше, звучит раньше. Не начинай с "
+           "поздней фотографии и не возвращайся к ранней, как будто она была потом.\n\n"
            "{notes}"
            "Напиши {low}-{high} слов по-русски, от первого лица. ЭТО РАССКАЗ, А НЕ "
            "ПОДПИСИ К ФОТО: у него есть начало, середина и КОНЕЦ — последнее "
@@ -501,10 +549,13 @@ _TELL_PROMPT = {
            "{teller}"
            "{idea}"
            "WHAT THE DAY WAS: {title}. {description}\n\n"
-           "WHAT THE PHOTOGRAPHS SHOW, in the order of the day. These are the FACTS the "
+           "WHAT THE PHOTOGRAPHS SHOW, in the order they were taken, first to last. A "
+           "line may end with the date and time it was taken. These are the FACTS the "
            "story is built on; add nothing that is not here (no weather, people or "
-           "events). A line may end with the names of the people in that photograph — "
-           "they are the ones who were there with you:\n{known}\n\n"
+           "events). A line may name the people in that photograph — they are the ones "
+           "who were there with you:\n{known}\n\n"
+           "TELL IT IN THIS ORDER: what happened earlier comes earlier. Never open with a "
+           "later photograph, and never go back to an earlier one as if it came after.\n\n"
            "{notes}"
            "Write {low}-{high} words in English, in the first person. THIS IS A STORY, "
            "NOT PHOTO CAPTIONS: it has a beginning, a middle and an END — the last "
@@ -563,14 +614,17 @@ _TELL_NOTES = {
 }
 
 
-def _tell(client, model: str, title: str, description: str, photos: Sequence[str],
+def _tell(client, model: str, title: str, description: str,
+          photos: Sequence[tuple[str, str]],
           facts: str, notes: str, language: str, low: int, high: int, teller: str,
           idea: str = "", tribute: str = "", *, context_tokens: int | None = None) -> str:
     """The story. One call, one job, no bookkeeping. "" when it could not be written.
 
+    `photos` holds `(what the photograph shows, when it was taken)`, oldest first.
+
     The prompt is CUT TO FIT `context_tokens` with the answer's room kept (§11.1): the
-    description, the idea, each photo line and the facts can be clipped; the title and
-    the notes cannot."""
+    description, the idea, each photo line and the facts can be clipped; the title, the
+    notes and each photograph's time cannot."""
     template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
     note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)
                   if notes.strip() else "")
@@ -581,8 +635,9 @@ def _tell(client, model: str, title: str, description: str, photos: Sequence[str
                         + teller_block)
 
     def prompt_with(texts: Sequence[str]) -> str:
-        description, idea, facts, *photos = texts
-        known = "\n".join([f"{i}. {text}" for i, text in enumerate(photos, 1)]
+        description, idea, facts, *shown = texts
+        known = "\n".join([f"{i}. {text} · {when}" if when else f"{i}. {text}"
+                           for i, (text, (_whole, when)) in enumerate(zip(shown, photos), 1)]
                           + ([facts] if facts else []))
         idea_block = (_TELL_IDEA.get(language, _TELL_IDEA[DEFAULT]).format(idea=idea)
                       if idea else "")
@@ -590,7 +645,7 @@ def _tell(client, model: str, title: str, description: str, photos: Sequence[str
                                idea=idea_block, known=known or "-", notes=note_block,
                                low=low, high=high)
 
-    fit = _fitted(client, prompt_with, [description, idea, facts, *photos],
+    fit = _fitted(client, prompt_with, [description, idea, facts, *(text for text, _ in photos)],
                   context_tokens - RESERVED_TOKENS if context_tokens else None)
     if not fit.fits:
         # Refused on an estimate too: the answer here IS the story, and sending it with

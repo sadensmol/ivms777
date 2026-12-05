@@ -53,7 +53,7 @@ class ShotSignal:
 
     def taken(self) -> str:
         """When the photograph was taken, as `YYYY-MM-DD HH:MM`; "" when unknown."""
-        return ""
+        return self.shot_at[:16].replace("T", " ") if self.shot_at else ""
 
     def brief(self) -> str:
         """One line describing this photograph to the conductor.
@@ -160,7 +160,8 @@ def read_signals(conn: sqlite3.Connection, group_id: int) -> list[ShotSignal]:
         " FROM group_photos gp JOIN photos p ON p.id = gp.photo_id"
         " JOIN groups g ON g.id = gp.group_id"
         " WHERE gp.group_id = ? AND p.thumb_key IS NOT NULL"
-        " ORDER BY gp.rank",
+        # The order the photographs were taken, for every film (§11.1); undated last.
+        " ORDER BY p.shot_at IS NULL, p.shot_at, gp.rank",
         (group_id,),
     ).fetchall()
     ids = [int(r["id"]) for r in rows]
