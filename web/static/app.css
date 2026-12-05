@@ -671,6 +671,16 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
   background: #222; }
 .photo-people { margin: 8px 0; color: #ddd; }
 
+/* Private share links (design §3.2, §13): the card's Share block and `/shares`. */
+.organize-shares { margin-left: auto; }
+.album-share { margin-top: 0.5rem; }
+.album-share summary { cursor: pointer; }
+.album-share-form { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.album-share-form button { align-self: flex-start; }
+.album-share-result:empty { display: none; }
+.share-url { width: 100%; min-width: 16rem; font: inherit; }
+.share-table { width: 100%; border-collapse: collapse; }
+.share-table th, .share-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #333; }
 /* ---- /stacks review page and the stacking job line (§6.3) ---- */
 .stack-job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
 .stack-job progress { width: 180px; }

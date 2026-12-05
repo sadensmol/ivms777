@@ -19,6 +19,10 @@
   const body = document.body;
   const key = body.dataset.key;
   const lang = body.dataset.lang || 'en';
+  // Where the film's timeline and pictures come from. The owner's page uses the defaults;
+  // a shared page (design §3.2) names its own `/s/<token>/` addresses.
+  const timelineUrl = body.dataset.timeline || `/feed/${key}/timeline.json?lang=${lang}`;
+  const imageBase = body.dataset.img || '/thumb/';
   const canvas = document.getElementById('stage');
   const caption = document.getElementById('feed-text');
   const start = document.getElementById('start');
@@ -942,7 +946,7 @@
       resolve();
     };
     img.onerror = () => { slot.photo = null; resolve(); };
-    img.src = `/thumb/${photoId}?size=detail`;
+    img.src = `${imageBase}${photoId}?size=detail`;
   });
 
   // The shader samples `0.5 + (uv - 0.5) * fit / scale`.
@@ -1207,7 +1211,7 @@
     loadInto(slots[1 - front], previous);
     showLine(shots[index].line);
     const upcoming = shots[index + 1];
-    if (upcoming) { new Image().src = `/thumb/${upcoming.photo_id}?size=detail`; }
+    if (upcoming) { new Image().src = `${imageBase}${upcoming.photo_id}?size=detail`; }
   };
 
   const showLine = (line) => {
@@ -1549,7 +1553,7 @@
       (resolve) => {
         const img = new Image();
         img.onload = img.onerror = () => resolve();
-        img.src = `/thumb/${id}?size=detail`;
+        img.src = `${imageBase}${id}?size=detail`;
       })));
 
   let preparing = false;
@@ -1701,7 +1705,7 @@
   (async () => {
     resize();
     try {
-      edit = normalise(await (await fetch(`/feed/${key}/timeline.json?lang=${lang}`)).json());
+      edit = normalise(await (await fetch(timelineUrl)).json());
     } catch { edit = null; }
     if (!edit || !edit.shots || !edit.shots.length) {
       unplayable = true;

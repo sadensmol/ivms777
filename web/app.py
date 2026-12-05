@@ -177,6 +177,7 @@ from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.notice import clear_update, planned_update
 from web.people_api import register as register_people_api
+from web.share_api import register as register_share_api
 from web.stacks_api import register as register_stacks_api
 from web.translation import (
     StalePageLanguage,
@@ -506,6 +507,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
+    register_share_api(app, context, templates)
     register_stacks_api(app, context, templates)
     register_tributes_api(app, context, planner_model)
 
@@ -1706,33 +1708,47 @@ def create_app(settings: Settings) -> FastAPI:
         if album_key_for_group(ctx.conn, owner_id, group_id) is None:
             raise HTTPException(status_code=404)
         grid_url = _grid_url(group_id)
-        # A retelling writes to its memory by id; Retell is refused the same way.
-        if app.state.memories_building:
-            return RedirectResponse(grid_url, status_code=303)
-        # Only the account's own film is keyed by its memories (§3.2).
-        building = app.state.feed_building if app.state.feed_owner == owner_id else None
-        queued = app.state.feed_queued if app.state.feed_queued_owner == owner_id else None
-        building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
-                       if building is not None else None)
-        queued_id = (group_id_for_album_key(ctx.conn, owner_id, queued[0])
-                     if queued is not None else None)
-        delete_memory(ctx.conn, owner_id, group_id)
-        logger.info("memory %s deleted", group_id)
-        # The keys after the deleted memory moved down by one: a film of another memory
-        # follows its memory to the new key. One of the deleted memory is stopped, as
-        # Cancel does, so nothing of it is saved.
-        if queued is not None:
-            app.state.feed_queued = (None if queued_id in (None, group_id) else
-                                     (album_key_for_group(ctx.conn, owner_id, queued_id),
-                                      queued[1]))
-        if building is not None:
-            if building_id in (None, group_id):
-                app.state.feed_run += 1
-                app.state.feed_building = None
-                app.state.feed_progress = {}
-            else:
-                app.state.feed_building = (album_key_for_group(ctx.conn, owner_id, building_id),
-                                           building[1])
+        with app.state.jobs_lock:
+            # A retelling writes to its memory by id; Retell is refused the same way.
+            if _memories_building_here():
+                return RedirectResponse(grid_url, status_code=303)
+            # Only this account's films carry its keys; another account's film is left
+            # as is.
+            building = app.state.feed_building if app.state.feed_owner == owner_id else None
+            queued = app.state.feed_queued if app.state.feed_queued_owner == owner_id else None
+            building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
+                           if building is not None else None)
+            queued_id = (group_id_for_album_key(ctx.conn, owner_id, queued[0])
+                         if queued is not None else None)
+            waiting_ids = [(index, group_id_for_album_key(ctx.conn, owner_id, key))
+                           for index, (waiting_owner, key, _) in
+                           enumerate(app.state.feed_waiting) if waiting_owner == owner_id]
+            delete_memory(ctx.conn, owner_id, group_id)
+            logger.info("memory %s deleted", group_id)
+            # The keys after the deleted memory moved down by one: a film of another
+            # memory follows its memory to the new key. One of the deleted memory is
+            # stopped, as Cancel does, so nothing of it is saved.
+            for index, waiting_id in reversed(waiting_ids):
+                language = app.state.feed_waiting[index][2]
+                if waiting_id in (None, group_id):
+                    del app.state.feed_waiting[index]
+                else:
+                    app.state.feed_waiting[index] = (
+                        owner_id, album_key_for_group(ctx.conn, owner_id, waiting_id), language)
+            if queued is not None:
+                if queued_id in (None, group_id):
+                    _take_queued_film()  # as Cancel: the next waiting film moves up
+                else:
+                    app.state.feed_queued = (album_key_for_group(ctx.conn, owner_id, queued_id),
+                                             queued[1])
+            if building is not None:
+                if building_id in (None, group_id):
+                    app.state.feed_run += 1
+                    app.state.feed_building = None
+                    app.state.feed_progress = {}
+                else:
+                    app.state.feed_building = (
+                        album_key_for_group(ctx.conn, owner_id, building_id), building[1])
         if request.headers.get("HX-Request") == "true":
             # The page reloads in place: it keeps its scroll, and every card gets its key.
             return Response(status_code=200, headers={"HX-Refresh": "true"})

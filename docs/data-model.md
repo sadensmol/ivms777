@@ -457,6 +457,30 @@ faces (
 );
 CREATE INDEX faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX faces_group_id_idx ON faces(group_id);
+-- A private share link (design §3.2, §6): one memory (live) or one album (a snapshot).
+share_links (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: a stale revoke never hits a new link
+  owner_id    INTEGER NOT NULL,
+  token       TEXT NOT NULL UNIQUE,
+  kind        TEXT NOT NULL CHECK (kind IN ('memory', 'album')),
+  group_id    INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL,
+  show_names  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT,                                -- UTC; the first instant the link no longer works
+  CHECK ((kind = 'memory') = (group_id IS NOT NULL))
+);
+CREATE INDEX share_links_owner ON share_links(owner_id, id);
+CREATE INDEX share_links_group ON share_links(group_id);
+-- An album link's photos, in the album's order.
+share_link_photos (
+  link_id  INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  rank     INTEGER NOT NULL,
+  PRIMARY KEY (link_id, photo_id)
+);
+CREATE INDEX share_link_photos_photo ON share_link_photos(photo_id);
 
 -- Near-duplicate stacks (design §6.3): derived by the stacking job, replaced on every run.
 -- A deleted cover takes its stack; the folder-deletion and photo-removal drains delete a
@@ -511,7 +535,10 @@ account_sessions (
 CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
 ```
 
-The schema version is 17. Version 15 adds `face_groups` and `faces` and changes no
+The schema version is 17. `share_links` and `share_link_photos` (design §3.2) are new
+tables created by the schema script on every start, so they need no version step.
+Version 17 adds accounts: it moves the model choices (`model_slot.*` in `app_settings`)
+from owner 1 to the app scope. Version 15 adds `face_groups` and `faces` and changes no
 existing table. Version 16 adds `people` and `saved_voices.person_id` (an added column,
 so nullable in SQLite; every write sets it) and moves `face_groups.person_id` from
 `saved_voices` to `people`. Its migration is additive and idempotent (design §6): every
@@ -523,7 +550,7 @@ tables, copy every row and id, drop the old ones, rename, recreate the indexes �
 SQLite cannot change a foreign key in place, and a plain drop of `face_groups` would
 clear every face's group. `people.relation` is an added column, ensured on every migrate
 without a version change (design §6): an existing person gets NULL, and the schema
-script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. Version 17 adds accounts (`accounts`, `account_sessions`, design §3.2) and moves the owner-1 model-slot rows of `app_settings` to the app scope, once, when a database below 17 is migrated. A face stores no file; a crop is cut from the detail thumbnail on
+script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
 request (design §13). The stack tables and the two `photos.stack_choice*` columns came
 later without a version change: every migrate creates missing tables and adds missing
 columns, so an older database gains them with no data moved.
