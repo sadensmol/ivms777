@@ -5,9 +5,10 @@ The pass is split into two groups by dependency, so a failure of the heavy
 backend never blocks the light stage (§8, stages are independent):
 
 1. **GPU/inference-free** — thumbnails, EXIF place facets, folder deletions,
-   saved-voice deletions. These are what make an uploaded photo *appear in the
-   library* (the grid shows photos with a `thumb_key`), so they must run even when
-   the embedder or inference backend is unavailable.
+   photo removals, saved-voice deletions, perceptual hashes and near-duplicate
+   groups (§6.1). These are what make an uploaded photo *appear in the library*
+   (the grid shows photos with a `thumb_key`), so they must run even when the
+   embedder or inference backend is unavailable.
 2. **Embedder/inference** — embed, taxonomy, caption. If the SigLIP embedder cannot
    be built (e.g. the app/worker container cannot init CUDA on jetson — the
    observed `RuntimeError 801`), these are skipped THIS pass and retried on the
@@ -26,6 +27,7 @@ from ingest.caption import (
     backfill_captions,
     caption_handler,
 )
+from ingest.duplicates import DuplicateRule, backfill_phashes, regroup_duplicates
 from ingest.embed import backfill_embeds, embed_handler, relabel_legacy_embeds
 from ingest.faces import (
     FacesDeferred,
@@ -35,8 +37,9 @@ from ingest.faces import (
     faces_handler,
 )
 from ingest.facets import backfill_place_facets
-from ingest.folders import process_folder_deletions
+from ingest.folders import process_folder_deletions, process_photo_removals
 from ingest.jobs import stage_counts
+from ingest.stacks import params_from, run_stacking, stacking_due
 from ingest.taxonomy import backfill_taxonomy, taxonomy_handler
 from ingest.thumbs import backfill_thumbnails
 from ingest.worker import Preempted, drain, thumbnail_handler
@@ -67,6 +70,11 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
             conn, context.originals, context.derived, owner_id,
             settings.thumb_grid_px, settings.thumb_detail_px,
         )
+    for (owner_id,) in conn.execute("SELECT DISTINCT owner_id FROM photo_removals").fetchall():
+        process_photo_removals(
+            conn, context.originals, context.derived, owner_id,
+            settings.thumb_grid_px, settings.thumb_detail_px,
+        )
     # The saved-voice deletion outbox (D33). Never raises for one row (it logs it).
     process_all_voice_deletions(conn, context.voices)
     drain(conn, {
@@ -75,6 +83,15 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
             settings.thumb_grid_px, settings.thumb_detail_px,
         ),
     })
+    backfill_phashes(conn, context.derived, settings.thumb_detail_px)
+    # Near-duplicate groups never cross accounts (§6.1): each account is grouped alone.
+    rule = DuplicateRule(
+        phash_max=settings.duplicate_phash_max, image_min=settings.duplicate_image_min,
+    )
+    for (owner_id,) in conn.execute(
+        "SELECT DISTINCT owner_id FROM photos WHERE phash IS NOT NULL"
+    ).fetchall():
+        regroup_duplicates(conn, owner_id, rule)
 
     # Group 2a — SigLIP stages (embed, taxonomy), ONLY if pending. Queueing needs
     # no model, so backfill unconditionally; only build the embedder (an HTTP shim
@@ -103,6 +120,21 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
                 "embed/taxonomy/caption deferred to a later pass",
             )
             return
+
+    # Group 2a' — near-duplicate stacks (§6.3): no model, only the stored vectors, so it
+    # runs as soon as embedding is done and before the slow captions. Each account's
+    # library has its own stacks (§3.2); an account with no photos still ends a run it
+    # asked for. An error is logged and never fails the pass.
+    stack_params = params_from(settings)
+    owners = conn.execute(
+        "SELECT owner_id FROM photos UNION SELECT owner_id FROM stack_runs"
+    ).fetchall()
+    for (owner_id,) in owners:
+        try:
+            if stacking_due(conn, owner_id, stack_params):
+                run_stacking(conn, owner_id, stack_params)
+        except Exception:
+            logger.exception("stacking for owner %s deferred this pass", owner_id)
 
     # Group 2b — caption stage, ONLY if pending. Detached from the model coordinator
     # (design §5.1, plan 15 task 3): captioning runs inside the `models` service,

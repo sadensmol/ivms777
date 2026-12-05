@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,
   storage_key     TEXT NOT NULL,
-  phash           TEXT,
+  phash           TEXT,               -- 64-bit perceptual hash, 16 hex (§6.1 near-duplicates)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL, -- the main photo of its near-duplicate group
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -42,12 +43,22 @@ CREATE TABLE IF NOT EXISTS photos (
   caption_vec     BLOB,               -- text embedding of the caption (§9 similar)
   embedding_model TEXT,
   faces_scan      TEXT,               -- the face detection settings its faces were found with
+  stack_choice    TEXT,               -- the owner's stack choice: NULL, 'cover' or 'removed' (§6.3)
+  stack_choice_at TEXT,               -- when the owner made that choice
   exif_json       TEXT,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX IF NOT EXISTS photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX IF NOT EXISTS photos_duplicate_of ON photos(duplicate_of);
+
+CREATE TABLE IF NOT EXISTS photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
 -- A folder delete asks whether another account still has the same bytes (§3.2c).
 CREATE INDEX IF NOT EXISTS photos_content_hash_idx ON photos(content_hash);
 
@@ -493,6 +504,38 @@ CREATE TABLE IF NOT EXISTS share_link_photos (
   PRIMARY KEY (link_id, photo_id)
 );
 CREATE INDEX IF NOT EXISTS share_link_photos_photo ON share_link_photos(photo_id);
+
+-- Near-duplicate stacks (§6.3): derived by the stacking job, replaced on every run. A
+-- photo is in at most one stack. The owner's choices live on the photo row
+-- (`photos.stack_choice`), so a run never loses them.
+CREATE TABLE IF NOT EXISTS stacks (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id       INTEGER NOT NULL,
+  cover_photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stacks_by_owner ON stacks(owner_id);
+CREATE TABLE IF NOT EXISTS stack_photos (
+  stack_id INTEGER NOT NULL REFERENCES stacks(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  PRIMARY KEY (stack_id, photo_id)
+);
+-- One stacking job state per owner, shared by the worker that runs it and the app that
+-- shows it and asks it to stop.
+CREATE TABLE IF NOT EXISTS stack_runs (
+  owner_id            INTEGER PRIMARY KEY,
+  state               TEXT NOT NULL,
+  stage               TEXT,
+  done                INTEGER NOT NULL DEFAULT 0,
+  total               INTEGER NOT NULL DEFAULT 0,
+  signature           TEXT,
+  cancelled_signature TEXT,
+  requested_at        TEXT,
+  cancel_requested_at TEXT,
+  started_at          TEXT,
+  finished_at         TEXT,
+  updated_at          TEXT NOT NULL
+);
 
 -- An ACCOUNT (§3.2): one person who logs in. Its id is the owner_id of every row it
 -- owns, so the first account (id 1) owns the library that existed before accounts.

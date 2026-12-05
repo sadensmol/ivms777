@@ -7,7 +7,7 @@ from albums.memory_store import (
     TRIBUTE_KIND,
     Memory,
     current_signature,
-    photo_ids_for_group,
+    main_photo_ids_for_group,
     replace_memories,
     rewrite_memory,
     stored_signature,
@@ -88,7 +88,7 @@ def rebuild_memory(
     tribute = tribute_person(conn, group_id)
     if tribute is not None:
         return _retell_tribute(conn, client, model, owner_id, group_id, tribute)
-    photo_ids = photo_ids_for_group(conn, group_id)
+    photo_ids = main_photo_ids_for_group(conn, group_id)
     if len(photo_ids) < 2:
         return None
     memory = compose_memory(
@@ -113,7 +113,7 @@ def _retell_tribute(
     person = get_person(conn, owner_id, person_id)
     photo_ids = tribute_photos(conn, owner_id, person_id) if person is not None else []
     if len(photo_ids) < MIN_TRIBUTE_PHOTOS:
-        photo_ids = photo_ids_for_group(conn, group_id)
+        photo_ids = main_photo_ids_for_group(conn, group_id)
     if person is None:
         person = Person(id=person_id, name=name, voice_names=(), face_count=0)
     memory = compose_tribute(conn, client, model, owner_id, person, photo_ids,

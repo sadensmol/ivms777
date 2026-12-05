@@ -13,7 +13,9 @@ photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,      -- sha256 of file bytes; the identity
   storage_key     TEXT NOT NULL,      -- where the original lives in Storage
-  phash           TEXT,               -- perceptual hash, near-duplicate groups
+  phash           TEXT,               -- 64-bit DCT perceptual hash, 16 hex (design §6.1)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+                                      -- the main photo of its near-duplicate group; NULL = main or alone
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -28,11 +30,23 @@ photos (
   caption_vec     BLOB,               -- caption text embedding, for §9 similarity
   embedding_model TEXT,               -- the resolved `image_embed` catalog key (§4.1); NULL = no vector
   exif_json       TEXT,               -- full EXIF as captured, for reference
+  stack_choice    TEXT,               -- the owner's stack choice: NULL | 'cover' | 'removed' (design §6.3)
+  stack_choice_at TEXT,               -- when the owner made it; the latest cover wins
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX photos_duplicate_of ON photos(duplicate_of);
+
+-- the outbox of removing one near-duplicate photo from the library (design §6.1);
+-- the worker drains it with the folder-deletion photo cascade
+photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
 -- A folder delete asks whether another account still has the same bytes (design §3.2c).
 CREATE INDEX photos_content_hash_idx ON photos(content_hash);
 
@@ -465,6 +479,38 @@ share_link_photos (
 );
 CREATE INDEX share_link_photos_photo ON share_link_photos(photo_id);
 
+-- Near-duplicate stacks (design §6.3): derived by the stacking job, replaced on every run.
+-- A deleted cover takes its stack; the folder-deletion and photo-removal drains delete a
+-- stack left with fewer than two photos.
+stacks (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,                   -- never reused
+  owner_id       INTEGER NOT NULL,
+  cover_photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX stacks_by_owner ON stacks(owner_id);
+stack_photos (
+  stack_id INTEGER NOT NULL REFERENCES stacks(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,  -- one stack per photo
+  PRIMARY KEY (stack_id, photo_id)
+);
+-- The stacking job of one owner: written by the worker that runs it, read by the app
+-- that shows it, cancelled by the app through cancel_requested_at.
+stack_runs (
+  owner_id            INTEGER PRIMARY KEY,
+  state               TEXT NOT NULL,          -- idle | running | cancelled | done
+  stage               TEXT,                   -- Reading photos | Comparing photos | Saving stacks
+  done                INTEGER NOT NULL DEFAULT 0,
+  total               INTEGER NOT NULL DEFAULT 0,
+  signature           TEXT,                   -- the library signature the stored stacks were built from
+  cancelled_signature TEXT,                   -- the signature a cancelled run was built for
+  requested_at        TEXT,                   -- the owner asked for a run (Find stacks again)
+  cancel_requested_at TEXT,                   -- the owner asked the running job to stop
+  started_at          TEXT,
+  finished_at         TEXT,
+  updated_at          TEXT NOT NULL           -- a running row older than 120 s is dead
+);
+
 -- An ACCOUNT (design §3.2): one person who logs in. Its id is the owner_id of every
 -- row it owns, so the first account (id 1) owns the library from before accounts.
 -- AUTOINCREMENT so an id is never handed out twice.
@@ -500,7 +546,9 @@ foreign_key_list`) is rebuilt with `faces` in the migration transaction — crea
 tables, copy every row and id, drop the old ones, rename, recreate the indexes — because
 SQLite cannot change a foreign key in place, and a plain drop of `face_groups` would
 clear every face's group. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
-request (design §13).
+request (design §13). The stack tables and the two `photos.stack_choice*` columns came
+later without a version change: every migrate creates missing tables and adds missing
+columns, so an older database gains them with no data moved.
 
 Plus an FTS5 virtual table `photo_fts(caption, tags_text)`, its rows keyed by
 `photos.id` and refreshed by the taxonomy and caption stages. Because `tags_text`
