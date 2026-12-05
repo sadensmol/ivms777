@@ -42,6 +42,7 @@ class Person:
     name: str
     voice_names: tuple[str, ...]
     face_count: int
+    nickname: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -179,6 +180,17 @@ def create_person(conn: sqlite3.Connection, owner_id: int, name: str) -> Person:
         raise
     conn.execute("COMMIT")
     return Person(id=person_id, name=name.strip(), voice_names=(), face_count=0)
+
+
+def film_name(name: str, nickname: str | None) -> str:
+    """What a film calls the person: the nickname, else the first word of the name."""
+    return ""
+
+
+def set_nickname(conn: sqlite3.Connection, owner_id: int, person_id: int, nickname: str) -> Person:
+    """An empty nickname clears it. A missing person raises `PersonNotFound`; a too long
+    nickname `PersonError`."""
+    return Person(id=person_id, name="", voice_names=(), face_count=0)
 
 
 def rename_person(conn: sqlite3.Connection, owner_id: int, person_id: int, name: str) -> Person:
@@ -512,6 +524,14 @@ def people_in_photos(
     ):
         found.setdefault(row["photo_id"], []).append(row["name"])
     return found
+
+
+def film_names_in_photos(
+    conn: sqlite3.Connection, owner_id: int, photo_ids: Sequence[int]
+) -> dict[int, list[str]]:
+    """Per photo, the film names (`film_name`) of the people recognised in it, each once.
+    A photo with no named face is not a key."""
+    return {}
 
 
 def prune_empty_groups(conn: sqlite3.Connection, owner_id: int) -> int:

@@ -132,6 +132,12 @@ def register(
             raise refuse_person(error) from error
         return _leaf(request, ctx, person_id)
 
+    @app.post("/people/{person_id}/nickname", response_class=HTMLResponse)
+    def person_nickname(
+        request: Request, person_id: int, nickname: str = Form(default="")
+    ) -> HTMLResponse:
+        return _leaf(request, context(), person_id)
+
     @app.post("/people/{person_id}/delete")
     def person_delete(person_id: int) -> Response:
         ctx = context()

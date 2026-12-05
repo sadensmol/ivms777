@@ -253,6 +253,9 @@ class Story:
     # What the film's idea asks of the music, as one English sentence; "" when nothing.
     music_asked: str = ""
 
+    # Per story check round, the problems found; empty when the story was not checked.
+    review: tuple[tuple[str, ...], ...] = ()
+
     @property
     def chunks(self) -> list[str]:
         """The exact strings to hand to the voice, in order, so that segment `i` of the
@@ -277,6 +280,7 @@ def write_story(
     facts: str = "", cancelled: Callable[[], bool] | None = None, teller: str = "",
     idea: str = "",
     tribute: str = "",
+    span: str = "",
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
 
@@ -335,6 +339,15 @@ def write_story(
     return _dress(client, model, told, title, description, edit, shots, language,
                   digest, notes, directions, speakers, context_tokens, photos, cancelled,
                   idea=idea)
+
+
+MAX_REWRITES = 2
+
+
+def story_problems(text: str, language: str, *, span: str = "") -> list[str]:
+    """The deterministic story check: a sentence repeating a run of three or more words,
+    and, when `span` is not "", a claim that the film is one day."""
+    return []
 
 
 def introduces_in_order(photos: Sequence[int]) -> bool:

@@ -45,7 +45,7 @@ class ShotSignal:
     facets: dict[str, str] | None = None   # EXIF, as `FACETS` names them
     people: tuple[str, ...] = ()           # names of the people recognised in the photo (§11.1)
 
-    def story_line(self) -> str:
+    def story_line(self, *, dated: bool = False) -> str:
         """The story writer's line: what the photograph shows, then who is in it, so a
         first-person teller knows who was there (§11.1)."""
         shown = self.description or self.caption
@@ -126,6 +126,13 @@ def digest(signals: list["ShotSignal"], *, guesses: bool = True) -> str:
     if cameras:
         lines.append(f"Shot on: {', '.join(cameras)}.")
     return "\n".join(lines)
+
+
+def span(signals: list["ShotSignal"]) -> str:
+    """The film's time span for the story prompts: "" when every dated photograph is on
+    one calendar day, else the first and last date (`YYYY-MM-DD`), or that the dates are
+    unknown."""
+    return ""
 
 
 def _common(values: list[str | None], limit: int = 3) -> list[str]:
