@@ -7,6 +7,7 @@ inline script handler of the list.
 
 import json
 import pathlib
+import re
 import subprocess
 from html.parser import HTMLParser
 
@@ -17,8 +18,10 @@ from tests.fixtures import jpeg_bytes, sha
 from web.app import create_app
 
 STATIC = pathlib.Path(__file__).resolve().parent.parent / "web" / "static"
+TEMPLATES = STATIC.parent / "templates"
 NODE_TIMEOUT_S = 30
 QUOTED_NAME = "Tom's trip');alert(document.cookie);//"
+INLINE_HANDLER_WITH_TEXT = re.compile(r'\son[a-z]+\s*=\s*"[^"]*(\{\{|\{%|confirm\()')
 
 HARNESS = r"""
 const vm = require('vm');
@@ -224,3 +227,31 @@ def test_the_delete_form_of_a_quoted_folder_name_sends_the_name_unchanged(client
     ]
 
     assert sent == [QUOTED_NAME]
+
+
+def test_the_delete_button_of_a_quoted_folder_name_asks_first_with_the_name_as_data(client):
+    client.post("/api/upload/start", json={"root_label": QUOTED_NAME})
+    page = _elements(client.get("/upload").text)
+
+    buttons = [
+        attrs
+        for tag, attrs in page
+        if tag == "button"
+        and "reprocess-btn" in attrs.get("class", "").split()
+        and QUOTED_NAME in attrs.get("data-confirm", "")
+    ]
+    scripts = [attrs["src"] for tag, attrs in page if tag == "script" and "src" in attrs]
+
+    assert len(buttons) == 1
+    assert "js-confirm" in buttons[0]["class"].split()
+    assert any(src.startswith("/static/confirm.js") for src in scripts)
+
+
+def test_no_template_writes_text_or_a_confirm_into_an_inline_handler():
+    found = [
+        f"{path.name}: {match.group(0)}"
+        for path in sorted(TEMPLATES.glob("*.html"))
+        for match in INLINE_HANDLER_WITH_TEXT.finditer(path.read_text(encoding="utf-8"))
+    ]
+
+    assert found == []
