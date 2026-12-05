@@ -1133,8 +1133,13 @@ HTTP.
   for every memory. Old shape, kept for reference: `{prompt, seconds, seed}` → `{audio,
   sample_rate, model}` — one clip, looped by the player, which is what made every film
   sound the same. Served from the `music` residency unit
-  (MusicGen small, 32 kHz mono, generated autoregressively — the caller's `seconds` is
-  clamped to a 30 s COST cap, not a model limit). `Priority.BATCH`. **503** when the
+  (MusicGen small, 32 kHz mono, generated autoregressively — each section's `seconds` is
+  clamped to a 40 s COST cap). Each section is also held inside the model's declared
+  position limit (`decoder.max_position_embeddings`, 2048 steps at 50 per second for
+  small): the start step, the lead-in frames of a continued section and one step per
+  codebook come off it first, so a continued 40 s section lands at about 38.9 s. Past
+  that limit `transformers` reads outside its position table and CUDA aborts the whole
+  score (TECH-83). `Priority.BATCH`. **503** when the
   `music` slot holds `off`.
   A 503 from either is not a failure: it is the documented "the user turned this
   off" answer, and the feed is still prepared without that track.
