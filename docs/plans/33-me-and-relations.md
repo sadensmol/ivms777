@@ -28,7 +28,7 @@ names who is who to me, and a tribute about me is told by me, in the first perso
 | D5 | A tribute about me stays a tribute, with the same funny tone, told by me in the first person; its title still names me. | Plan 32 D9 set one funny tone for tributes. |
 | D6 | The film of a tribute about me is told by me with any narrator; who speaks follows the narrator rules. | The issue asks for a memory told in my name; the narrator rules are not in scope. |
 | D7 | "Me" is read when a tribute is written or a film is built, never stored in the tribute. | One fact in one place. |
-| D8 | `people.relation` is an added column; the schema version stays 16. | Added columns are ensured on every migrate. |
+| D8 | `people.relation` is an added column, with no schema version change of its own. | Added columns are ensured on every migrate. |
 
 Not in this work: chat and search by relation, labels on the photo page, a narrator
 chosen from "me".

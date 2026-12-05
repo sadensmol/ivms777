@@ -14,6 +14,8 @@ services:
       # handler drains the whole queue inline too, holding the request open for
       # minutes and racing the worker for the GPU (config.inline_drain).
       IVMS777_INLINE_DRAIN: "false"
+      # The build every page's update notice compares (§13); `make run-jetson` sets it.
+      IVMS777_VERSION: ${IVMS777_VERSION:-}
     volumes:
       - ivms777-data:/data           # uploads, db, thumbnails — Docker volume only
     ports:

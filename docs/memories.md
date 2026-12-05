@@ -148,6 +148,11 @@ Retell of a tribute picks the person's photos again and writes it again as a fun
 tribute, in place. A tribute about the owner's "me" person is written, and retold, in
 the first person by me (design §11).
 
+**A deleted memory is not remembered.** The owner can delete one memory or tribute from
+its card (design §11). A deleted tribute stays deleted, and its person can have a new one.
+A deleted event or theme memory may come back on the next Rebuild memories: the build
+composes every event and theme again from the library and knows nothing of the delete.
+
 The `groups`/`group_photos` tables — reserved and unused in the earlier design — now
 back Memories. They remain available for a future "save this album" action on the
 live organizers.

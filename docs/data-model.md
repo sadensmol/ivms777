@@ -13,7 +13,9 @@ photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,      -- sha256 of file bytes; the identity
   storage_key     TEXT NOT NULL,      -- where the original lives in Storage
-  phash           TEXT,               -- perceptual hash, near-duplicate groups
+  phash           TEXT,               -- 64-bit DCT perceptual hash, 16 hex (design §6.1)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+                                      -- the main photo of its near-duplicate group; NULL = main or alone
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -33,6 +35,18 @@ photos (
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX photos_duplicate_of ON photos(duplicate_of);
+
+-- the outbox of removing one near-duplicate photo from the library (design §6.1);
+-- the worker drains it with the folder-deletion photo cascade
+photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
+-- A folder delete asks whether another account still has the same bytes (design §3.2c).
+CREATE INDEX photos_content_hash_idx ON photos(content_hash);
 
 -- every local path these bytes arrived from; >1 row means a duplicate on disk
 photo_sources (
@@ -140,11 +154,14 @@ chat_messages (
   created_at TEXT NOT NULL
 );
 
--- Owner-level settings the UI can change (design §4.1). Today: the four model
--- slots, keys `model_slot.image_embed` / `.text_embed` / `.caption` / `.planner`,
--- each value a catalog key. A MISSING row means "env override, else profile
--- default" — never a written-out default, so an untouched install and a fresh
--- library resolve identically.
+-- Settings the UI can change (design §4.1, §3.2). Rows of an account hold its own
+-- settings (`feed_language`). Rows of the APP SCOPE, `owner_id = 0` (never an
+-- account), hold the app-wide ones: the model slots, keys `model_slot.image_embed` /
+-- `.text_embed` / `.caption` / `.planner` / …, each value a catalog key, and the
+-- planned-update notice `notice.update_at` (design §13). A MISSING slot row means
+-- "env override, else profile default" — never a written-out default, so an untouched
+-- install and a fresh library resolve identically. Schema 17 moved the owner-1 slot
+-- rows to the app scope.
 app_settings (
   owner_id   INTEGER NOT NULL,
   key        TEXT NOT NULL,
@@ -438,6 +455,26 @@ faces (
 );
 CREATE INDEX faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX faces_group_id_idx ON faces(group_id);
+
+-- An ACCOUNT (design §3.2): one person who logs in. Its id is the owner_id of every
+-- row it owns, so the first account (id 1) owns the library from before accounts.
+-- AUTOINCREMENT so an id is never handed out twice.
+accounts (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  login         TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  password_hash TEXT NOT NULL,          -- scrypt$N$r$p$salt$key
+  created_at    TEXT NOT NULL
+);
+
+-- A logged-in browser (design §3.2). The cookie holds the token; only its SHA-256 is
+-- stored, so a copy of the database opens no session. 30 days.
+account_sessions (
+  token_hash TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
 ```
 
 The schema version is 16. Version 15 adds `face_groups` and `faces` and changes no

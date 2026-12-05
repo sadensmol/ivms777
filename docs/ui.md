@@ -15,7 +15,9 @@ model; this file is the per-route detail. Section references point into
   the menu never re-renders and the resource bar never blanks. Boost is **scoped to
   these links only**: every grid↔leaf drill-down (photo, similar, prev/next) is a
   full navigation, so §13.1's bfcache-based `history.back()` is unaffected.
-- **Resource bar** — live status at the **right of the nav row** on **every** page.
+- **Resource bar** — live status at the **right of the nav row** on **every** page
+  of the app shell, and on the film page (`/feed/{key}`) while its film is made or
+  waits, first in that page's top control row.
   It polls `GET /api/resources` (~2 s) and always renders the same shape:
 
   `RAM 7.1/7.4 GB · CPU 5% 51°C · GPU 99% 58°C · captioning · gemma4-E2B +vision`
@@ -48,6 +50,20 @@ model; this file is the per-route detail. Section references point into
   it alone knows. When it is unreachable those degrade to "no model info" and every
   other field is unaffected.
 
+## Accounts and the update notice
+
+- **`/login`, `/signup`** — a login and a password, on a page with no app nav (design
+  §3.2). A refusal shows the form again with one message and keeps the typed login; a
+  wrong login and a wrong password get the same message. After a login the person lands
+  on the page they asked for, with its query (`next`). While no account exists,
+  `/signup` says the first account takes over the library already on the device.
+- **Nav** — the logged-in login name and a **Log out** button, right of the resource
+  bar. Log out ends the session and shows `/login`.
+- **Update notice** — a bar across the top of every page, the login pages too, fed by
+  `GET /api/status` every 3 s (design §13): "A new version will be applied in about
+  N s…", "Applying a new version — reconnecting…", or "A new version is running" with
+  **Reload**. It never reloads the page by itself.
+
 ## Language switch (EN / RU)
 
 Right after ⚙ sit two small buttons, **EN** and **RU**; the current language is
@@ -78,6 +94,8 @@ and Esc/backdrop/× just closes it.
   flight, otherwise not polled at all), or **Download** for one not yet fetched. A
   failed download shows the error and offers a retry; nothing else in the dialog is
   blocked by it.
+- **The choices are app-wide** (design §3.2, §4.1): a line under the title says the
+  models serve every account and that a change re-processes every account's photos.
 - **Selecting a different entry does not switch anything.** It reveals the
   consequence line — "Switching re-runs *embed, taxonomy* for **4,812 photos**"
   (the count comes from `jobs`), plus "search results will be incomplete until it
@@ -234,6 +252,16 @@ and Esc/backdrop/× just closes it.
     "… No film to delete." when there is none. When the memory has an edited narration
     (design §11.3), the text adds "Deletes your edited narration in: <Language>, …."
     (only the languages that have one). The narrator choices stay.
+  - **✕ Delete memory** (on a tribute card **✕ Delete tribute**) sits under the retell
+    text. It asks first: "Delete this memory? Its films, notes and edited narration are
+    deleted too. Its photos stay in the library." On yes it posts
+    `POST /organize/memories/{id}/delete` (the memory's stored id) through htmx, and the
+    answer reloads the page in place (`HX-Refresh`), so the grid keeps its scroll and
+    every card gets its new key; without JavaScript the answer is a redirect to the same
+    grid. A deleted tribute's person is offered again in the tribute picker. The button is
+    disabled while Rebuild memories or a Retell runs, and a delete sent meanwhile deletes
+    nothing and returns to the grid. An id that is not one of the owner's memories
+    answers 404.
   - The film rows and the retell control **refresh in place**, never with a page
     reload: while a film of that memory is being made or waits, the card's block polls
     `/organize` every 1.5 s and swaps only itself, and stops when the work ends; on a
@@ -573,9 +601,21 @@ and Esc/backdrop/× just closes it.
   short (design §11.1). Its controls sit in **one header** at the top: an **action
   row** — the language selector, ↓ Download (ready film only) and the × close — that
   wraps on a narrow window, and below it, on a ready film, a **settings region** with
-  the ↻ Regenerate form, which scrolls inside its own bounded height. No control has a
-  fixed offset from another, each fades on its own (an exporting ↓ Download stays
-  fully visible), and the header's empty parts pass clicks through to the film. The
+  the ↻ Regenerate form. The region folds like **Tell the story better**: a bar with
+  **↻ Regenerate** and the **Film settings ▾** toggle (Russian: «Настройки фильма»), and a
+  body with the lines below, the film's idea and the narrator picker. It is folded on the
+  first visit; each click on the toggle is remembered in the browser
+  (`ivms777.settings.collapsed`), apart from the notes sheet's state. ↻ Regenerate works
+  while folded and is the button that lights up when the film is out of date. Open, the
+  body scrolls inside its own bounded height with a thin dark scrollbar. No control has a
+  fixed offset from another, and the header's empty parts pass clicks through to the
+  film. While the film plays the controls are hidden, not dimmed: the settings region
+  (folded or open, with its scrollbar) is hidden for the whole playback, and the action
+  row and the busy notice hide after 2.5 s without pointer activity. A pointer move, a
+  pointer press or Tab shows them again; they stay while the pointer is over a header
+  control. Pause, the end and Esc show everything as before. Each control hides on its
+  own: an exporting ↓ Download stays fully visible and clickable, and a lit ↻ Regenerate
+  stays as the button alone, without the Film settings toggle. The
   language selector reads **Film language** (English / Русский), with a **✓** on each
   language whose film is ready; each language is prepared and cached separately, so
   switching offers its own Prepare rather than discarding the other.
@@ -595,7 +635,8 @@ and Esc/backdrop/× just closes it.
   It is the one route that does **not** use the app shell — a fullscreen player has
   no room for the nav, and boosting it would break §13.1's history invariant — so it
   renders its own black page with its own stylesheet.
-  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one field,
+  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one full-width
+    field that grows with its text (no scrollbar or resize handle of its own),
     **The film's idea** (design §11.1), holding the memory's stored idea. Under it, **Use
     an idea:** buttons fill the field: each idea a stored film of this memory used (its
     text, cut to 60 characters, the whole text as the tooltip) and **The memory's plot**
@@ -603,11 +644,21 @@ and Esc/backdrop/× just closes it.
     edited narration the form also says "Your edited narration is spoken as written: the
     idea changes none of its words." An idea over 1000 characters is refused under the
     form with its length.
-  - **Not prepared yet:** the memory's title and description over a **Prepare this
-    memory** button, with a one-line note that generating the soundtrack and
-    narration runs once, on this machine, and is kept until the memory is rebuilt.
+  - **Not prepared yet:** the memory's title and description, centred, over the Prepare
+    form — a left-aligned card at most 36rem wide with a **Prepare this memory** button.
+    Above the button, one closed fold-out, **Customize the idea and narrator**, holds The
+    film's idea and the Narrator select with their help lines; it opens on load when the
+    memory has a stored idea or a stored narrator for the language. Under the button sits
+    a one-line note that generating the soundtrack and narration runs once, on this
+    machine, and is kept until the memory is rebuilt. The screen scrolls as one region,
+    with a thin dark scrollbar, when it is taller than the window; on a window 66rem or
+    wider it leaves the right column free while the notes sheet shows.
     While the background job runs, an HTMX poll shows "Composing music and
-    narration…" and reloads the page the moment it finishes.
+    narration…" and reloads the page the moment it finishes. While the film is made
+    or waits behind another film, the top control row starts with the app's live
+    resource bar (the shell's `resources.js`, same text, ~2 s), and × stays at the
+    right end; the bar wraps on a narrow window. The ready player and the Prepare
+    screen with no build have no resource bar.
   - **Tell the story better:** the notes panel (design §11.3) also lists the film's
     narration, one row per passage, so the user edits the words instead of writing the
     story again. Its data is `<script id="narration-data" type="application/json">`
@@ -618,7 +669,8 @@ and Esc/backdrop/× just closes it.
       note id, sorted by time (a passage's start, a note's `at`; on a tie the passage
       first); passages with no time come first, in telling order, then the notes. The
       folded bar's count is all rows: passages plus notes. Passages never float as
-      bubbles. The panel keeps its hide, open and fold rules.
+      bubbles. The panel keeps its hide, open and fold rules. On the Prepare screen it
+      shows only when the memory has notes or an edited narration of the language.
     - **Scrolling:** `.feed-notes-body` is the panel's one scrolling region, with a visible
       thin scrollbar, so every row and the Add form can be reached however many rows there
       are. The title bar does not scroll. The body stays inside the panel's height limit,
@@ -711,7 +763,8 @@ and Esc/backdrop/× just closes it.
       - **Outdated:** a proposal for rows that changed reads "These words were written for
         an older narration. Ask again." It offers Dismiss and no **Use this**.
   - **Narrator:** the Prepare form and the ↻ Regenerate form each carry the select
-    **"Narrator for the next film"**, always shown, on every device. Its options:
+    **"Narrator for the next film"**, on every device (on the Prepare screen inside
+    the Customize fold-out). Its options:
     "Automatic — the app picks a voice for this memory"; a **Preset voices**
     group, one option per catalog speaker of the film's language ("<name> — <gender>,
     <register>: <note>"); and a **Saved voices** group with every saved voice not being

@@ -73,7 +73,7 @@ def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> l
     photo_ids = person_photos(conn, owner_id, person_id)
     captioned = {
         int(row["id"]) for row in conn.execute(
-            "SELECT id FROM photos WHERE caption IS NOT NULL"
+            "SELECT id FROM photos WHERE caption IS NOT NULL AND duplicate_of IS NULL"
             " AND id IN (SELECT value FROM json_each(?))",
             (json.dumps(photo_ids),),
         )
@@ -109,7 +109,7 @@ def tribute_candidates(conn: sqlite3.Connection, owner_id: int) -> list[PersonPh
         " JOIN face_groups g ON g.person_id = pe.id AND g.owner_id = pe.owner_id"
         " JOIN faces f ON f.group_id = g.id"
         " JOIN photos p ON p.id = f.photo_id AND p.owner_id = pe.owner_id"
-        " WHERE pe.owner_id = ? AND p.caption IS NOT NULL"
+        " WHERE pe.owner_id = ? AND p.caption IS NOT NULL AND p.duplicate_of IS NULL"
         " GROUP BY pe.id, pe.name HAVING COUNT(DISTINCT p.id) >= ?",
         (owner_id, MIN_TRIBUTE_PHOTOS),
     ).fetchall()

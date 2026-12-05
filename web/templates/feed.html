@@ -101,10 +101,16 @@
         hx-headers='{"X-UI-Language": "{{ ui_language }}"}'
         data-key="{{ key }}" data-lang="{{ language }}">
     {# The page's controls, in ONE header — the only positioned element among them
-       (D43). The action row wraps; the settings region of a ready film scrolls inside
-       its own bounded height. No control has a fixed offset from another. #}
+       (D43). The action row wraps; the settings region of a ready film folds into its
+       bar and, open, scrolls inside its own bounded height. No control has a fixed offset
+       from another. #}
     <header class="feed-head">
       <div class="feed-actions">
+        {% if building %}
+          {# The shell's live resource bar, while the heaviest job the box runs is in
+             progress (§13 `/feed/{key}`); `resources.js` fills it by this id. #}
+          <span id="resbar" class="feed-resbar" aria-live="polite"></span>
+        {% endif %}
         {# Each language is prepared and cached separately (§11.1), so switching offers
            its own Prepare rather than discarding the other. ✓ = its film plays now. #}
         <form class="feed-lang" method="get" action="/feed/{{ key }}">
@@ -128,12 +134,28 @@
                 aria-label="{{ t("Close") }}">×</button>
       </div>
       {% if ready %}
-        <div class="feed-settings">
+        {# Folded on the first visit, like "Tell the story better" (§11.1 Controls): the
+           bar keeps ↻ Regenerate, so its "out of date" light stays in sight, and the
+           page script opens the body when this browser left it open. ↻ Regenerate is the
+           form's FIRST button: the tests read it there. #}
+        <div class="feed-settings is-collapsed" id="settings">
           {# A prepared film must still be re-makeable: the story pass is sampled, so a
              second run genuinely differs, and a run that lost its music or voice needs a
              retry without deleting anything by hand (§11.1). #}
           <form class="feed-regen" method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
+            <div class="feed-settings-bar">
+              <button type="submit"
+                      title="{{ t("Speak your edited narration, and score this memory again") if narration.state == 'draft' else t("Write and score this memory again, using your notes") }}"
+                      data-title-draft="{{ t("Speak your edited narration, and score this memory again") }}"
+                      data-title-no-draft="{{ t("Write and score this memory again, using your notes") }}">{{ t("↻ Regenerate") }}</button>
+              <button type="button" class="feed-settings-title" id="settings-toggle"
+                      aria-expanded="false" aria-controls="settings-body">
+                <span>{{ t("Film settings") }}</span>
+                <span class="feed-settings-chevron" aria-hidden="true">▾</span>
+              </button>
+            </div>
+            <div class="feed-settings-body" id="settings-body">
             {% if this_film %}
               <p class="feed-this-film">{{ t("This film: {language} · narrated by {label} —", language=language_name, label=this_film.label) }}
                 {%- if this_film.chosen_by == 'user' %} {{ t("your choice") }}
@@ -150,10 +172,7 @@
             {% endif %}
             {{ idea_field() }}
             {{ narrator_picker() }}
-            <button type="submit"
-                    title="{{ t("Speak your edited narration, and score this memory again") if narration.state == 'draft' else t("Write and score this memory again, using your notes") }}"
-                    data-title-draft="{{ t("Speak your edited narration, and score this memory again") }}"
-                    data-title-no-draft="{{ t("Write and score this memory again, using your notes") }}">{{ t("↻ Regenerate") }}</button>
+            </div>
           </form>
         </div>
       {% endif %}
@@ -250,10 +269,16 @@
             <p class="feed-step">{{ t("starting", context="job stage") }} · 0%</p>
           </div>
         {% else %}
+          {# A first film starts from one button (§11.1): the idea and the narrator fold
+             away, and still post with the form while folded. A stored choice opens the
+             fold, so nothing the user set is applied unseen. #}
           <form method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
-            {{ idea_field() }}
-            {{ narrator_picker() }}
+            <details class="feed-customize" {{ 'open' if idea or picker.selected else '' }}>
+              <summary>{{ t("Customize the idea and narrator") }}</summary>
+              {{ idea_field() }}
+              {{ narrator_picker() }}
+            </details>
             <button type="submit"
                     {% if narration.state == 'draft' %}title="{{ t("Speak your edited narration, and score this memory again") }}"{% endif %}
                     data-title-draft="{{ t("Speak your edited narration, and score this memory again") }}"
@@ -267,9 +292,9 @@
     {% endif %}
 
     {# Notes belong to the MEMORY, not to a film, so this sits OUTSIDE the
-       ready/not-ready branch: the screen where you most want to write them is the
-       one where the film does not exist yet (§11.3). `feed-notes.js` works with or
-       without a player. #}
+       ready/not-ready branch: on the Prepare screen it shows the notes and the edited
+       narration that will steer the next film, and stays hidden when there are none
+       (§11.3). `feed-notes.js` works with or without a player. #}
     {# `| safe` because this is a JSON document, not HTML: autoescaping turns every
        quote into &#34; and `JSON.parse` then throws, which showed up as a panel that
        renders but never lists anything. It is safe to mark: `json.dumps` has already
@@ -283,7 +308,7 @@
          is standing — or at 0:00 on the Prepare screen, where a note is about the
          film as a whole. #}
       <div class="feed-notes" id="notes-panel"
-           {{ "hidden" if ready else "" }}>
+           {{ "hidden" if ready or not notes_offered else "" }}>
         {# The whole sheet slides down to this bar. It sits over the memory's own
            description on the Prepare screen, and covering the thing you are writing
            notes ABOUT is not a trade worth making. #}
@@ -369,6 +394,9 @@
         </div>
       </div>
     <script src="/static/feed-notes.js?v={{ static_v('feed-notes.js') }}" defer></script>
+    {% if building %}
+      <script src="/static/resources.js?v={{ static_v('resources.js') }}" defer></script>
+    {% endif %}
 
     <script>
       // §13.1 rules 4/5: close goes UP exactly one level. history.back() restores the
@@ -405,12 +433,51 @@
             if (code) { location.replace(`${lang.getAttribute('action')}?lang=${code}`); }
           });
         }
+        // The idea field grows to fit its text instead of scrolling inside itself, like a
+        // note's field (§11.3).
+        const fitToText = (field) => {
+          field.style.height = 'auto';
+          field.style.height = `${field.scrollHeight}px`;
+        };
+        const ideaFields = document.querySelectorAll('textarea[name="idea"]');
+        for (const field of ideaFields) {
+          field.addEventListener('input', () => fitToText(field));
+          fitToText(field);
+        }
+        // A closed Customize fold-out lays nothing out, so its field measured 0 at load.
+        for (const fold of document.querySelectorAll('details.feed-customize')) {
+          fold.addEventListener('toggle', () => {
+            if (fold.open) { fold.querySelectorAll('textarea[name="idea"]').forEach(fitToText); }
+          });
+        }
         // A suggestion fills the idea field of its own form (§11.1); nothing is posted.
         for (const button of document.querySelectorAll('button[data-idea]')) {
           button.addEventListener('click', () => {
             const field = button.form && button.form.querySelector('[name="idea"]');
-            if (field) { field.value = button.dataset.idea; field.focus(); }
+            if (field) { field.value = button.dataset.idea; fitToText(field); field.focus(); }
           });
+        }
+        // The ready film's settings fold into their bar (§11.1 Controls). They render
+        // folded; a deliberate click is remembered in this browser, apart from the notes.
+        const settings = document.getElementById('settings');
+        const settingsToggle = document.getElementById('settings-toggle');
+        if (settings && settingsToggle) {
+          const FOLDED_KEY = 'ivms777.settings.collapsed';
+          const fold = (folded) => {
+            settings.classList.toggle('is-collapsed', folded);
+            settingsToggle.setAttribute('aria-expanded', String(!folded));
+            // A field measured while folded may have had no room to lay out in.
+            if (!folded) { requestAnimationFrame(() => ideaFields.forEach(fitToText)); }
+          };
+          settingsToggle.addEventListener('click', () => {
+            const folded = !settings.classList.contains('is-collapsed');
+            fold(folded);
+            try { localStorage.setItem(FOLDED_KEY, folded ? '1' : '0'); } catch { /* private mode */ }
+          });
+          let stored = null;
+          try { stored = localStorage.getItem(FOLDED_KEY); } catch { stored = null; }
+          const leftOpen = stored === '0';
+          fold(!leftOpen);
         }
         for (const form of document.querySelectorAll('form[action$="/prepare"]')) {
           const refuse = (detail) => {

@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,
   storage_key     TEXT NOT NULL,
-  phash           TEXT,
+  phash           TEXT,               -- 64-bit perceptual hash, 16 hex (§6.1 near-duplicates)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL, -- the main photo of its near-duplicate group
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -48,6 +49,16 @@ CREATE TABLE IF NOT EXISTS photos (
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX IF NOT EXISTS photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX IF NOT EXISTS photos_duplicate_of ON photos(duplicate_of);
+
+CREATE TABLE IF NOT EXISTS photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
+-- A folder delete asks whether another account still has the same bytes (§3.2c).
+CREATE INDEX IF NOT EXISTS photos_content_hash_idx ON photos(content_hash);
 
 CREATE TABLE IF NOT EXISTS photo_sources (
   id        INTEGER PRIMARY KEY,
@@ -109,6 +120,19 @@ CREATE TABLE IF NOT EXISTS groups (
   status      TEXT NOT NULL,
   created_at  TEXT NOT NULL
 );
+
+-- The highest `groups` id ever deleted (design §6). `groups.id` has no AUTOINCREMENT, so
+-- SQLite would give a deleted top id to the next row, and a stale Organize page deletes a
+-- memory by its id (§11): a new memory takes an id above this and above every live one.
+CREATE TABLE IF NOT EXISTS groups_id_floor (
+  id      INTEGER PRIMARY KEY CHECK (id = 1),
+  last_id INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS groups_keep_id_floor AFTER DELETE ON groups
+BEGIN
+  INSERT INTO groups_id_floor(id, last_id) VALUES (1, OLD.id)
+  ON CONFLICT(id) DO UPDATE SET last_id = max(last_id, excluded.last_id);
+END;
 
 CREATE TABLE IF NOT EXISTS group_photos (
   group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
@@ -456,3 +480,22 @@ CREATE TABLE IF NOT EXISTS faces (
 );
 CREATE INDEX IF NOT EXISTS faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX IF NOT EXISTS faces_group_id_idx ON faces(group_id);
+
+-- An ACCOUNT (§3.2): one person who logs in. Its id is the owner_id of every row it
+-- owns, so the first account (id 1) owns the library that existed before accounts.
+-- AUTOINCREMENT so an id is never handed out twice.
+CREATE TABLE IF NOT EXISTS accounts (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  login         TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  password_hash TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+-- A logged-in browser (§3.2). The cookie holds the token; only its SHA-256 is stored,
+-- so a copy of the database opens no session.
+CREATE TABLE IF NOT EXISTS account_sessions (
+  token_hash TEXT PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS account_sessions_account_id_idx ON account_sessions(account_id);
