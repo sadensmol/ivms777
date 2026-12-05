@@ -735,7 +735,7 @@ flowchart TB
 
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
         app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
-        worker["worker · ingest pipeline (primary writer)<br/>facets · thumbs · taxonomy · caption · faces + face groups · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
+        worker["worker · ingest pipeline (primary writer)<br/>facets · thumbs · taxonomy · caption · faces + face groups · near-duplicate stacks (§6.3) · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
         models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
@@ -1249,6 +1249,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   install behave identically. `photo_vec`'s declared width follows the selected
   `image_embed` model's `dim` — a switch to a different width **drops and recreates
   the vec0 table** rather than migrating it (§4.1).
+- **`stacks` / `stack_photos` / `stack_runs`** — the near-duplicate stacks (§6.3): one
+  `stacks` row per stack with its `cover_photo_id`, its photos in `stack_photos` (a photo
+  is in at most one stack, `UNIQUE(photo_id)`), and one `stack_runs` row per owner with
+  the stacking job's state, stage, progress, cancel flag and the library signature its
+  stacks were built from. The owner's own choice lives on the photo row:
+  `photos.stack_choice` (NULL, `cover` or `removed`) and `photos.stack_choice_at`.
 - **`groups` / `group_photos`** — a many-to-many junction backing Memories, so a
   photo may belong to any number of memories (§11). A memory's `params` hold its build
   `signature`, its `kind` (`event`, `theme` or `tribute`) and its Russian `texts`. A
@@ -1512,6 +1518,9 @@ each picture once and memories and films never use the same moment twice.
   allowed — the next pass picks a new one — but a group always keeps at least one photo
   that is not being removed: the request that would remove the last is refused with its
   reason, and a refused request writes nothing (Remove all is all or nothing). Uploading the same file again brings the photo back.
+- **Stacks build on the groups** (§6.3). A near-duplicate member is never stacked: its
+  main photo stands for it. A library tile can therefore wear both a stack badge and
+  the `⧉ N` badge of its hidden near-duplicates.
 
 ## 6.2 EXIF facets — external filters
 
@@ -1541,6 +1550,51 @@ knowable without inference.
 
 `time_of_day` uses local clock hour from EXIF, which is what a photographer
 means by "evening shots". It is not recomputed from GPS and UTC.
+
+## 6.3 Near-duplicate stacks
+
+Bursts, retakes and small edits of one shot are **near-duplicates**: different bytes,
+nearly the same picture. They are grouped into a **stack**, shown as one tile in the
+library with its best shot, the **cover**, on top.
+
+- **The rule.** Two photos of one owner are linked when the cosine of their stored
+  image vectors (§9) is at least `stack_min_cosine` (0.92, the film's "unmistakably
+  alike" bar, §11.1) and their capture times are at most `stack_max_gap_seconds` (60 s)
+  apart. Linked photos form one stack (single linkage), so a long burst is one stack.
+  A photo with no vector, no capture time or no thumbnail is never stacked, and
+  neither is a near-duplicate member (§6.1): its main photo stands for it.
+- **The stacking job** runs in the `worker`'s drain pass right after the embed group
+  (§8), once for each account that has photos or a stacking job row (each account has
+  its own stacks and its own job state, §3.2), when no `embed` job is pending or
+  running and either the owner asked for a run or the library signature (the
+  stackable photos, their capture times and vector models, and both bounds) differs
+  from the one the stored stacks were built from. It reads the photos in capture-time
+  order with a sliding window, so it holds only a few vectors at once. Its stages are
+  **Reading photos**, **Comparing photos** and
+  **Saving stacks**; it writes the stage, the progress and its state to `stack_runs`,
+  and checks the cancel flag there at every progress step. It replaces the owner's
+  stacks in one transaction at the end, so a cancel or a crash leaves the old stacks.
+  A run whose row was not updated for 120 s is dead, and the next pass takes it over.
+- **Cancel** sets the cancel flag; the run stops at its next step, writes nothing, and
+  remembers the signature it was cancelled at, so it does not start again by itself
+  until the library changes or the owner clicks **Find stacks again**. Find stacks
+  again while a run is going cancels it and queues a new one.
+- **The cover** is the photo the owner chose (`stack_choice = cover`; the most recent
+  choice wins when a run joins two chosen covers), else the sharpest photo (the
+  `quality` tag score of `sharp` minus `blurry`, §7), then the one with the most pixels,
+  then the earliest shot, then the lowest id. A stack lists its cover first, then its
+  other photos by capture time.
+- **The owner's choices outlive every run.** They are stored on the photo row, never
+  on the stack, because each run replaces the stacks and their ids. **Make cover**
+  marks the photo `cover`, clears that mark on the other photos of its stack and sets
+  the stack's cover at once. **Remove from stack** marks the photo `removed`, takes it
+  out of its stack at once (a new automatic cover is picked when it was the cover; a
+  stack left with one photo is deleted), and no later run puts it in any stack.
+- **Deletes.** A deleted photo takes its stack row with it (`ON DELETE CASCADE`); a
+  deleted cover takes its stack. The folder-deletion drain (§3.2c) and the
+  photo-removal drain (§6.1) delete a stack left with fewer than two photos. The next run rebuilds what is left.
+- Stacks change only the library grid (§13): the similar strip, Organize, chat and the
+  films still see every photo. Moving the non-cover shots aside is stage 2's job (§12).
 
 ## 7. Taxonomy
 
@@ -1631,6 +1685,12 @@ The design decisions that matter:
   action by the owner. The result depends on upload order, so one person can end up
   in two groups; attaching both groups to the same person shows one name. A full
   re-cluster (DBSCAN/HDBSCAN) is not used: it would move faces the owner reviewed.
+- **Near-duplicate stacks run after embed** (§6.3). The stacking job is an owner-level
+  step of the drain pass, not a per-photo stage: right after the embed group, when it
+  is due, it groups look-alike photos into stacks, before captions start, for every
+  account that has photos or a stacking job row (§3.2). It needs no model (it reads
+  stored vectors), and an error in it is logged, skips only that account and never
+  fails the pass.
 - **Degrade, never crash.** A drain pass runs the GPU-free stages (thumbnail, place
   facets, deletions) first, then the inference stages; if the `models` service is
   down the inference group is skipped and retried next pass, so photos still appear
@@ -3890,7 +3950,25 @@ that the six top-level links swap without re-rendering the nav. The routes:
   named person is in a photo. Two checked people show only the photos that hold both.
   A person filter shows the chip "Person: <name>", and like every filter it is kept by
   the next page, the photo leaf's prev/next and its close (§13.1). A person's name typed
-  in the search box becomes that filter (§9.1).
+  in the search box becomes that filter (§9.1). A near-duplicate
+  stack (§6.3) is **one tile**, at the place of its first photo in the
+  grid's order: its cover when the cover matches the search and filters, else its
+  first matching photo. The tile wears a stack badge with the number of photos in the
+  stack, top-left beside the `⧉ N` of hidden near-duplicates (the `×N` of exact
+  duplicates stays top-right, §6.1), and opens the photo leaf with
+  `ctx=stack:<id>`. Prev/next on `ctx=library` steps over the tiles, as the grid shows
+  them. The toolbar links to **Review stacks (N)** when the owner has stacks.
+- **`/stacks`** — the review page of the stacks (§6.3): every stack of the owner on one
+  page, newest cover first, each a card with all its photos, cover first and marked
+  **Cover**. Each other photo has **Make cover**; each photo has **Remove from stack**.
+  Both are POSTs answered with the card in place (no history entry); a stack left with
+  one photo says so. An action names its photo and acts on the stack that holds the
+  photo now, so a card shown before a stacking run renumbered the stacks still works
+  and answers with the photo's current stack. A photo in no stack of the owner answers
+  404 with the "no longer a stack" card, swapped in place like any other answer. A thumbnail opens the photo leaf with `ctx=stack:<id>`. The
+  stacking job line sits on top: while a run goes, its stage, a bar with the
+  percentage and **Cancel**, polled every 1.5 s; else the state and **Find stacks
+  again**. The same job line sits on `/upload`, under the stage progress.
 - **`/photo/{id}`** — the one **leaf** view: the photo shown inside the collection it
   was opened from (`ctx`), its AI title/description, tags, full EXIF (incl. the GPS
   coordinates, which live only here), source paths, the **People** line — the names of
@@ -4191,6 +4269,11 @@ in front of bfcache and break the `[grid, leaf]` invariant.
 2. **The leaf records its grid in a `ctx` URL parameter** — never guessed:
    - `ctx=library` (plus `q`/`f_`/`n_`/`t_`/`sort`/`date_*`) → the library grid.
    - `ctx=album:<by>:<grain>:<key>` → an Organize album grid.
+   - `ctx=stack:<id>` → the library grid (plus its `q`/`f_`/… parameters), with the
+     near-duplicate stack `<id>` (§6.3) as the collection: the leaf pages within the
+     stack's photos, cover first, shows the whole stack as a collage, and close returns
+     to the library. A stack that no longer exists (a new stacking run renumbers them)
+     falls back to the library.
    - `ctx=similar:<id>` → the library grid, with the origin photo `<id>` as an
      intermediate **step on the way up**: it is shown as clickable context (a
      thumbnail in the header) AND it is what close returns to first. Close from

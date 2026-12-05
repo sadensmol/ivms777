@@ -51,7 +51,15 @@ h1 { margin: 0 0 1rem; }
   position: absolute; top: 8px; right: 8px; padding: 2px 7px; border-radius: 10px;
   font-size: 11px; font-weight: 600; background: rgba(0,0,0,0.72); color: #ffd479;
 }
-.tile-badge-near { right: auto; left: 8px; color: #8ab4f8; }
+/* The near-duplicate marks of a tile (§6.1, §6.3): top-left, side by side, so they never
+   cover the ×N of exact duplicates. */
+.tile-marks { position: absolute; top: 8px; left: 8px; display: flex; gap: 4px; }
+.tile-marks .tile-badge { position: static; }
+.tile-stack {
+  padding: 2px 7px; border-radius: 10px;
+  font-size: 11px; font-weight: 600; background: rgba(0,0,0,0.72); color: #8ab4f8;
+}
+.tile-badge-near { color: #8ab4f8; }
 
 /* ---- Search + toolbar ---- */
 .search { display: flex; gap: 8px; margin-bottom: 12px; }
@@ -662,6 +670,17 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
 .person-photo-grid img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px;
   background: #222; }
 .photo-people { margin: 8px 0; color: #ddd; }
+
+/* ---- /stacks review page and the stacking job line (§6.3) ---- */
+.stack-job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+.stack-job progress { width: 180px; }
+.stack-cards { display: flex; flex-direction: column; gap: 18px; }
+.stack-card h3 { margin: 0 0 8px; }
+.stack-photos { display: flex; flex-wrap: wrap; gap: 10px; }
+.stack-photo { margin: 0; width: 180px; display: flex; flex-direction: column; gap: 6px; }
+.stack-photo img { width: 180px; height: 135px; object-fit: cover; border-radius: 8px; display: block; }
+.stack-photo.cover img { outline: 3px solid #8ab4f8; }
+.stack-photo figcaption { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 
 /* Accounts (§3.2): the login and create-account pages, and the nav's account. */
 .nav-account { color: #bbb; font-size: 13px; }

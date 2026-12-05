@@ -128,7 +128,11 @@ and Esc/backdrop/× just closes it.
   command line to run next. Cancel returns to `/organize` with its state intact
   (design §13.1).
 - `/library` — infinite-scroll thumbnail grid. Hover shows caption and top tags; an
-  `×N` badge marks photos with exact duplicates. Left sidebar has two filter groups
+  `×N` badge marks photos with exact duplicates. A near-duplicate stack (design §6.3)
+  is one tile with a stack badge that counts its photos; it opens the stack on the
+  photo page (`ctx=stack:<id>`). The toolbar links to **Review stacks (N)**, the
+  `/stacks` page: every stack with its photos, **Make cover**, **Remove from stack**,
+  and the stacking job line (stage, percentage, Cancel, Find stacks again). Left sidebar has two filter groups
   with counts: model-derived tags per dimension, and EXIF facets (camera, lens, ISO
   and aperture ranges, year, time of day, orientation). A sort control offers capture
   date or any numeric facet. Filters and sort **apply on change** — no Apply button —

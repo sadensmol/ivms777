@@ -21,6 +21,7 @@
 <ul id="upload-failures" class="failures"></ul>
 
 {% include "_progress.html" %}
+{% include "_stack_job.html" %}
 
 <p class="hint">{{ t("Reprocess the already-uploaded library — no re-upload needed. Each stage above has its own <strong>Reprocess</strong> button that re-runs just that stage: rebuild thumbnails, re-embed, re-tag (after editing <code>vocab.yaml</code>), or re-caption. Re-caption runs the slow vision model and asks first.", html=True) }}</p>
 
