@@ -184,7 +184,10 @@ thumbnailed-but-uncaptioned one, `caption_embed` for a captioned photo with no
 caption vector, and `faces` for a photo with no `faces` job (`backfill_faces`), or
 whose `photos.faces_scan` stamp differs from the declared face detection settings
 (design §4.1; queued once, attempts reset) — so a library predating a stage, or a photo whose
-thumbnail once failed, heals with no manual action. A photo that genuinely can't be
+thumbnail once failed, heals with no manual action. The caption stage skips a photo
+that has no thumbnail yet and finishes its job as `done` with no model call; once the
+thumbnail exists, the `caption` backfill queues that photo again with no attempts
+counted (a failed, running or pending caption job is left alone). A photo that genuinely can't be
 thumbnailed is skipped by the later stages rather than crashing them.
 
 ## The plan gate
