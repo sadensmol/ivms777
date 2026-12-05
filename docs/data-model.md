@@ -477,7 +477,7 @@ account_sessions (
 CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
 ```
 
-The schema version is 16. Version 15 adds `face_groups` and `faces` and changes no
+The schema version is 17. Version 15 adds `face_groups` and `faces` and changes no
 existing table. Version 16 adds `people` and `saved_voices.person_id` (an added column,
 so nullable in SQLite; every write sets it) and moves `face_groups.person_id` from
 `saved_voices` to `people`. Its migration is additive and idempotent (design §6): every
@@ -489,7 +489,7 @@ tables, copy every row and id, drop the old ones, rename, recreate the indexes �
 SQLite cannot change a foreign key in place, and a plain drop of `face_groups` would
 clear every face's group. `people.relation` is an added column, ensured on every migrate
 without a version change (design §6): an existing person gets NULL, and the schema
-script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
+script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. Version 17 adds accounts (`accounts`, `account_sessions`, design §3.2) and moves the owner-1 model-slot rows of `app_settings` to the app scope, once, when a database below 17 is migrated. A face stores no file; a crop is cut from the detail thumbnail on
 request (design §13).
 
 Plus an FTS5 virtual table `photo_fts(caption, tags_text)`, its rows keyed by
