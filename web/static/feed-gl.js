@@ -1247,6 +1247,29 @@
     narration.addEventListener('ended', () => duck(MUSIC_LEVEL));
   };
 
+  // THE CONTROLS LEAVE THE PICTURE while the film plays (design §11.1): once the pointer
+  // has rested this long, `is-idle` hides the action row. Any pointer activity, or Tab,
+  // brings it back; a pointer resting ON a header control keeps it. Outside playback
+  // nothing hides, so `halt()` clears both the mark and the timer.
+  const CONTROLS_IDLE_MS = 2500;
+  let idleTimer = null;
+  const wake = (event) => {
+    if (!playing) return;
+    clearTimeout(idleTimer);
+    idleTimer = null;
+    body.classList.remove('is-idle');
+    if (event && event.target instanceof Element && event.target.closest('.feed-head')) return;
+    idleTimer = setTimeout(() => { if (playing) body.classList.add('is-idle'); },
+      CONTROLS_IDLE_MS);
+  };
+  const rest = () => {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+    body.classList.remove('is-idle');
+  };
+  document.addEventListener('pointermove', wake);
+  document.addEventListener('pointerdown', wake);
+
   // Space RESUMES; it does not start over. Pausing leaves `filmTime` and both audio
   // elements exactly where they stopped, so playing again simply continues — the only
   // rewind is when the film has already reached its end, where pressing play plainly
@@ -1256,6 +1279,7 @@
     showPanel(false);
     start.classList.add('is-hidden');
     body.classList.add('is-playing');
+    wake();
     // `is-paused` is deliberately NOT cleared here. The overlay fades out over 0.6s,
     // and that class is what keeps the title and description `display: none` — drop it
     // now and they reappear for the length of the fade, so resuming flashes the title
@@ -1282,6 +1306,7 @@
   // difference between those two is `is-paused`, set by the caller.
   const halt = () => {
     playing = false;
+    rest();
     start.classList.remove('is-hidden');
     body.classList.remove('is-playing');
     if (music) music.pause();
@@ -1632,6 +1657,7 @@
 
   start.addEventListener('click', toggle);
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') { wake(e); }
     if (!ready) return;
     // Space is play/pause EXCEPT while writing a note, where it is a space.
     const typing = e.target instanceof HTMLElement

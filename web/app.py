@@ -110,7 +110,15 @@ from inference.prompts import (
     general_chat_messages,
 )
 from inference.remote_inference_client import RemoteInferenceClient
-from ingest.folders import enqueue_folder_deletion, list_folders
+from ingest.duplicates import duplicate_group, likeness_percent
+from ingest.folders import (
+    PhotoRemovalRefused,
+    enqueue_folder_deletion,
+    list_folders,
+    removal_requested_ids,
+    request_group_removal,
+    request_photo_removal,
+)
 from ingest.jobs import (
     STAGES,
     format_speed,
@@ -171,11 +179,12 @@ STATIC_DIR = Path(__file__).parent / "static"
 VOCAB_PATH = Path(__file__).resolve().parent.parent / "vocab.yaml"
 
 # Columns every grid row needs: identity, the caption and camera/date shown in
-# the hover popup, whether it is embedded (AI status), and the redundant-copy
-# count behind the ×N badge.
+# the hover popup, whether it is embedded (AI status), the redundant-copy count
+# behind the ×N badge, and the hidden near-duplicates behind the ⧉ N badge (§6.1).
 SELECT_COLS = (
     "SELECT p.id, p.caption, p.shot_at, p.camera, p.embedding_model,"
-    " (SELECT count(*) - 1 FROM photo_sources s WHERE s.photo_id = p.id) AS dupe_count"
+    " (SELECT count(*) - 1 FROM photo_sources s WHERE s.photo_id = p.id) AS dupe_count,"
+    " (SELECT count(*) FROM photos d WHERE d.duplicate_of = p.id) AS near_dupe_count"
     " FROM photos p"
 )
 
@@ -485,7 +494,8 @@ def create_app(settings: Settings) -> FastAPI:
     register_tributes_api(app, context, planner_model)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
-        # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.
+        # Main photos only (§6.1) AND EXIF facets AND model tags AND date range AND people
+        # AND the optional dupes flag.
         facet_where, facet_params = build_where(parse_filters(params))
         tags_where, tags_params = tag_where(
             parse_tag_filters(params), ctx.settings.tag_score_min
@@ -494,7 +504,7 @@ def create_app(settings: Settings) -> FastAPI:
         person_frag, person_params = person_where(
             person_filter(ctx.conn, current_owner(), params)
         )
-        where = facet_where + tags_where + date_frag + person_frag
+        where = " AND p.duplicate_of IS NULL" + facet_where + tags_where + date_frag + person_frag
         if params.get("dupes"):
             where += DUPES_ONLY
         return where, [*facet_params, *tags_params, *date_params, *person_params]
@@ -2093,12 +2103,27 @@ def create_app(settings: Settings) -> FastAPI:
                 return {
                     "ids": ids, "title": translate(language, "Similar to {label}", label=label),
                     "description": None,
+                    "compare": True,
                     "origin_id": origin["id"],  # the photo this layer is similar to
                     # The base photo's own words, so the leaf can show what it is
                     # being compared TO right above the comparison table (§13).
                     "origin_title": origin["ai_title"],
                     "origin_description": origin["ai_description"],
                     "origin_caption": origin["caption"],
+                }
+            # The origin is gone — fall back to the library.
+        if ctx_param and ctx_param.startswith("duplicates:"):
+            # Drilled into a photo FROM another photo's Duplicates section (§6.1): this
+            # layer IS that origin photo's near-duplicate group, main photo first.
+            origin = _lookup_photo(ctx.conn, owner, ctx_param.split(":", 1)[1])
+            if origin is not None:
+                label = (origin["ai_title"] or origin["caption"]
+                         or translate(language, "photo #{id}", id=origin["id"]))
+                return {
+                    "ids": duplicate_group(ctx.conn, owner, origin["id"]),
+                    "title": translate(language, "Near-duplicates of {label}", label=label),
+                    "description": None,
+                    "origin_id": origin["id"],
                 }
             # The origin is gone — fall back to the library.
         if ctx_param == "chat":
@@ -2175,11 +2200,12 @@ def create_app(settings: Settings) -> FastAPI:
                 return f"/organize?by={by}" + (f"&grain={grain}" if grain else "")
         library_query = _query_string(params)
         library_url = "/library" + (f"?{library_query}" if library_query else "")
-        if ctx_param and ctx_param.startswith("similar:"):
-            # The origin photo is the ONE extra level above a similar leaf: close
-            # returns to it (carrying the library's own state so ITS close still
-            # lands on the filtered grid), and closing there goes up to the grid.
-            origin_id, _ = _parse_similar_ctx(ctx_param)
+        if ctx_param and ctx_param.startswith(("similar:", "duplicates:")):
+            # The origin photo is the ONE extra level above a similar or a duplicates
+            # leaf: close returns to it (carrying the library's own state so ITS close
+            # still lands on the filtered grid), and closing there goes up to the grid.
+            origin_id = (_parse_similar_ctx(ctx_param)[0] if ctx_param.startswith("similar:")
+                         else ctx_param.split(":", 1)[1])
             sep = "&" if library_query else ""
             return f"/photo/{origin_id}?ctx=library{sep}{library_query}"
         return library_url
@@ -2271,7 +2297,8 @@ def create_app(settings: Settings) -> FastAPI:
         # Opened from another photo's "similar" strip: explain the match, base vs
         # this photo, strongest facet first (§13).
         similarity = None
-        if collection.get("origin_id") and collection["origin_id"] != photo_id:
+        steps_up = bool(collection.get("origin_id")) and collection["origin_id"] != photo_id
+        if steps_up and collection.get("compare"):
             similarity = similarity_breakdown(
                 ctx.conn, current_owner(), collection["origin_id"], photo_id,
                 dimension_weights=vocab.dimension_weights,
@@ -2305,8 +2332,78 @@ def create_app(settings: Settings) -> FastAPI:
                 "collection_grid": collection_grid,
                 "position": index + 1 if index >= 0 else None,
                 "total": len(ids),
+                "close_replaces": steps_up,
+                "duplicates": _duplicates_view(ctx, photo_id),
             },
         )
+
+    def _duplicates_view(ctx: AppContext, photo_id: int) -> list[dict]:
+        # The near-duplicate group of this photo for its Duplicates section (§6.1, §13):
+        # main photo first, each with its likeness to the main photo and whether its
+        # removal is pending. Empty when the photo is in no group.
+        owner = current_owner()
+        group = duplicate_group(ctx.conn, owner, photo_id)
+        if not group:
+            return []
+        placeholders = ", ".join("?" for _ in group)
+        hashes = {
+            row["id"]: row["phash"] for row in ctx.conn.execute(
+                f"SELECT id, phash FROM photos WHERE id IN ({placeholders})", group
+            )
+        }
+        removing = removal_requested_ids(ctx.conn, owner)
+        main_hash = hashes.get(group[0])
+        return [
+            {
+                "id": member,
+                "main": member == group[0],
+                "likeness": likeness_percent(main_hash, hashes[member])
+                if main_hash and hashes.get(member) else None,
+                "removing": member in removing,
+            }
+            for member in group
+        ]
+
+    def _duplicates_response(request: Request, photo_id: int) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request, "_duplicates.html",
+            {"photo_id": photo_id, "duplicates": _duplicates_view(context(), photo_id)},
+        )
+
+    def _owned_photo_or_404(ctx: AppContext, photo_id: int) -> None:
+        if ctx.conn.execute(
+            "SELECT 1 FROM photos WHERE id = ? AND owner_id = ?",
+            (photo_id, current_owner()),
+        ).fetchone() is None:
+            raise HTTPException(status_code=404)
+
+    @app.post("/photo/{photo_id}/duplicates/{member_id}/remove", response_class=HTMLResponse)
+    def remove_duplicate(request: Request, photo_id: int, member_id: int) -> HTMLResponse:
+        # Remove one photo of this photo's near-duplicate group from the LIBRARY, never
+        # from disk (§6.1): the request records the intent, the worker deletes it. The
+        # section is answered in place, so no history entry is pushed (§13.1).
+        ctx = context()
+        _owned_photo_or_404(ctx, photo_id)
+        owner = current_owner()
+        group = duplicate_group(ctx.conn, owner, photo_id)
+        if group and member_id not in group:
+            raise HTTPException(status_code=404)
+        try:
+            # A photo in no group is refused by the removal itself, with its reason.
+            request_photo_removal(ctx.conn, owner, member_id if group else photo_id)
+        except PhotoRemovalRefused as refusal:
+            raise HTTPException(status_code=409, detail=refusal) from refusal
+        return _duplicates_response(request, photo_id)
+
+    @app.post("/photo/{photo_id}/duplicates/remove-all", response_class=HTMLResponse)
+    def remove_all_duplicates(request: Request, photo_id: int) -> HTMLResponse:
+        ctx = context()
+        _owned_photo_or_404(ctx, photo_id)
+        try:
+            request_group_removal(ctx.conn, current_owner(), photo_id)
+        except PhotoRemovalRefused as refusal:
+            raise HTTPException(status_code=409, detail=refusal) from refusal
+        return _duplicates_response(request, photo_id)
 
     @app.get("/photo/{photo_id}/similar", response_class=HTMLResponse)
     def photo_similar(request: Request, photo_id: int) -> HTMLResponse:

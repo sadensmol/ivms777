@@ -1210,7 +1210,13 @@ The library is one SQLite file. **The full DDL — every table and index, the
 
 - **`photos`** — one row per distinct image, identified by its `content_hash`
   (sha256 of the bytes). All derived state hangs off it: EXIF, caption,
-  `caption_vec`, and the SigLIP vector in the `photo_vec` sqlite-vec table.
+  `caption_vec`, and the SigLIP vector in the `photo_vec` sqlite-vec table. `phash` is
+  its 64-bit perceptual hash and `duplicate_of` the main photo of its near-duplicate
+  group (§6.1): NULL for a main photo and for a photo in no group. `duplicate_of` is
+  `ON DELETE SET NULL`, so a deleted main photo never hides its members.
+- **`photo_removals`** — the outbox of removing one near-duplicate photo from the
+  library (§6.1): one row per photo (`photo_id` unique, `ON DELETE CASCADE`), with the
+  owner and the request time. The worker drains it.
 - **`photo_sources`** — every local path the bytes arrived from (many-to-one); more
   than one row is a duplicate on disk (§6.1).
 - **`photo_facets`** — EXIF-derived facets in their own table, so a *fact* is never
@@ -1443,7 +1449,55 @@ that stop appearing in later uploads are simply stale sources, marked rather
 than deleted.
 
 This is exact, byte-level matching. Visually similar but not identical shots are
-near-duplicates and are handled by perceptual hashing in section 11.
+near-duplicates, below.
+
+### Near-duplicates
+
+Two frames of a burst, a re-saved export, a resized copy: different bytes, the same
+picture. They are found with a **perceptual hash** and grouped, so the library shows
+each picture once and memories and films never use the same moment twice.
+
+- **The hash.** Every photo with a thumbnail gets a 64-bit DCT perceptual hash
+  (`photos.phash`, 16 hex characters): its upright detail thumbnail in grayscale at
+  32×32, a 2-D DCT, the top-left 8×8 block, one bit per value above that block's median.
+  It needs only Pillow and numpy, so the worker computes it in drain group 1 (§8) and no
+  model is loaded (§5.1). A photo uploaded before this gets its hash on the next pass; a
+  thumbnail that cannot be read is skipped with a warning and tried again later.
+- **The rule.** Two photos are near-duplicates when their hashes differ in **at most 10
+  of 64 bits** and, when **both** have an image vector (§9), their SigLIP image cosine is
+  **at least 0.90**. Measured on the two burst frames of TECH-73: 2 bits apart; a
+  mirrored frame (same colours, different picture) lands at ~32, the random-pair level.
+  The cosine bar sits well above the similar strip's 0.80 (top 4 % of pairs, §9), so it
+  only removes hash collisions such as two dark or plain frames. Both values are
+  settings (`duplicate_phash_max`, `duplicate_image_min`). A missed pair stays visible,
+  which is the safe direction.
+- **The groups.** The photos are ordered by how good a main photo each one is — the
+  most pixels, then the most bytes, then the lowest id — and each joins the FIRST main
+  photo it matches, else becomes a main photo itself. Every member therefore matches its
+  main photo directly: a chain of "each looks like the next" never pulls unrelated
+  photos together. A member stores its main photo in `photos.duplicate_of`; a photo is
+  in one group at most. Each account is grouped on its own (§3.2), so a group never
+  holds another account's photo, and the Duplicates section and its Remove routes act
+  only on the requesting account's photos. The pass runs in drain group 1 after the hashes and runs again
+  only when the hashed photos, their sizes or their image vectors change (a stored
+  signature in `app_settings`), so a new embedding, a removal or a new upload regroups.
+- **The library** (§13) shows only main photos and photos in no group — every sort,
+  filter and search, the infinite-scroll pages and the photo leaf's prev/next. A main
+  photo's tile wears a **`⧉ N`** badge, N = its hidden near-duplicates; the `×N` badge
+  of exact copies is unchanged. The sidebar counts still count every photo.
+- **Memories, tributes and films use main photos only** (§11, §11.1): the Rebuild pool,
+  a Retell's photos, a tribute's photos and the tribute picker's count skip members, and
+  a film reads only main photos, also from a memory built before its photos were grouped.
+- **Remove from the library.** The photo leaf's **Duplicates** section (§13) offers
+  **Remove from library** on every photo of the group and **Remove all duplicates**,
+  which keeps the main photo. Like a folder deletion (§3.2c) it runs through an outbox:
+  the request writes a `photo_removals` row and answers at once; the worker deletes the
+  photo with the folder-deletion cascade (vector, FTS, tags, facets, jobs, faces, memory
+  memberships, memories left empty, and the stored original and thumbnails when no
+  other photo has the same bytes, §3.2c), then regroups. The file on the user's disk is never touched. Removing the main photo is
+  allowed — the next pass picks a new one — but a group always keeps at least one photo
+  that is not being removed: the request that would remove the last is refused with its
+  reason, and a refused request writes nothing (Remove all is all or nothing). Uploading the same file again brings the photo back.
 
 ## 6.2 EXIF facets — external filters
 
@@ -1534,6 +1588,10 @@ The design decisions that matter:
   `caption_embed` — queued and counted per photo like every other stage, so it shows
   its own progress row, but **drained in one batch** (the text embedder loads once
   and embeds up to 50 captions per call), never interleaved per photo.
+- **Near-duplicates need no stage of their own** (§6.1). Drain group 1 — the one that
+  needs no model — drains the photo-removal outbox, then after the thumbnails hashes
+  every photo that has a thumbnail and no `phash`, then regroups the owner's
+  near-duplicates when their inputs changed.
 - **`faces` is the last stage**, drained after `caption_embed` in a guarded group of
   its own, so a Reprocess of `faces` re-runs only faces, and on jetson the `faces`
   unit is never needed beside the caption model (§8.1). Every photo gets a `faces`
@@ -2301,7 +2359,9 @@ It composes the library into named, described *memories* — "A day at Borjomi",
 "Family night in Ontario" — not sets of look-alike photos.
 
 **The governing principle: the LLM decides every membership; heuristics only make
-the problem tractable.** How photos combine into a memory is a judgement call — it
+the problem tractable.** Only main photos take part (§6.1): the pool, a Retell's photos and
+a tribute's photos skip near-duplicate members, so a memory never holds the same moment
+twice. How photos combine into a memory is a judgement call — it
 needs a model that has read what is *in* the photos, not a distance formula. So no
 heuristic ever decides a memory's contents. Time/place/retrieval are used *only*
 to hand the agent a small, relevant working set (897 photos will never fit one
@@ -2355,7 +2415,8 @@ the stage-2 plan keep the English title and description.
 **Tributes.** A **tribute** (Russian «Посвящение») is a funny, birthday-style story
 about ONE person — the hero of every line. It has its own **Tributes** entry in the
 dropdown. The owner picks a person there: anyone with a named face (§6) in at least two
-captioned photos and no tribute yet. A background job (stage, percent, Cancel; a second
+captioned photos and no tribute yet. Only main photos count and are picked: a
+near-duplicate member (§6.1) is never a tribute's photo. A background job (stage, percent, Cancel; a second
 Create cancels the running job and runs next) takes that person's captioned photos —
 all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
 smallest context — and makes ONE model call for the title, the story and the photo
@@ -2388,7 +2449,7 @@ bound context. Runs only over processed photos. A tribute is built on its own br
 ```mermaid
 flowchart TB
     mrstart["Rebuild memories (manual, background thread)<br/>agent tools + embeds call the models service (§5.1)<br/>embed calls: HIGH priority — preempt an in-flight caption on jetson (§8.1)"] --> lib
-    lib["Owner's PROCESSED photos<br/>caption + embedding present"] --> pool["1 · Pool (cheap, NO decisions)<br/>coarse sessions by time + ~50 km region<br/>6 h gap at home · 36 h while staying away<br/>(a week's trip is ONE session)<br/>undated photos: one session per upload folder<br/>— only to bound context"]
+    lib["Owner's PROCESSED photos<br/>caption + embedding present<br/>main photos only — near-duplicates out (§6.1)"] --> pool["1 · Pool (cheap, NO decisions)<br/>coarse sessions by time + ~50 km region<br/>6 h gap at home · 36 h while staying away<br/>(a week's trip is ONE session)<br/>undated photos: one session per upload folder<br/>— only to bound context"]
     pool --> events["2 · Compose events (AGENT, per session)<br/>reads summaries, decides the carve<br/>tools: similar · facets · nearby-in-time · same-subject"]
     lib --> themes["3 · Discover themes (AGENT + RAG)<br/>propose thread → retrieve candidates → curate"]
     events --> recon["4 · Reconcile (AGENT)<br/>dedupe, merge fragments, final titles/covers<br/>keeps event⇆theme overlap"]
@@ -2396,7 +2457,7 @@ flowchart TB
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
     ui --> mdelete["Delete one memory (card, confirmed)<br/>its films, notes, narration go · photos stay<br/>a later rebuild may make it again"]
-    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned photos (named face groups, §6)<br/>at most 24, spread evenly oldest → newest"]
+    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned MAIN photos (named face groups, §6; near-duplicates out, §6.1)<br/>at most 24, spread evenly oldest → newest"]
     tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
     tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
@@ -2442,7 +2503,9 @@ whole difference between a film and a slideshow with a soundtrack near it.
 
 **Five stages, and two of them use a model.**
 
-1. **Signals** (`feed/signals.py`) — read what the library already knows about each
+1. **Signals** (`feed/signals.py`) — read the memory's MAIN photos only (a
+   near-duplicate member is skipped, §6.1, also in a memory built before it was
+   grouped) and what the library already knows about each
    photo: orientation from `width`/`height`, the top-scoring label per tag dimension
    (`vibe`, `palette`, `light`, `quality`, `subject`, …), `place_city`, `shot_at`,
    and its SigLIP vector. Pure SQL.
@@ -2737,9 +2800,18 @@ fields still post with the form, so a folded Prepare sends the stored idea and t
 narrator (Automatic when none). The fold opens on load when the memory has a stored idea
 or a stored narrator choice for the film's language, so no choice is applied unseen. The
 ↻ Regenerate form has no Customize fold-out: its fields fold with the Film settings body. There are no fixed offsets between controls, so a wider control
-pushes the others along instead of covering them. Each control fades on its own,
-never the header as a whole, so an exporting ↓ Download stays fully visible. The
-header's empty parts pass clicks through to the film (`docs/ui.md`).
+pushes the others along instead of covering them. The header's empty parts pass clicks
+through to the film (`docs/ui.md`).
+**While the film plays, the controls leave the picture** — they are hidden, not dimmed,
+because a dimmed panel still reads clearly over a bright frame. The settings region is
+hidden for the whole playback, folded or open, its scrollbar with it; it returns on a
+pause, at the end and on Esc to the title card. The action row and the busy notice hide
+(opacity 0, no clicks) after 2.5 s without pointer activity: a pointer move, a pointer
+press or the Tab key shows them again at their normal look, and they stay while the
+pointer is over a header control. No idle hiding happens outside playback. Each control
+hides on its own, never the header as a whole, so two exceptions hold: an exporting
+↓ Download (the stop button) stays fully visible and clickable, and a lit ↻ Regenerate
+(§11.3) stays, as the button alone, without the Film settings toggle and body.
 
 **Language.** `feed_language` (§6, `app_settings`) is `en` by default and may be `ru`.
 It selects the language the story pass writes in, and therefore the language the voice
@@ -3651,7 +3723,9 @@ Four things then happen with the notes:
 
 - **Regenerate says so.** A note changes nothing until the film is rebuilt, and nothing
   else on the page admits that. So writing one lights the Regenerate control and keeps
-  it lit — even while the film plays, where the controls normally fade back. A note
+  it lit — even while the film plays, where the other controls are hidden. During
+  playback it shows as the button alone, without the rest of the settings panel and its
+  scrim, so the reminder stays and the picture stays clear. A note
   written and then forgotten is worse than one never written: the viewer believes they
   have been heard.
 
@@ -3794,7 +3868,9 @@ that the six top-level links swap without re-rendering the nav. The routes:
   account's own photos (counts, speed and failed files; never another account's) with
   per-stage **Reprocess** buttons (§8).
 - **`/library`** — infinite-scroll grid with a faceted sidebar (model tags + EXIF
-  facets, apply-on-change), sort, search box, and parsed-filter chips (§9). The sidebar
+  facets, apply-on-change), sort, search box, and parsed-filter chips (§9). It shows
+  only the main photo of each near-duplicate group, with a `⧉ N` badge for the N it
+  hides (§6.1). The sidebar
   opens with **People**: one checkbox (`person=<id>`) per person of the owner who is in
   at least one photo, with the number of their photos, the most first; absent when no
   named person is in a photo. Two checked people show only the photos that hold both.
@@ -3806,7 +3882,13 @@ that the six top-level links swap without re-rendering the nav. The routes:
   coordinates, which live only here), source paths, the **People** line — the names of
   the people recognised in it (§6: the person's name in `people`, never a voice's),
   each once, as plain text, never a link (a link to a person would open a leaf from a
-  leaf, §13.1) — and an async "similar" strip with
+  leaf, §13.1) — a **Duplicates** section when the photo is in a near-duplicate group
+  (§6.1): every photo of the group with its thumbnail, the main photo marked, each
+  photo's likeness to the main photo (100 % minus the share of hash bits that differ),
+  **Remove from library** per photo and **Remove all duplicates** (keeps the main
+  photo), each behind a confirmation and answered in place, a pending one shown as
+  "Removing…"; a refusal shows its reason. A thumbnail opens that photo with
+  `ctx=duplicates:<id>` (§13.1) — and an async "similar" strip with
   why-it-matched reasons (§9). Over the image sits the **faces layer**, loaded after
   first paint from `GET /photo/{id}/faces` like the similar strip: a **Faces (N)**
   button (N = the faces of the photo; no button for a photo with no face) shows and
@@ -4092,7 +4174,12 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    - `ctx=similar:<id>` → the library grid, with the origin photo `<id>` as an
      intermediate **step on the way up**: it is shown as clickable context (a
      thumbnail in the header) AND it is what close returns to first. Close from
-     there goes up to the library. It is the one ctx whose close takes two steps.
+     there goes up to the library.
+   - `ctx=duplicates:<id>` → the same shape as `similar:<id>`, opened from the
+     Duplicates section of photo `<id>` (§6.1): the grid is the library, the origin
+     photo is the step on the way up, and prev/next page within `<id>`'s
+     near-duplicate group, main photo first. These two are the ctx whose close takes
+     two steps.
    - The **feed** (`/feed/{key}`) needs no `ctx` at all: the key IS the memory's
      album key, so its grid is never guessed. An optional `ctx` supplies only the
      deep-link `href` fallback that close uses when the feed was opened cold from a
@@ -4125,7 +4212,7 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    Because history is `[grid, leaf]`, back always lands on the grid — it can never
    "replay" photos, because none are in history.
 
-   **A `similar:<id>` leaf has one extra level above it — the origin photo.** Close
+   **A `similar:<id>` (or `duplicates:<id>`) leaf has one extra level above it — the origin photo.** Close
    there goes to `/photo/<id>` **in place** (`location.replace`, so the history entry
    is swapped, never pushed), and closing *that* runs the normal `history.back()` to
    the grid. Two closes: similar → origin → grid. The replace is what keeps rule 3
