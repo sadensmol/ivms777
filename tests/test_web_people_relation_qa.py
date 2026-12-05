@@ -7,6 +7,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
+from config import Settings
 from tests.factories import add_person
 from web.app import create_app
 
@@ -140,3 +141,48 @@ def test_a_relation_of_another_owners_person_is_a_404_and_changes_nothing(client
 
     assert response.status_code == 404
     assert _relation_in_db(client, theirs) is None
+
+
+# --- AC4 with accounts: the signed-in account is the owner (design §3.2) -----------------
+
+PASSWORD = "pass8chr"
+FIRST_LOGIN = "relation_first"
+SECOND_LOGIN = "relation_second"
+
+
+@pytest.fixture
+def login_app(tmp_path):
+    return create_app(Settings(
+        data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+        models_base_url="http://models.invalid:9000", require_login=True,
+    ))
+
+
+def _sign_up(app, login: str) -> tuple[TestClient, int]:
+    client = TestClient(app, follow_redirects=False)
+    assert client.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    account_id = app.state.context.conn.execute(
+        "SELECT id FROM accounts WHERE login = ?", (login,)).fetchone()["id"]
+    return client, int(account_id)
+
+
+def test_a_signed_in_account_sets_a_relation_of_its_own_person(login_app):
+    _sign_up(login_app, FIRST_LOGIN)
+    second, second_id = _sign_up(login_app, SECOND_LOGIN)
+    anna = add_person(login_app.state.context.conn, owner_id=second_id, name=ANNA)
+
+    response = _relate(second, anna, "wife")
+
+    assert response.status_code == 200
+    assert _relation_in_db(second, anna) == "wife"
+
+
+def test_a_signed_in_account_cannot_set_a_relation_of_another_accounts_person(login_app):
+    _, first_id = _sign_up(login_app, FIRST_LOGIN)
+    second, _ = _sign_up(login_app, SECOND_LOGIN)
+    theirs = add_person(login_app.state.context.conn, owner_id=first_id, name=SERGEY)
+
+    response = _relate(second, theirs, "me")
+
+    assert response.status_code == 404
+    assert _relation_in_db(second, theirs) is None
