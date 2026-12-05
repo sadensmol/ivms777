@@ -310,7 +310,14 @@ folder picker, and no path the server walks. The server never sees your
 filesystem; it sees the bytes you chose to send.
 
 The upload screen accepts a whole directory (`<input webkitdirectory>`) or a
-drag-and-drop selection, and runs in three steps:
+drag-and-drop selection. The directory input has no file-type filter (`accept`):
+a browser's folder dialog may apply such a filter to the chosen folder's own
+files, so a folder that holds only subfolders could not be chosen. The page
+script keeps photos by file name instead and skips videos. Every file under the
+chosen folder counts, in subfolders at any depth, with its full path from that
+folder. A pick that holds no photos says so ("no photos found in the chosen folder
+or its subfolders"), never that the folder was already added. The upload then
+runs in three steps:
 
 1. **Hash locally.** A Web Worker computes each file's SHA-256, one file at a
    time, off the main thread. WebCrypto has no incremental digest, so a file is
@@ -362,7 +369,9 @@ The library is organised as a **list of folders** — one per distinct
 `uploads.root_label` — persisted in the database, so it survives restarts (the
 browser file picker cannot remember a selection). `/upload` shows every folder
 with its live photo count; a directory-only picker adds a new one and uploads its
-photos into the library.
+photos into the library. The list is its own fragment (`GET /upload/folders`):
+when an upload ends — finished or failed — the page reloads that fragment, so a new
+folder and its count show without reloading the page.
 
 **Deleting a folder removes it from the LIBRARY, never from disk.** The source
 folder on the user's machine is a *source* and is never read, moved, or deleted by
@@ -4067,6 +4076,12 @@ that the six top-level links swap without re-rendering the nav. The routes:
   photos, and only then offers **Switch**. It is an **overlay, not a layer** — it
   pushes no history entry and changes no URL, so §13.1's `[grid, leaf]` invariant is
   untouched, and Esc/close simply closes it.
+
+**A confirmation question is data, never script source.** A plain form button that
+asks first carries the class `js-confirm` and its question in `data-confirm`;
+`web/static/confirm.js`, loaded on every page, asks on its click and cancels the
+submit on "no". No template writes a text — least of all a folder or person name —
+into an inline `on…` handler, where a quote in it would run as code.
 
 **Per-route detail — the resource-bar internals, the full `/photo` panel, the feed
 player's controls, throughput readouts — is in [`docs/ui.md`](ui.md).** The nav order **Upload → Library → Chat →
