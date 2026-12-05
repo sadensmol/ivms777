@@ -20,6 +20,7 @@
     {% endif %}
     <noscript><button type="submit">{{ t("Go") }}</button></noscript>
   </form>
+  <a class="organize-shares" href="/shares">{{ t("Shared links") }}</a>
 </div>
 
 {% if active == "memories" %}
@@ -74,6 +75,8 @@
       {% set play_url = ('/feed/' + album.key) if active in ('memories', 'tributes') else None %}
       {% set notes = (notes_by_key or {}).get(album.key) %}
       {% set films = (films_by_key or {}).get(album.key) %}
+      {% set share_by = active %}
+      {% set share_grain = active_grain or '' %}
       {% include "_album_card.html" %}
     {% endfor %}
   </div>
@@ -85,6 +88,23 @@
    page: one fetch, each #films-<key> swapped (§11.1). Registered once on window, so a
    boosted return to Organize does not stack listeners. #}
 <script>
+  // A refused Share (a date in the past or not a date, an album gone) shows its reason
+  // under its form; htmx swaps only a 2xx answer (§13). Wired once on <body>, which a
+  // boosted return to Organize keeps.
+  if (!window.__shareRefusalsWired) {
+    window.__shareRefusalsWired = true;
+    document.body.addEventListener("htmx:responseError", (event) => {
+      const form = event.target.closest && event.target.closest(".album-share-form");
+      if (!form) return;
+      let detail = "";
+      try {
+        detail = JSON.parse(event.detail.xhr.responseText).detail || "";
+      } catch (_) {
+        detail = "";
+      }
+      form.querySelector(".album-share-result").textContent = detail;
+    });
+  }
   if (!window.__filmBlocksWired) {
     window.__filmBlocksWired = true;
     window.addEventListener("pageshow", async (e) => {
