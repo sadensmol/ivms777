@@ -7,6 +7,8 @@ import json
 import re
 import shutil
 import subprocess
+import threading
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1058,3 +1060,99 @@ def test_deleting_a_memory_leaves_another_accounts_film_running(login_app):
     assert state.feed_building == ("memory-0", "en")
     assert state.feed_queued == ("memory-0", "ru")
     assert state.feed_run == run
+
+
+SEA_DAY = "Sea day"
+SUN_DAY = "Sun day"
+LOCK_HOLD_S = 0.3
+DELETE_WAIT_S = 10.0
+
+
+def _ben_with_two_memories(app) -> tuple[TestClient, int]:
+    """Anna (account 1) with one memory, and Ben (account 2) with "Sea day" (`memory-0`,
+    3 photos) and "Sun day" (`memory-1`, 2 photos); Ben's client and Sea day's group id."""
+    anna, ben = _two_accounts_with_a_memory_each(app)
+    conn = app.state.context.conn
+    for photo_id in (23, 24, 25, 26, 27):
+        add_photo_with_previews(anna, photo_id, owner_id=BEN)
+    replace_memories(
+        conn,
+        BEN,
+        [Memory(SEA_DAY, "", [23, 24, 25], "sig"), Memory(SUN_DAY, "", [26, 27], "sig")],
+    )
+    row = conn.execute(
+        "SELECT id FROM groups WHERE owner_id = ? AND kind = 'memory' AND name = ?",
+        (BEN, SEA_DAY),
+    ).fetchone()
+    return ben, int(row["id"])
+
+
+def _memory_exists(app, group_id: int) -> bool:
+    found = app.state.context.conn.execute("SELECT 1 FROM groups WHERE id = ?", (group_id,))
+    return found.fetchone() is not None
+
+
+def test_deleting_a_memory_moves_the_accounts_waiting_film_to_its_new_key(login_app):
+    ben, sea_day = _ben_with_two_memories(login_app)
+    login_app.state.feed_waiting = [(OWNER, "memory-0", "ru"), (BEN, "memory-1", "en")]
+
+    deleted = ben.post(f"/organize/memories/{sea_day}/delete")
+
+    assert deleted.status_code == 303
+    assert login_app.state.feed_waiting == [(OWNER, "memory-0", "ru"), (BEN, "memory-0", "en")]
+
+
+def test_deleting_a_memory_drops_the_accounts_waiting_film_of_it(login_app):
+    ben, sea_day = _ben_with_two_memories(login_app)
+    login_app.state.feed_waiting = [(OWNER, "memory-0", "ru"), (BEN, "memory-0", "en")]
+
+    deleted = ben.post(f"/organize/memories/{sea_day}/delete")
+
+    assert deleted.status_code == 303
+    assert login_app.state.feed_waiting == [(OWNER, "memory-0", "ru")]
+
+
+def test_dropping_the_queued_film_moves_the_next_waiting_film_up(login_app):
+    ben, sea_day = _ben_with_two_memories(login_app)
+    state = login_app.state
+    state.feed_owner = OWNER
+    state.feed_building = ("memory-0", "en")
+    state.feed_queued_owner = BEN
+    state.feed_queued = ("memory-0", "en")
+    state.feed_waiting = [(OWNER, "memory-0", "ru")]
+
+    deleted = ben.post(f"/organize/memories/{sea_day}/delete")
+
+    assert deleted.status_code == 303
+    assert state.feed_queued == ("memory-0", "ru")
+    assert state.feed_queued_owner == OWNER
+    assert state.feed_waiting == []
+    assert state.feed_building == ("memory-0", "en")
+
+
+def test_another_accounts_memories_build_does_not_block_a_delete(login_app):
+    ben, sea_day = _ben_with_two_memories(login_app)
+    login_app.state.memories_owner = OWNER
+    login_app.state.memories_building = True
+
+    deleted = ben.post(f"/organize/memories/{sea_day}/delete")
+
+    assert deleted.status_code == 303
+    assert not _memory_exists(login_app, sea_day)
+
+
+def test_a_delete_waits_for_the_jobs_lock(login_app):
+    ben, sea_day = _ben_with_two_memories(login_app)
+    answers: list[int] = []
+    request = threading.Thread(
+        target=lambda: answers.append(ben.post(f"/organize/memories/{sea_day}/delete").status_code)
+    )
+
+    with login_app.state.jobs_lock:
+        request.start()
+        time.sleep(LOCK_HOLD_S)
+        assert _memory_exists(login_app, sea_day)
+    request.join(DELETE_WAIT_S)
+
+    assert answers == [303]
+    assert not _memory_exists(login_app, sea_day)

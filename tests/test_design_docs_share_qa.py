@@ -59,3 +59,15 @@ def test_the_data_model_and_ui_docs_and_the_plan_snapshot_follow():
     assert "share_links" in data_model
     assert "/shares" in ui
     assert (REPO_ROOT / "docs/plans/31-share-links.md").is_file()
+
+
+def test_the_data_model_states_the_codes_schema_version_beside_the_share_tables():
+    code = (REPO_ROOT / "db/connection.py").read_text(encoding="utf-8")
+    version = re.search(r"^SCHEMA_VERSION = (\d+)", code, re.MULTILINE)
+    assert version is not None
+    model = (REPO_ROOT / "docs/data-model.md").read_text(encoding="utf-8")
+    stated = re.search(r"The schema version is (\d+)\.(.{0,400})", model, re.DOTALL)
+
+    assert stated is not None
+    assert stated.group(1) == version.group(1)
+    assert "share_links" in stated.group(2)
