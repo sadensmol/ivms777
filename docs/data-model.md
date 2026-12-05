@@ -486,8 +486,10 @@ account_sessions (
 CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
 ```
 
-The schema version is 16. `share_links` and `share_link_photos` (design §3.2) are new
-tables created by the schema script on every start, so they need no version step. Version 15 adds `face_groups` and `faces` and changes no
+The schema version is 17. `share_links` and `share_link_photos` (design §3.2) are new
+tables created by the schema script on every start, so they need no version step.
+Version 17 adds accounts: it moves the model choices (`model_slot.*` in `app_settings`)
+from owner 1 to the app scope. Version 15 adds `face_groups` and `faces` and changes no
 existing table. Version 16 adds `people` and `saved_voices.person_id` (an added column,
 so nullable in SQLite; every write sets it) and moves `face_groups.person_id` from
 `saved_voices` to `people`. Its migration is additive and idempotent (design §6): every
