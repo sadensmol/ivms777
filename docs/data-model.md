@@ -30,6 +30,8 @@ photos (
   caption_vec     BLOB,               -- caption text embedding, for §9 similarity
   embedding_model TEXT,               -- the resolved `image_embed` catalog key (§4.1); NULL = no vector
   exif_json       TEXT,               -- full EXIF as captured, for reference
+  stack_choice    TEXT,               -- the owner's stack choice: NULL | 'cover' | 'removed' (design §6.3)
+  stack_choice_at TEXT,               -- when the owner made it; the latest cover wins
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   UNIQUE(owner_id, content_hash)
@@ -456,6 +458,38 @@ faces (
 CREATE INDEX faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX faces_group_id_idx ON faces(group_id);
 
+-- Near-duplicate stacks (design §6.3): derived by the stacking job, replaced on every run.
+-- A deleted cover takes its stack; the folder-deletion and photo-removal drains delete a
+-- stack left with fewer than two photos.
+stacks (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,                   -- never reused
+  owner_id       INTEGER NOT NULL,
+  cover_photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX stacks_by_owner ON stacks(owner_id);
+stack_photos (
+  stack_id INTEGER NOT NULL REFERENCES stacks(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,  -- one stack per photo
+  PRIMARY KEY (stack_id, photo_id)
+);
+-- The stacking job of one owner: written by the worker that runs it, read by the app
+-- that shows it, cancelled by the app through cancel_requested_at.
+stack_runs (
+  owner_id            INTEGER PRIMARY KEY,
+  state               TEXT NOT NULL,          -- idle | running | cancelled | done
+  stage               TEXT,                   -- Reading photos | Comparing photos | Saving stacks
+  done                INTEGER NOT NULL DEFAULT 0,
+  total               INTEGER NOT NULL DEFAULT 0,
+  signature           TEXT,                   -- the library signature the stored stacks were built from
+  cancelled_signature TEXT,                   -- the signature a cancelled run was built for
+  requested_at        TEXT,                   -- the owner asked for a run (Find stacks again)
+  cancel_requested_at TEXT,                   -- the owner asked the running job to stop
+  started_at          TEXT,
+  finished_at         TEXT,
+  updated_at          TEXT NOT NULL           -- a running row older than 120 s is dead
+);
+
 -- An ACCOUNT (design §3.2): one person who logs in. Its id is the owner_id of every
 -- row it owns, so the first account (id 1) owns the library from before accounts.
 -- AUTOINCREMENT so an id is never handed out twice.
@@ -490,7 +524,9 @@ SQLite cannot change a foreign key in place, and a plain drop of `face_groups` w
 clear every face's group. `people.relation` is an added column, ensured on every migrate
 without a version change (design §6): an existing person gets NULL, and the schema
 script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. Version 17 adds accounts (`accounts`, `account_sessions`, design §3.2) and moves the owner-1 model-slot rows of `app_settings` to the app scope, once, when a database below 17 is migrated. A face stores no file; a crop is cut from the detail thumbnail on
-request (design §13).
+request (design §13). The stack tables and the two `photos.stack_choice*` columns came
+later without a version change: every migrate creates missing tables and adds missing
+columns, so an older database gains them with no data moved.
 
 Plus an FTS5 virtual table `photo_fts(caption, tags_text)`, its rows keyed by
 `photos.id` and refreshed by the taxonomy and caption stages. Because `tags_text`

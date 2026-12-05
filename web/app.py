@@ -102,7 +102,14 @@ from feed.saved_voices import (
 )
 from feed.store import FilmState, film_narrator, film_states, read_presentation
 from feed.voice import offered, resolve
-from i18n import UserMessage, get_ui_language, job_stage_line, set_ui_language, translate
+from i18n import (
+    UserMessage,
+    get_ui_language,
+    job_stage_line,
+    set_ui_language,
+    translate,
+    translate_plural,
+)
 from inference.prompts import (
     GUARDRAIL_REFUSAL,
     agentic_answer_messages,
@@ -129,6 +136,15 @@ from ingest.jobs import (
 )
 from ingest.people import people_in_photos
 from ingest.pipeline import drain_pass
+from ingest.stacks import (
+    StackRef,
+    Tile,
+    collapse_stacks,
+    get_stack,
+    job_status,
+    list_stacks,
+    stack_membership,
+)
 from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
 from models import catalog as model_catalog
@@ -161,6 +177,7 @@ from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.notice import clear_update, planned_update
 from web.people_api import register as register_people_api
+from web.stacks_api import register as register_stacks_api
 from web.translation import (
     StalePageLanguage,
     facet_value,
@@ -187,8 +204,6 @@ SELECT_COLS = (
     " (SELECT count(*) FROM photos d WHERE d.duplicate_of = p.id) AS near_dupe_count"
     " FROM photos p"
 )
-
-BASE_SQL = SELECT_COLS + " WHERE p.owner_id = ? AND p.thumb_key IS NOT NULL"
 
 # Only photos whose bytes were found at more than one local path.
 DUPES_ONLY = (
@@ -314,11 +329,11 @@ def _context_photo_ids(messages: list[dict]) -> set[int]:
 
 
 def _has_member_collage(ctx_param: str | None) -> bool:
-    # A bounded collection — an Organize album, or a memory shown in chat — renders
+    # A bounded collection — an Organize album, a memory shown in chat, a stack — renders
     # its WHOLE set as a collage on the leaf, and its members are excluded from the
     # "similar" strip. The library/search/similar collections are unbounded, so they
     # get neither (§13).
-    return bool(ctx_param) and ctx_param.startswith(("album:", "chat-memory:"))
+    return bool(ctx_param) and ctx_param.startswith(("album:", "chat-memory:", "stack:"))
 
 
 def _order_clause(sort: str | None) -> tuple[str, list]:
@@ -491,6 +506,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
+    register_stacks_api(app, context, templates)
     register_tributes_api(app, context, planner_model)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
@@ -519,41 +535,20 @@ def create_app(settings: Settings) -> FastAPI:
             (current_owner(), *page_ids),
         ))
 
-    def _search_page(ctx: AppContext, params: dict[str, str], query: str, offset: int) -> list:
-        # Candidate generation via the retriever core (§9.2); facet/tag filters narrow the survivors.
-        # SigLIP load/evict + GPU serialization are owned by the `models` service
-        # conveyor (plan 18); a search is just an HTTP embed call through it.
-        embedder, _ = ctx.settings.build_embedder()
-        fused = candidates(ctx.conn, embedder, current_owner(), Query(text=query, k=200))
-        if not fused:
-            return []
-        where, where_params = _filter_where(ctx, params)
-        if where:
-            placeholders = ", ".join("?" for _ in fused)
-            allowed = {
-                row["id"] for row in ctx.conn.execute(
-                    "SELECT p.id FROM photos p WHERE p.owner_id = ?" + where
-                    + f" AND p.id IN ({placeholders})",
-                    (current_owner(), *where_params, *fused),
-                )
-            }
-            fused = [pid for pid in fused if pid in allowed]
-        page_ids = fused[offset : offset + ctx.settings.page_size]
-        return _rows_in_order(ctx, page_ids) if page_ids else []
-
-    def fetch_page(offset: int, params: dict[str, str]) -> list:
+    def _tiles(params: dict[str, str]) -> list[Tile]:
+        # The grid as shown: the ordered ids of the search, filters and sort, with each
+        # near-duplicate stack collapsed to one tile (§6.3, §13).
         ctx = context()
-        query = params.get("q", "").strip()
-        if query:
-            return _search_page(ctx, params, query, offset)
-        where, where_params = _filter_where(ctx, params)
-        order, order_params = _order_clause(params.get("sort"))
-        sql = BASE_SQL + where + order + " LIMIT ? OFFSET ?"
-        bound = [
-            current_owner(), *where_params, *order_params,
-            ctx.settings.page_size, offset,
-        ]
-        return list(ctx.conn.execute(sql, bound))
+        return collapse_stacks(_ordered_ids(params),
+                               stack_membership(ctx.conn, current_owner()))
+
+    def fetch_page(offset: int, params: dict[str, str]) -> tuple[list, dict[int, StackRef]]:
+        ctx = context()
+        page = _tiles(params)[offset : offset + ctx.settings.page_size]
+        if not page:
+            return [], {}
+        rows = _rows_in_order(ctx, [tile.photo_id for tile in page])
+        return rows, {tile.photo_id: tile.stack for tile in page if tile.stack is not None}
 
     def _params(request: Request) -> dict[str, str]:
         # Checkboxes share a name and submit repeated params; joining them keeps
@@ -722,12 +717,15 @@ def create_app(settings: Settings) -> FastAPI:
             if person:
                 target["person"] = person
             return RedirectResponse("/library?" + urlencode(target), status_code=303)
-        rows = fetch_page(0, params)
+        rows, stacks = fetch_page(0, params)
+        ctx = context()
         return templates.TemplateResponse(
             request,
             "library.html",
             {
                 "photos": rows,
+                "stacks": stacks,
+                "stack_count": len(list_stacks(ctx.conn, current_owner())),
                 "next_offset": len(rows),
                 "page_size": context().settings.page_size,
                 "query": _query_string(params),
@@ -742,12 +740,13 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/library/page", response_class=HTMLResponse)
     def library_page(request: Request, offset: int = 0) -> HTMLResponse:
         params = _params(request)
-        rows = fetch_page(offset, params)
+        rows, stacks = fetch_page(offset, params)
         return templates.TemplateResponse(
             request,
             "_grid_page.html",
             {
                 "photos": rows,
+                "stacks": stacks,
                 "next_offset": offset + len(rows),
                 "page_size": context().settings.page_size,
                 "query": _query_string(params),
@@ -1710,8 +1709,7 @@ def create_app(settings: Settings) -> FastAPI:
         # A retelling writes to its memory by id; Retell is refused the same way.
         if app.state.memories_building:
             return RedirectResponse(grid_url, status_code=303)
-        # Only this account's own film follows its memory or stops: another account's runs
-        # on, and its keys are not this account's (§3.2).
+        # Only the account's own film is keyed by its memories (§3.2).
         building = app.state.feed_building if app.state.feed_owner == owner_id else None
         queued = app.state.feed_queued if app.state.feed_queued_owner == owner_id else None
         building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
@@ -2091,6 +2089,21 @@ def create_app(settings: Settings) -> FastAPI:
                             "description": album.description,
                             "notes": _memory_notes(ctx.conn, owner, key)}
             # The memory is gone (rebuilt) — fall back to the library.
+        if ctx_param and ctx_param.startswith("stack:"):
+            # A near-duplicate stack opened from its library tile (§6.3, §13.1): the leaf
+            # pages within the stack, cover first; close returns to the library.
+            stack = None
+            try:
+                stack = get_stack(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
+            except ValueError:
+                pass
+            if stack is not None:
+                return {"ids": list(stack.photo_ids),
+                        "title": translate_plural(language, "Stack of {count} photo",
+                                                  "Stack of {count} photos",
+                                                  len(stack.photo_ids)),
+                        "description": None}
+            # The stack is gone (a new stacking run renumbers them) — fall back to the library.
         if ctx_param and ctx_param.startswith("similar:"):
             # Drilled into a photo FROM another photo's "similar" strip: this layer
             # IS that origin photo's similar set, and it pages within it (§9, §13).
@@ -2139,7 +2152,9 @@ def create_app(settings: Settings) -> FastAPI:
             }
         query = params.get("q", "").strip()
         return {
-            "ids": _ordered_ids(params),
+            "is_library": True,
+            # Prev/next steps over the tiles, exactly as the grid shows them (§6.3).
+            "ids": [tile.photo_id for tile in _tiles(params)],
             "title": (translate(language, "Search: {query}", query=query) if query
                       else translate(language, "Library")),
             "description": None,
@@ -2160,6 +2175,11 @@ def create_app(settings: Settings) -> FastAPI:
         # which collection's members the similar strip must exclude (§13).
         collection = _photo_context(ctx_param, params)
         ids = collection["ids"]
+        if ctx_param not in (None, "library") and collection.get("is_library"):
+            # The collection the ctx names is gone (a rebuilt memory, a renumbered stack):
+            # the photo is a plain library leaf, with no collage, no dead ctx carried on
+            # its links, and close back to the library (§13.1).
+            ctx_param = None
         if photo_id not in ids:
             ids = _ordered_ids({})
             collection = {"title": translate(ui_language(), "Library"), "description": None,
@@ -2313,7 +2333,7 @@ def create_app(settings: Settings) -> FastAPI:
 
         keep = {
             k: v for k, v in params.items()
-            if k == "ctx" or k.startswith(("f_", "n_", "t_"))
+            if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
             or k in KEEP_KEYS
         }
         return templates.TemplateResponse(
@@ -2475,6 +2495,8 @@ def create_app(settings: Settings) -> FastAPI:
             "photo_count": photo_count,
             # The persistent folder list (§3.2c): every uploaded folder, deletable.
             "folders": list_folders(ctx.conn, current_owner()),
+            # The near-duplicate stacking job line (§6.3), under the stage progress.
+            "stack_job": job_status(ctx.conn, current_owner()),
         }
 
     def _memory_card_html(question: str) -> str | None:

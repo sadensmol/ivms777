@@ -13,6 +13,9 @@
   {% else %}
     <a class="toggle" href="/library?dupes=1">{{ t("Show duplicates only") }}</a>
   {% endif %}
+  {% if stack_count %}
+    <a class="toggle" href="/stacks">{{ t("Review stacks ({count})", count=stack_count) }}</a>
+  {% endif %}
   {% include "_chips.html" %}
 </div>
 

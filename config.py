@@ -174,6 +174,11 @@ class Settings(BaseSettings):
     # nomic text embedder can be dropped from the resident set entirely (§8.1).
     similar_use_captions: bool = True
 
+    # Near-duplicate stacks (§6.3): the lowest image cosine and the longest capture-time gap
+    # at which two photos join one stack. 0.92 is the film's "unmistakably alike" bar.
+    stack_min_cosine: float = Field(default=0.92, ge=0.5, le=1.0)
+    stack_max_gap_seconds: float = Field(default=60.0, gt=0.0, le=3600.0)
+
     # Near-duplicates (§6.1). Two photos are near-duplicates when their 64-bit perceptual
     # hashes differ in at most `duplicate_phash_max` bits and, when both are embedded, their
     # image cosine is at least `duplicate_image_min`. The burst pair of TECH-73 differs in 2
