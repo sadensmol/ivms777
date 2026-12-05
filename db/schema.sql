@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,
   storage_key     TEXT NOT NULL,
-  phash           TEXT,
+  phash           TEXT,               -- 64-bit perceptual hash, 16 hex (§6.1 near-duplicates)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL, -- the main photo of its near-duplicate group
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -50,6 +51,14 @@ CREATE TABLE IF NOT EXISTS photos (
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX IF NOT EXISTS photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX IF NOT EXISTS photos_duplicate_of ON photos(duplicate_of);
+
+CREATE TABLE IF NOT EXISTS photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
 -- A folder delete asks whether another account still has the same bytes (§3.2c).
 CREATE INDEX IF NOT EXISTS photos_content_hash_idx ON photos(content_hash);
 

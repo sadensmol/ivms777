@@ -1505,10 +1505,11 @@ def test_the_ready_screen_puts_every_control_in_one_header(client):
     body = client.get("/feed/memory-0").text
     assert body.count('<header class="feed-head">') == 1
     head = _between(body, '<header class="feed-head">', "</header>")
-    actions = _between(head, '<div class="feed-actions">', '<div class="feed-settings">')
+    region = '<div class="feed-settings is-collapsed" id="settings">'
+    actions = _between(head, '<div class="feed-actions">', region)
     assert (actions.index('class="feed-lang"') < actions.index('id="download"')
             < actions.index('class="feed-close"'))
-    settings = head[head.index('<div class="feed-settings">'):]
+    settings = head[head.index(region):]
     regen = _between(settings, 'class="feed-regen"', "</form>")
     assert regen.index("This film:") < regen.index('<select name="narrator">')
     assert "The story picks the voice" in regen and "A [voice] note" in regen

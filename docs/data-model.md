@@ -13,7 +13,9 @@ photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,      -- sha256 of file bytes; the identity
   storage_key     TEXT NOT NULL,      -- where the original lives in Storage
-  phash           TEXT,               -- unused: near-duplicates are stacked by image vector (design §6.3)
+  phash           TEXT,               -- 64-bit DCT perceptual hash, 16 hex (design §6.1)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL,
+                                      -- the main photo of its near-duplicate group; NULL = main or alone
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -35,6 +37,16 @@ photos (
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX photos_duplicate_of ON photos(duplicate_of);
+
+-- the outbox of removing one near-duplicate photo from the library (design §6.1);
+-- the worker drains it with the folder-deletion photo cascade
+photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
 -- A folder delete asks whether another account still has the same bytes (design §3.2c).
 CREATE INDEX photos_content_hash_idx ON photos(content_hash);
 
@@ -444,8 +456,8 @@ CREATE INDEX faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX faces_group_id_idx ON faces(group_id);
 
 -- Near-duplicate stacks (design §6.3): derived by the stacking job, replaced on every run.
--- A deleted cover takes its stack; the folder-deletion drain deletes a stack left with
--- fewer than two photos.
+-- A deleted cover takes its stack; the folder-deletion and photo-removal drains delete a
+-- stack left with fewer than two photos.
 stacks (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,                   -- never reused
   owner_id       INTEGER NOT NULL,
