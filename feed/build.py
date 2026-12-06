@@ -50,7 +50,7 @@ from feed.saved_voices import (
     token,
 )
 from feed.score import plan_sections
-from feed.signals import digest, read_signals
+from feed.signals import digest, read_signals, with_relations
 from feed.store import (
     Presentation,
     prune_orphan_audio,
@@ -70,6 +70,7 @@ from feed.voice import (
     voice_label,
 )
 from i18n import COUNTDOWN_END, COUNTDOWN_MINUTES, COUNTDOWN_SECONDS, UserMessage
+from ingest.people import me_person, relations_by_name
 from models.catalog import cloning_entry_for
 from storage.base import Storage
 from storage.keys import content_key
@@ -332,6 +333,7 @@ def build_presentation(
     # (§11.1 "Edited narration is spoken as written").
     draft = read_draft(conn, group_id, language)
     teller = ""
+    teller_is_me = False
     if draft is not None:
         story = match_photographs(client, planner_model, draft_story(draft, photo_ids), photos,
                                   len(edit.shots), context_tokens, cancelled)
@@ -341,17 +343,26 @@ def build_presentation(
         # `season_weather=snow`, the place and the hour — every label that turns a
         # description of pictures into a memory of an evening (§11.1). Plus a digest of
         # what the memory is as a WHOLE, which no per-photo line can carry.
-        # THE TELLER: a saved voice the user chose tells the story as its PERSON, never by
-        # the voice's own name. Automatic casts after the words, so its "I" stays unnamed
-        # (§11.1).
-        if saved_chosen and chosen.voice_id is not None:
+        # THE TELLER: a tribute about "me" is told by me, whoever narrates it; otherwise a
+        # saved voice the user chose tells the story as its PERSON, never by the voice's own
+        # name. Automatic casts after the words, so its "I" stays unnamed (§11.1).
+        me = me_person(conn, owner_id)
+        if tribute is not None and me is not None and tribute[0] == me.id:
+            teller, teller_is_me = me.name, True
+        elif saved_chosen and chosen.voice_id is not None:
             chosen_voice = get_voice(conn, owner_id, chosen.voice_id)
-            teller = (chosen_voice.person_name or "") if chosen_voice is not None else ""
+            if chosen_voice is not None:
+                teller = chosen_voice.person_name or ""
+                teller_is_me = me is not None and chosen_voice.person_id == me.id
+        # A teller who is "me" is told who is who to them: "Anna (my wife)". A relation is
+        # relative to me, so any other teller keeps the bare names (§11.1).
+        told_signals = (with_relations(shot_signals, relations_by_name(conn, owner_id), language)
+                        if teller_is_me else shot_signals)
         story = write_story(
             client, planner_model, title=title, description=description, edit=edit,
-            shots=[s.brief() for s in shot_signals[: len(edit.shots)]],
+            shots=[s.brief() for s in told_signals[: len(edit.shots)]],
             language=language, digest=digest(shot_signals),
-            photos=photos,
+            photos=[s.story_line() for s in told_signals[: len(edit.shots)]],
             times=[s.taken() for s in shot_signals[: len(edit.shots)]],
             facts=digest(shot_signals[: len(edit.shots)], guesses=False),
             cancelled=cancelled,
@@ -378,6 +389,7 @@ def build_presentation(
         "context_tokens": context_tokens,
         "idea": idea or None,
         "teller": teller or None,
+        "teller_is_me": teller_is_me,
         "tribute": tribute_name or None,
         "passages": len(story.script),
         # Whether the proposed photographs, before the time guard, keep the order they

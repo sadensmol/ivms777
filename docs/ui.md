@@ -278,7 +278,8 @@ and Esc/backdrop/× just closes it.
   characters, unique per owner, case-insensitive) and **Create**; an empty, too long or
   taken name is refused with its reason and nothing is written.
   - Each person is a **card**, a plain `<a href="/people/{id}">` (a full navigation,
-    never boosted — the one grid→leaf push): the name, the names of their voices, and
+    never boosted — the one grid→leaf push): the name, their relation to the owner when
+    set ("Me", "Wife", …; «Это я», «Жена» in Russian), the names of their voices, and
     "N faces". With no person, the grid reads "No people yet."
   - **Faces to name** follows the cards: every face group of the owner with no person
     and at least the minimum number of faces (2 by default, env-overridable in
@@ -290,13 +291,21 @@ and Esc/backdrop/× just closes it.
     grid→leaf push). With no such group the section is absent.
   - The routes (`web/people_api.py`): `GET /people`, `POST /people` (form `name`;
     answers the cards), `GET /people/{id}` (the person leaf),
-    `POST /people/{id}/rename` (form `name`) and `POST /people/{id}/delete` (409 with its
-    reason while the person owns a voice). A name error answers 400 (empty or too long)
+    `POST /people/{id}/rename` (form `name`), `POST /people/{id}/relation` (form
+    `relation`: empty for none, `me` or a relation; answers the person leaf; a value
+    outside the list is a 400 with its reason and writes nothing) and
+    `POST /people/{id}/delete` (409 with its reason while the person owns a voice). A name error answers 400 (empty or too long)
     or 409 (taken) with its reason. A foreign or unknown id is a 404 on every
     `/people/{id}…` route.
 - `/people/{id}` — one person, the **leaf** of the People grid (design §13.1).
   - **Header:** "People › <name>" — "People" is a link that closes the page — a **⋯**
     menu with **Rename…** (the New person rules) and **Delete person…**, and a **×**.
+  - **Who is this to you?** (design §6): the person's relation label when set, then a
+    native `<select>` — "Not set", "Me", Wife, Husband, Son, Daughter, Mother, Father,
+    Brother, Sister, Grandmother, Grandfather, Grandson, Granddaughter, Aunt, Uncle,
+    Niece, Nephew, Friend — and **Save**, a `fetch` POST to `/people/{id}/relation`
+    that swaps the leaf in place. Marking another person "Me" moves it from the person
+    who had it.
   - Then, all in place, with no link to another leaf (design §13.1): the person's
     **Voices** by name, as plain text ("No voices yet." with none), then **Record a
     voice**, a plain `<a href="/voices?person=<id>">` to the Voices grid (a grid, not a
