@@ -13,14 +13,14 @@
     {% for story in job.prompts %}
       <button type="button" class="tribute-story" data-prompt="{{ story }}">{{ story }}</button>
     {% endfor %}
-    <button type="button" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
+    <button type="button" class="tribute-suggest" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
             hx-target="#tribute-stories" hx-swap="outerHTML">{{ t("Suggest again") }}</button>
   {% elif job is not none %}
     <p class="error">{{ t("No story ideas could be written. Try again.") }}</p>
-    <button type="button" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
+    <button type="button" class="tribute-suggest" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
             hx-target="#tribute-stories" hx-swap="outerHTML">{{ t("Suggest again") }}</button>
   {% else %}
-    <button type="button" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
+    <button type="button" class="tribute-suggest" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
             hx-target="#tribute-stories" hx-swap="outerHTML">{{ t("Suggest stories") }}</button>
   {% endif %}
 </div>

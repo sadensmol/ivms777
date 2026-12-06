@@ -108,9 +108,10 @@ def chosen_photos(
     conn: sqlite3.Connection, owner_id: int, person: Person, photo_ids: Sequence[int] | None
 ) -> list[int]:
     """The photos a tribute or its suggestions are made from, oldest first: the chosen
-    ones, or the default 24 when none were posted. A choice of fewer than 2 or more than
-    24 photos, or of a photo that is no captioned main photo of the person, is refused
-    with 422 (§11)."""
+    ones, or the default 24 when the post made no choice (`None`: a create that posts only
+    the person). A choice of fewer than 2 or more than 24 photos, or of a photo that is no
+    captioned main photo of the person, is refused with 422 (§11). The review form always
+    posts `choice`, so no box checked there is an empty choice, refused, never the default."""
     if photo_ids is None:
         return tribute_photos(conn, owner_id, person.id)
     chosen = set(photo_ids)
@@ -227,6 +228,7 @@ def register(
         person_id: int = Form(...),
         photo_ids: Annotated[list[int] | None, Form()] = None,
         prompt: str | None = Form(default=None),
+        choice: str | None = Form(default=None),
     ) -> RedirectResponse:
         ctx = context()
         owner_id = current_owner()
@@ -236,8 +238,9 @@ def register(
             raise HTTPException(status_code=422, detail=UserMessage(
                 "The story is longer than this app allows: {length} characters, at most "
                 "{limit}.", length=len(story), limit=MAX_IDEA_CHARS))
+        posted = photo_ids if photo_ids is not None or choice is None else []
         job = TributeJob(owner_id=owner_id, person_id=person.id, person_name=person.name,
-                         photo_ids=chosen_photos(ctx.conn, owner_id, person, photo_ids),
+                         photo_ids=chosen_photos(ctx.conn, owner_id, person, posted),
                          prompt=story, stage=CHOOSING)
         app.state.tribute_failures.pop(owner_id, None)
         with lock:
@@ -338,13 +341,15 @@ def register(
     def tribute_suggest(
         person_id: int = Form(...),
         photo_ids: Annotated[list[int] | None, Form()] = None,
+        choice: str | None = Form(default=None),
     ) -> HTMLResponse:
         ctx = context()
         owner_id = current_owner()
         person = owners_person(ctx, owner_id, person_id)
         language = get_ui_language(ctx.conn, owner_id)
+        posted = photo_ids if photo_ids is not None or choice is None else []
         job = SuggestJob(owner_id=owner_id, person_id=person.id,
-                         photo_ids=chosen_photos(ctx.conn, owner_id, person, photo_ids),
+                         photo_ids=chosen_photos(ctx.conn, owner_id, person, posted),
                          language=language)
         thread = threading.Thread(target=suggest, args=(job,), daemon=True)
         with lock:

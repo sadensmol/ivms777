@@ -2,9 +2,9 @@
 {% block title %}{{ person.name }} — {{ t("Tributes", context="organizer") }} — ivms777{% endblock %}
 {% block content %}
 {# The tribute review page (design §11, §13): a LEAF of the Tributes grid. The owner checks
-   the person's photos, takes or edits a suggested story and creates the tribute. × and Esc
-   go up one level: history.back() when the page was opened from the grid, else
-   location.replace to the grid; the × href is the deep-link fallback (§13.1). #}
+   the person's photos, takes or edits a suggested story and creates the tribute.
+   tribute-review.js goes up one level on ×, Esc and an accepted Create, pushing no
+   history (§13.1); the × href and the form's POST are the no-JS fallbacks. #}
 <div class="tribute-review" id="tribute-review-page">
   <header class="voice-head">
     <h1 class="voice-title"><a class="tribute-up" href="/organize?by=tributes">{{ t("Tributes", context="organizer") }}</a>
@@ -16,8 +16,13 @@
   {% if photo_ids|length < min_photos %}
     <p class="muted">{{ t("No one to make a tribute for yet: a person needs a named face in at least two processed photos.") }}</p>
   {% else %}
-    <form id="tribute-review" method="post" action="/organize/tributes">
+    <form id="tribute-review" method="post" action="/organize/tributes"
+          data-min="{{ min_photos }}" data-max="{{ max_photos }}">
       <input type="hidden" name="person_id" value="{{ person.id }}">
+      {# An unchecked box posts nothing: "choice" says these photos ARE the choice, so no
+         box checked is refused instead of meaning the default 24 (§11). #}
+      <input type="hidden" name="choice" value="photos">
+      <p class="error tribute-error" role="alert" hidden></p>
 
       <h2>{{ t("Photos") }}</h2>
       <p class="muted">{{ t("{count} chosen, at most {limit}", html=True,
@@ -43,46 +48,5 @@
     </form>
   {% endif %}
 </div>
-<script>
-  (() => {
-    const page = document.getElementById('tribute-review-page');
-    const form = document.getElementById('tribute-review');
-    const grid = '/organize?by=tributes';
-    let fromGrid = false;
-    try {
-      const referrer = new URL(document.referrer);
-      fromGrid = referrer.origin === location.origin && referrer.pathname === '/organize';
-    } catch (_) {
-      fromGrid = false;
-    }
-    function close(event) {
-      if (event) { event.preventDefault(); }
-      if (fromGrid) { history.back(); } else { location.replace(grid); }
-    }
-    for (const link of page.querySelectorAll('.tribute-close, .tribute-up')) {
-      link.addEventListener('click', close);
-    }
-    document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && document.getElementById('tribute-review-page')
-          && !document.querySelector('dialog[open]')) { close(event); }
-    });
-    if (!form) { return; }
-    const min = {{ min_photos }};
-    const max = {{ max_photos }};
-    function recount() {
-      const chosen = form.querySelectorAll('input[name="photo_ids"]:checked').length;
-      for (const count of form.querySelectorAll('.tribute-count')) { count.textContent = chosen; }
-      form.querySelector('.tribute-create').disabled = chosen < min || chosen > max;
-    }
-    form.addEventListener('change', recount);
-    form.addEventListener('click', (event) => {
-      const story = event.target.closest('button[data-prompt]');
-      if (!story) { return; }
-      const field = form.querySelector('textarea[name="prompt"]');
-      field.value = story.dataset.prompt;
-      field.focus();
-    });
-    recount();
-  })();
-</script>
+<script src="/static/tribute-review.js?v={{ static_v('tribute-review.js') }}" defer></script>
 {% endblock %}

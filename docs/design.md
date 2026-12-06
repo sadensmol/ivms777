@@ -2602,7 +2602,8 @@ photos, through the models service, and suggests three short tribute stories in 
 language; **Suggest again** asks again for the current choice. A suggestion is a button
 that fills the story field, and the owner edits it or writes their own (at most 1000
 characters). A failed or unusable call says that no story ideas could be written, and
-offers to try again. **Create tribute** refuses fewer than 2 or more than 24 photos, a
+offers to try again. **Create tribute** refuses fewer than 2 (none checked included) or
+more than 24 photos, a
 photo that is not one of the person's captioned main photos, and a longer story, with the
 reason, and starts nothing. A background job (stage, percent, Cancel; a second Create
 cancels the running job and runs next) then makes ONE model call for the title, the story
@@ -4169,7 +4170,12 @@ that the six top-level links swap without re-rendering the nav. The routes:
   `/organize/tributes/suggest/progress`, **Cancel** `POST
   /organize/tributes/suggest/cancel`), each a button that fills the story field, the
   story field and **Create tribute** (`POST /organize/tributes` with `person_id`,
-  `photo_ids` and `prompt`; a refused choice answers 422 with its reason). The job then
+  `photo_ids`, `prompt` and `choice`, which marks the photos as the owner's choice so no
+  box checked is refused rather than read as the default 24; a refused choice answers 422
+  and the page shows its reason, Suggest included; Create and Suggest are disabled outside
+  2–24 checked). Create is sent with no history entry and, once accepted, goes up to the
+  grid like × (`history.back()`, so history stays `[grid, leaf]`, §13.1); the grid
+  returned from bfcache refreshes its tributes bar so the job shows. The job then
   shows on the Tributes grid its stage for the person and a percentage, polled from
   `/organize/tributes/progress`, with **Cancel** (`POST /organize/tributes/cancel`).
   With no one to offer, the page points to naming faces on `/people`. A tribute's film,

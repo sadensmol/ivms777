@@ -29,6 +29,7 @@ A person can have several tributes.
 | D6 | The story leads the writing call; funny and birthday-style stays the default tone. | Different tributes for one person need different stories (replaces plan 32 D9). |
 | D7 | 2 to 24 chosen photos, a story of at most 1000 characters, refused with 422 and a reason. | The smallest context and the idea cap (`MAX_IDEA_CHARS`). |
 | D8 | Several tributes per person. | Replaces plan 32 D6. |
+| D9 | The review form posts `choice`; Create is a fetch POST that goes up like ×. | No box checked must not mean the default 24; history stays `[grid, leaf]` (§13.1). |
 
 ## 3. Steps
 
