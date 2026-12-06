@@ -81,6 +81,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("voice_tests", "likeness_error", "TEXT"),
     ("voice_tests", "prompt_example_id", "INTEGER REFERENCES voice_examples(id) ON DELETE SET NULL"),
     ("saved_voices", "person_id", "INTEGER REFERENCES people(id) ON DELETE RESTRICT"),
+    ("people", "relation", "TEXT"),
 )
 
 

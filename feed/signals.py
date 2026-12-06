@@ -6,10 +6,12 @@ a new analysis pass.
 """
 
 import sqlite3
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from embedding.store import read_vectors
-from ingest.people import people_in_photos
+from feed.language import DEFAULT
+from ingest.people import Relation, people_in_photos
 
 # Every dimension the taxonomy produces. The director reads a handful of them; the
 # CONDUCTOR reads all of them, because its job is to put the photograph of the cat under
@@ -82,6 +84,54 @@ class ShotSignal:
             parts.append(f"people={', '.join(self.people)}")
         parts.append("portrait" if is_portrait(self) else "landscape")
         return " · ".join(parts)
+
+
+# How a teller who is "me" says who a person is to them (§11.1). Each phrase holds its own
+# gender, so the Russian reads right: «моя жена», «мой сын».
+_RELATION_PHRASES: dict[str, dict[Relation, str]] = {
+    "en": {
+        Relation.ME: "me", Relation.WIFE: "my wife", Relation.HUSBAND: "my husband",
+        Relation.SON: "my son", Relation.DAUGHTER: "my daughter",
+        Relation.MOTHER: "my mother", Relation.FATHER: "my father",
+        Relation.BROTHER: "my brother", Relation.SISTER: "my sister",
+        Relation.GRANDMOTHER: "my grandmother", Relation.GRANDFATHER: "my grandfather",
+        Relation.GRANDSON: "my grandson", Relation.GRANDDAUGHTER: "my granddaughter",
+        Relation.AUNT: "my aunt", Relation.UNCLE: "my uncle", Relation.NIECE: "my niece",
+        Relation.NEPHEW: "my nephew", Relation.FRIEND: "my friend",
+    },
+    "ru": {
+        Relation.ME: "я", Relation.WIFE: "моя жена", Relation.HUSBAND: "мой муж",
+        Relation.SON: "мой сын", Relation.DAUGHTER: "моя дочь",
+        Relation.MOTHER: "моя мама", Relation.FATHER: "мой папа",
+        Relation.BROTHER: "мой брат", Relation.SISTER: "моя сестра",
+        Relation.GRANDMOTHER: "моя бабушка", Relation.GRANDFATHER: "мой дедушка",
+        Relation.GRANDSON: "мой внук", Relation.GRANDDAUGHTER: "моя внучка",
+        Relation.AUNT: "моя тётя", Relation.UNCLE: "мой дядя",
+        Relation.NIECE: "моя племянница", Relation.NEPHEW: "мой племянник",
+        Relation.FRIEND: "мой друг",
+    },
+}
+
+
+def relation_phrase(relation: Relation, language: str) -> str:
+    """How the teller says who a person is to them: `me`, `my wife` (en); `я`, `моя жена`
+    (ru). Another language reads as en."""
+    return _RELATION_PHRASES.get(language, _RELATION_PHRASES[DEFAULT])[relation]
+
+
+def with_relations(
+    signals: Sequence["ShotSignal"], relations: Mapping[str, Relation], language: str
+) -> list["ShotSignal"]:
+    """The signals with each named person that has a relation written `<name> (<phrase>)`,
+    so a teller who is "me" knows who is who to them (§11.1). Every other field stays."""
+    return [
+        replace(signal, people=tuple(
+            f"{name} ({relation_phrase(relations[name], language)})" if name in relations
+            else name
+            for name in signal.people
+        ))
+        for signal in signals
+    ]
 
 
 def digest(signals: list["ShotSignal"], *, guesses: bool = True) -> str:
