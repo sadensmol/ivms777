@@ -1,0 +1,26 @@
+{# The suggestion region of the tribute review page (design §11): the account's job while it
+   runs (stage, percent, Cancel; it polls itself), its stories as buttons that fill the story
+   field, its failure, or nothing asked yet. Every answer replaces the whole region. #}
+<div id="tribute-stories" class="tribute-stories"
+     {% if job is not none and not job.done %}hx-get="/organize/tributes/suggest/progress"
+     hx-trigger="every 1500ms" hx-swap="outerHTML"{% endif %}>
+  {% if job is not none and not job.done %}
+    <span class="muted">{{ t(stage) }}… {{ job.percent }}%</span>
+    <button type="button" hx-post="/organize/tributes/suggest/cancel"
+            hx-target="#tribute-stories" hx-swap="outerHTML">{{ t("Cancel") }}</button>
+  {% elif job is not none and job.prompts %}
+    <p class="muted">{{ t("Click a story to put it in the field, then change it as you like.") }}</p>
+    {% for story in job.prompts %}
+      <button type="button" class="tribute-story" data-prompt="{{ story }}">{{ story }}</button>
+    {% endfor %}
+    <button type="button" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
+            hx-target="#tribute-stories" hx-swap="outerHTML">{{ t("Suggest again") }}</button>
+  {% elif job is not none %}
+    <p class="error">{{ t("No story ideas could be written. Try again.") }}</p>
+    <button type="button" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
+            hx-target="#tribute-stories" hx-swap="outerHTML">{{ t("Suggest again") }}</button>
+  {% else %}
+    <button type="button" hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
+            hx-target="#tribute-stories" hx-swap="outerHTML">{{ t("Suggest stories") }}</button>
+  {% endif %}
+</div>

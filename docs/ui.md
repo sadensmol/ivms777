@@ -262,7 +262,8 @@ and Esc/backdrop/× just closes it.
     `POST /organize/memories/{id}/delete` (the memory's stored id) through htmx, and the
     answer reloads the page in place (`HX-Refresh`), so the grid keeps its scroll and
     every card gets its new key; without JavaScript the answer is a redirect to the same
-    grid. A deleted tribute's person is offered again in the tribute picker. The button is
+    grid. A deleted tribute's person stays in the tribute picker, like every person with
+    enough photos (a person can have several tributes). The button is
     disabled while Rebuild memories or a Retell runs, and a delete sent meanwhile deletes
     nothing and returns to the grid. An id that is not one of the owner's memories
     answers 404.

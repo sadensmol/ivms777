@@ -160,6 +160,8 @@ def _params(memory: Memory) -> dict[str, object]:
     if memory.person_id is not None:
         params["person_id"] = memory.person_id
         params["person_name"] = memory.person_name
+    if memory.prompt:
+        params["prompt"] = memory.prompt
     return params
 
 
@@ -182,7 +184,13 @@ def tribute_person(conn: sqlite3.Connection, group_id: int) -> tuple[int, str] |
 
 def tribute_prompt(conn: sqlite3.Connection, group_id: int) -> str:
     """The story a tribute was told from, or "" when it has none or is no tribute."""
-    return ""
+    row = conn.execute("SELECT params FROM groups WHERE id = ? AND kind = 'memory'",
+                       (group_id,)).fetchone()
+    params = json.loads(row["params"] or "{}") if row is not None else {}
+    prompt = params.get("prompt")
+    if params.get("kind") != TRIBUTE_KIND or not isinstance(prompt, str):
+        return ""
+    return prompt
 
 
 def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
@@ -277,6 +285,8 @@ def rewrite_memory(conn: sqlite3.Connection, group_id: int, memory: Memory) -> N
     if memory.person_id is not None:
         params["person_id"] = memory.person_id
         params["person_name"] = memory.person_name
+    if memory.prompt:
+        params["prompt"] = memory.prompt
     conn.execute(
         "UPDATE groups SET name = ?, description = ?, params = ?"
         " WHERE id = ? AND kind = 'memory'",
@@ -369,7 +379,8 @@ def read_memories(conn: sqlite3.Connection, owner_id: int) -> list[Memory]:
                                params.get("signature", ""),
                                params.get("kind", "event"),
                                person_id=params.get("person_id"),
-                               person_name=params.get("person_name")))
+                               person_name=params.get("person_name"),
+                               prompt=params.get("prompt") or ""))
     return memories
 
 
