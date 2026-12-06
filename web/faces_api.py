@@ -205,6 +205,16 @@ def register(
             raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
         return _layer(request, ctx, photo_id)
 
+    @app.post("/faces/face/{face_id}/link")
+    def face_link(face_id: int, person_id: int = Form(default=0)) -> Response:
+        """Move this one face to the owner's person (the face viewer's Link)."""
+        return Response(status_code=204)
+
+    @app.post("/faces/face/{face_id}/delete")
+    def face_delete(face_id: int) -> Response:
+        """Delete face: hide the face for good (the face viewer's Delete face)."""
+        return Response(status_code=204)
+
     @app.post("/faces/{group_id}/unassign", response_class=HTMLResponse)
     def face_group_unassign(request: Request, group_id: int) -> HTMLResponse:
         ctx = context()

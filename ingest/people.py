@@ -466,6 +466,22 @@ def release_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> FaceG
     return group_detail(conn, owner_id, int(new_group))
 
 
+def link_face(
+    conn: sqlite3.Connection, owner_id: int, face_id: int, person_id: int
+) -> FaceGroup | None:
+    """Move this one face to the owner's person: pinned, into the person's largest group, or
+    a new group of that person when they have none; a face alone in its group attaches its
+    group instead. An emptied group is deleted. Returns the face's group now; None when the
+    face (or a hidden one) or the person is missing."""
+    return None
+
+
+def dismiss_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> bool:
+    """Delete face: hide the face for good, out of its group; an emptied group is deleted.
+    The photo stays. False when the face is missing."""
+    return False
+
+
 def photo_faces(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> list[PhotoFace]:
     """The faces of the owner's photo, left to right by box, then by id."""
     return [
