@@ -35,6 +35,8 @@ class Memory:
     # A tribute (kind "tribute", §11) is about one person; every other memory has none.
     person_id: int | None = None
     person_name: str | None = None
+    # The owner's story a tribute was told from (§11); "" for every other memory.
+    prompt: str = ""
 
 
 def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
@@ -176,6 +178,11 @@ def tribute_person(conn: sqlite3.Connection, group_id: int) -> tuple[int, str] |
     if params.get("kind") != TRIBUTE_KIND or not isinstance(person_id, int) or not name:
         return None
     return person_id, str(name)
+
+
+def tribute_prompt(conn: sqlite3.Connection, group_id: int) -> str:
+    """The story a tribute was told from, or "" when it has none or is no tribute."""
+    return ""
 
 
 def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:

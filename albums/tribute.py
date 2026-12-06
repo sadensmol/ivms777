@@ -28,6 +28,9 @@ MIN_TRIBUTE_PHOTOS = 2
 CHOOSING = "Choosing the photos"
 WRITING = "Writing the tribute"
 TRANSLATING = "Writing it in Russian"
+SUGGESTING = "Suggesting stories"
+# How many tribute stories the review page is offered (§11).
+SUGGESTED_PROMPTS = 3
 
 # Short, with the tone FIRST: a small model obeys the opening lines and drops the rest
 # (albums/compose.py).
@@ -86,6 +89,28 @@ def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> l
             for index in range(MAX_TRIBUTE_PHOTOS)]
 
 
+def person_tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> list[int]:
+    """Every captioned main photo of the person, oldest first: what the review page
+    offers to choose from."""
+    return []
+
+
+def suggest_tribute_prompts(
+    conn: sqlite3.Connection,
+    client: InferenceClient,
+    model: str,
+    owner_id: int,
+    person: Person,
+    photo_ids: Sequence[int],
+    *,
+    language: str,
+    cancelled: Callable[[], bool] | None = None,
+) -> list[str]:
+    """Up to SUGGESTED_PROMPTS tribute stories about `person` from `photo_ids`, written in
+    `language` by ONE model call. Empty when the call failed, was unusable or cancelled."""
+    return []
+
+
 def tribute_people(conn: sqlite3.Connection, owner_id: int) -> set[int]:
     """The ids of the people who already have a tribute (one per person)."""
     return {
@@ -130,6 +155,7 @@ def compose_tribute(
     signature: str,
     progress: Callable[[str, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    prompt: str = "",
 ) -> Memory | None:
     """Write the tribute about `person` from `photo_ids`.
 

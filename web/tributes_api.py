@@ -13,6 +13,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Annotated
 
 from fastapi import FastAPI, Form, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -37,6 +38,10 @@ TRIBUTES_URL = "/organize?by=tributes"
 CREATE_URL = "/organize/tributes"
 PROGRESS_URL = "/organize/tributes/progress"
 CANCEL_URL = "/organize/tributes/cancel"
+REVIEW_URL = "/organize/tributes/new"
+SUGGEST_URL = "/organize/tributes/suggest"
+SUGGEST_PROGRESS_URL = "/organize/tributes/suggest/progress"
+SUGGEST_CANCEL_URL = "/organize/tributes/suggest/cancel"
 # The stage of a job that waits for another account's tribute to end.
 WAITING = "waiting for another account's tribute"
 
@@ -97,6 +102,11 @@ def register(
 
     app.state.await_tribute = await_tribute
 
+    def await_tribute_suggestions() -> None:
+        return None
+
+    app.state.await_tribute_suggestions = await_tribute_suggestions
+
     def run(job: TributeJob) -> None:
         # ctx.conn is thread-local (§5), so this thread uses its own connection.
         ctx = context()
@@ -138,7 +148,11 @@ def register(
                 app.state.tribute_job = job
 
     @app.post("/organize/tributes")
-    def tribute_create(person_id: int = Form(...)) -> RedirectResponse:
+    def tribute_create(
+        person_id: int = Form(...),
+        photo_ids: Annotated[list[int] | None, Form()] = None,
+        prompt: str | None = Form(default=None),
+    ) -> RedirectResponse:
         ctx = context()
         owner_id = current_owner()
         person = get_person(ctx.conn, owner_id, person_id)
@@ -197,3 +211,23 @@ def register(
             if running is not None and running.owner_id == owner_id:
                 running.cancel.set()
         return RedirectResponse(TRIBUTES_URL, status_code=303)
+
+    @app.get("/organize/tributes/new", response_class=HTMLResponse)
+    def tribute_review(person_id: int) -> HTMLResponse:
+        # The review page of one person (§11, §13): their photos, suggestions, the story.
+        return HTMLResponse("")
+
+    @app.post("/organize/tributes/suggest", response_class=HTMLResponse)
+    def tribute_suggest(
+        person_id: int = Form(...),
+        photo_ids: Annotated[list[int] | None, Form()] = None,
+    ) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.get("/organize/tributes/suggest/progress", response_class=HTMLResponse)
+    def tribute_suggest_progress() -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/organize/tributes/suggest/cancel", response_class=HTMLResponse)
+    def tribute_suggest_cancel() -> HTMLResponse:
+        return HTMLResponse("")
