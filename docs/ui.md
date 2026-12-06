@@ -128,7 +128,11 @@ and Esc/backdrop/× just closes it.
   command line to run next. Cancel returns to `/organize` with its state intact
   (design §13.1).
 - `/library` — infinite-scroll thumbnail grid. Hover shows caption and top tags; an
-  `×N` badge marks photos with exact duplicates. Left sidebar has two filter groups
+  `×N` badge marks photos with exact duplicates. A near-duplicate stack (design §6.3)
+  is one tile with a stack badge that counts its photos; it opens the stack on the
+  photo page (`ctx=stack:<id>`). The toolbar links to **Review stacks (N)**, the
+  `/stacks` page: every stack with its photos, **Make cover**, **Remove from stack**,
+  and the stacking job line (stage, percentage, Cancel, Find stacks again). Left sidebar has two filter groups
   with counts: model-derived tags per dimension, and EXIF facets (camera, lens, ISO
   and aperture ranges, year, time of day, orientation). A sort control offers capture
   date or any numeric facet. Filters and sort **apply on change** — no Apply button —
@@ -274,7 +278,8 @@ and Esc/backdrop/× just closes it.
   characters, unique per owner, case-insensitive) and **Create**; an empty, too long or
   taken name is refused with its reason and nothing is written.
   - Each person is a **card**, a plain `<a href="/people/{id}">` (a full navigation,
-    never boosted — the one grid→leaf push): the name, the names of their voices, and
+    never boosted — the one grid→leaf push): the name, their relation to the owner when
+    set ("Me", "Wife", …; «Это я», «Жена» in Russian), the names of their voices, and
     "N faces". With no person, the grid reads "No people yet."
   - **Faces to name** follows the cards: every face group of the owner with no person
     and at least the minimum number of faces (2 by default, env-overridable in
@@ -288,8 +293,10 @@ and Esc/backdrop/× just closes it.
     answers the cards), `GET /people/{id}` (the person leaf),
     `POST /people/{id}/rename` (form `name`), `POST /people/{id}/nickname` (form
     `nickname`; empty clears it, over 80 characters answers 400 with its reason and changes
-    nothing) and `POST /people/{id}/delete` (409 with its reason while the person owns a
-    voice). A name error answers 400 (empty or too long)
+    nothing), `POST /people/{id}/relation` (form `relation`: empty for none, `me` or a
+    relation; answers the person leaf; a value outside the list is a 400 with its reason
+    and writes nothing) and `POST /people/{id}/delete` (409 with its reason while the
+    person owns a voice). A name error answers 400 (empty or too long)
     or 409 (taken) with its reason. A foreign or unknown id is a 404 on every
     `/people/{id}…` route.
 - `/people/{id}` — one person, the **leaf** of the People grid (design §13.1).
@@ -299,6 +306,12 @@ and Esc/backdrop/× just closes it.
     nickname: a film calls the person by it, else by the first word of the name, never by
     the surname (design §6, §11.1). The field shows the stored nickname, its placeholder is
     the first word of the name, and **Save** posts it; an empty value clears it.
+  - **Who is this to you?** (design §6): the person's relation label when set, then a
+    native `<select>` — "Not set", "Me", Wife, Husband, Son, Daughter, Mother, Father,
+    Brother, Sister, Grandmother, Grandfather, Grandson, Granddaughter, Aunt, Uncle,
+    Niece, Nephew, Friend — and **Save**, a `fetch` POST to `/people/{id}/relation`
+    that swaps the leaf in place. Marking another person "Me" moves it from the person
+    who had it.
   - Then, all in place, with no link to another leaf (design §13.1): the person's
     **Voices** by name, as plain text ("No voices yet." with none), then **Record a
     voice**, a plain `<a href="/voices?person=<id>">` to the Voices grid (a grid, not a
@@ -849,6 +862,22 @@ and Esc/backdrop/× just closes it.
   memory"** answer additionally renders that memory as the **same Organize memory
   card** below the reply; opening a photo from it pages **within the memory**
   (`ctx=chat-memory:<key>`) and closes back to the conversation (§10, §13.1).
+
+- `/shares` — the owner's **Shared links** (design §3.2, §13), opened from **Shared links**
+  in the Organize head. One row per active link: the target title, the kind (memory or
+  album), the expiry (never, or the last valid date, `YYYY-MM-DD`), the link URL in a
+  read-only field, and **Revoke** (`hx-post="/shares/<id>/revoke"`, answered with the
+  rows in place). Every Organize card has a closed **Share…** block — expiry date, **Show
+  people's names** (unchecked), **Create link** — an htmx POST to `/shares` with the
+  album's `fingerprint` (title + photo ids), that shows the linked title and the new URL,
+  or the refusal's reason (409 when the album changed since the page loaded), under the
+  form.
+- `/s/<token>` — the viewer's shared page, with no app shell (`share.html`, `share.css`):
+  title, description, for a memory link a **▶ Play film** button (and one link per other
+  ready language) that opens the film player over the page, then the photo grid.
+  `/s/<token>/photo/<id>` is the leaf: the link title and `N / M`, the detail preview,
+  ‹ / › (`location.replace`) and × (`history.back()`, fallback `/s/<token>`), Esc closes
+  (`share.js`). No nav, no notes, no narration panel, no download.
 
 ## Nav order
 

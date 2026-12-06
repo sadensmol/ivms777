@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from i18n import UserMessage
 from ingest.duplicates import duplicate_group
 from ingest.people import prune_empty_groups
+from ingest.stacks import prune_small_stacks
 from ingest.thumbs import thumb_key
 from storage.base import Storage
 
@@ -126,6 +127,7 @@ def process_photo_removals(
     if pending:
         _prune_empty_memories(conn, owner_id)
         prune_empty_groups(conn, owner_id)
+        prune_small_stacks(conn, owner_id)
     return len(pending)
 
 
@@ -182,6 +184,7 @@ def _delete_folder(
             _delete_photo(conn, originals, derived, photo_id, grid_px, detail_px)
     _prune_empty_memories(conn, owner_id)
     prune_empty_groups(conn, owner_id)
+    prune_small_stacks(conn, owner_id)
 
 
 def _prune_empty_memories(conn: sqlite3.Connection, owner_id: int) -> None:

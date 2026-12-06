@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ person.name }} — {{ t("People") }} — ivms777{% endblock %}
 {% block content %}
+{% from "_relation.html" import relation_labels with context %}
 {# One person: a LEAF of the People grid (design §13, §13.1). Voices, face groups and
    photos are shown in place with no link to another leaf; "Record a voice" is a plain
    link to the Voices GRID with this person preselected, not to a leaf. ×, the "People" link and Esc
@@ -42,6 +43,23 @@
       </details>
       <button class="voices-close people-close" type="button" aria-label="{{ t("Close") }}">×</button>
     </header>
+
+    <section class="person-relation">
+      {% if person.relation %}
+        <p class="person-relation-label">{{ relation_labels[person.relation.value] }}</p>
+      {% endif %}
+      <form class="person-relation-form js-people-form" method="post"
+            action="/people/{{ person.id }}/relation" data-swap="person">
+        <label for="person-relation-select">{{ t("Who is this to you?") }}</label>
+        <select id="person-relation-select" name="relation">
+          <option value="">{{ t("Not set") }}</option>
+          {% for value, label in relation_labels.items() %}
+            <option value="{{ value }}"{% if person.relation and person.relation.value == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit">{{ t("Save") }}</button>
+      </form>
+    </section>
 
     <section class="person-voices">
       <h2>{{ t("Voices") }}</h2>

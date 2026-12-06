@@ -392,12 +392,12 @@ def test_every_sentence_gets_a_photograph():
 
 
 def test_a_photograph_the_matching_call_left_out_stays_out_of_the_film():
-    # GOOD puts sentences 1-3 over photographs 1, 2, 1, and no match call answers. Photographs
-    # take turns (TECH-86): photograph 3 waits, so it is shown before photograph 1 returns.
+    # GOOD puts sentences 1-3 over photographs 1, 2, 1, and the time guard holds 2 for the
+    # third — photograph 3 is never shown.
     edit = direct([sig(1), sig(2), sig(3)])
     story = write_story(FakeClient(GOOD), "gemma", title="T", description="D",
                         edit=edit, language="ru")
-    assert [shot for shot, _ in story.script] == [0, 1, 2]
+    assert [shot for shot, _ in story.script] == [0, 1, 1]
     assert story.narration == PROSE
 
 
@@ -824,7 +824,7 @@ def test_a_card_on_a_returning_passage_stays_on_that_passage():
     payload["cards"] = [{"sentence": 3, "text": "Back again"}]
     story = write_story(FakeClient(json.dumps(payload)), "gemma", title="T",
                         description="D", edit=EDIT, language="ru")
-    assert story.script[2][0] == story.script[0][0]
+    assert story.script[2][0] == story.script[1][0]
     assert story.lines_for(len(story.script)) == ["", "", "Back again"]
 
 
@@ -839,24 +839,22 @@ def test_the_schema_and_prompt_ask_for_a_cards_sentence_and_no_order_or_coverage
 
 
 def test_an_answer_in_the_memorys_order_is_kept_with_no_second_stage_2_call():
-    client = FakeClient(GOOD)                         # photographs [0, 1, 0]
+    client = FakeClient(GOOD)                         # stage 2: photographs [0, 1, 0]
     story = write_story(client, "gemma", title="T", description="D", edit=EDIT,
                         language="ru")
-    assert [photo for photo, _ in story.script] == [0, 1, 0]
+    assert [photo for photo, _ in story.script] == [0, 1, 1]
     assert len(client.staged("dress")) == 1
     assert story.memory_order == "kept"
 
 
 def test_a_sentence_moves_to_the_photograph_it_describes():
     # The film of 2026-11-04: the two cats' sentence was on photograph 3, the one cat.
-    # Each call lists only the waiting photographs, so a reply is a place in that list:
-    # passage 2 sees photographs 2-4, passage 3 sees 2 and 4, passage 4 has one left.
-    told = ["The cat and her.", "The girl.", "Two cats in a basket.", "The blanket."]
-    client = DressClient(dress_answer([0, 2, 2, 1]),
-                         votes=['{"photo": 1}', '{"photo": 2}', '{"photo": 2}'])
+    told = ["The cat and her.", "The girl.", "The blanket.", "The light.",
+            "Two cats in a basket.", "The end."]
+    client = DressClient(dress_answer([0, 2, 1, 3, 2, 3]), votes=votes(0, 2, 1, 3, 3, 3))
     story = dress(client, told=told, edit=direct([sig(i) for i in range(1, 5)]))
-    assert story.script[2] == (3, "Two cats in a basket.")
-    assert story.votes == (0, 2, 3, None)
+    assert story.script[4] == (3, "Two cats in a basket.")
+    assert story.votes == (0, 2, 1, 3, 3, 3)
     assert story.memory_order == "broken"
 
 
@@ -864,15 +862,10 @@ def test_each_passage_is_matched_on_its_own_at_temperature_0():
     client = DressClient(FIRST)
     dress(client, photos=["Two cats.", "A girl.", "One cat."])
     calls = client.staged("match")
-    # Photographs take turns: passage 3 has one waiting photograph and needs no call, and
-    # passage 4 starts a round without the photograph just shown (TECH-86).
-    asked = [TOLD[0], TOLD[1], TOLD[3]]
-    listings = ["1. Two cats.\n2. A girl.\n3. One cat.", "1. A girl.\n2. One cat.",
-                "1. Two cats.\n2. A girl."]
-    assert len(calls) == len(asked)
-    for call, sentence, listing in zip(calls, asked, listings):
+    assert len(calls) == len(TOLD)
+    for call, sentence in zip(calls, TOLD):
         assert [text for text in TOLD if text in call["prompt"]] == [sentence]
-        assert listing in call["prompt"]
+        assert "1. Two cats.\n2. A girl.\n3. One cat." in call["prompt"]
         assert "order" not in call["prompt"].lower()
         assert call["kw"]["temperature"] == 0
         assert call["schema"]["properties"] == {"photo": {"type": "integer"}}
@@ -900,62 +893,54 @@ def test_every_matching_prompt_fits_the_server_and_lists_every_photograph():
     assert prompts
     for prompt in prompts:
         assert len(prompt) / CHARS_PER_TOKEN + RESERVED_TOKENS <= 8192
-    # The first call lists all forty; later ones list only the waiting ones (TECH-86).
-    assert "\n40. A very long" in prompts[0]
+        assert "\n40. A very long" in prompt
 
 
 def test_a_correct_return_stays_with_an_unused_third_photograph():
-    # A return to photograph 1 is not offered while photograph 3 waits (TECH-86): the
-    # second call lists photographs 2 and 3 only, and the third needs no call.
-    client = DressClient(dress_answer([0, 2, 1]), votes=votes(0, 0))
+    client = DressClient(dress_answer([0, 2, 1]), votes=votes(0, 1, 0))
     story = dress(client, told=TOLD[:3])
-    assert [photo for photo, _ in story.script] == [0, 1, 2]
-    assert len(client.staged("match")) == 2
+    assert [photo for photo, _ in story.script] == [0, 1, 1]
     assert story.memory_order == "kept"
 
 
 def test_stage_2s_repeat_stays_with_an_unused_third_photograph():
-    # With no usable vote each passage takes the first waiting photograph, so stage 2's
-    # return to photograph 1 gives way to the waiting photograph 3 (TECH-86).
     story = dress(DressClient(dress_answer([0, 1, 0])), told=TOLD[:3])
-    assert [photo for photo, _ in story.script] == [0, 1, 2]
+    assert [photo for photo, _ in story.script] == [0, 1, 1]
     assert story.votes == (None, None, None)
 
 
 def test_a_photograph_no_sentence_is_about_is_logged(caplog):
     with caplog.at_level("INFO", logger="feed.story"):
-        dress(DressClient(dress_answer([0, 1])), told=TOLD[:2])
+        dress(DressClient(dress_answer([0, 1, 0])), told=TOLD[:3])
     assert "no sentence is about photographs [2]" in caplog.text
 
 
 def test_out_of_order_matches_stay_with_no_further_call():
-    # Replies are places among the waiting photographs: 3 of [0, 1, 2], 1 of [0, 1], then
-    # photograph 1 is the last waiting one, and the new round offers [0, 2].
-    client = DressClient(dress_answer([0, 1, 0, 2]), votes=votes(2, 0, 1))
+    client = DressClient(dress_answer([0, 1, 0, 2]), votes=votes(2, 0, 2, 1))
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [2, 0, 1, 2]
+    assert [photo for photo, _ in story.script] == [0, 0, 2, 2]
     assert [text for _, text in story.script] == TOLD
     assert story.memory_order == "broken"
     assert len(client.staged("dress")) == 1
 
 
 def test_a_match_changes_only_the_photographs():
-    story = dress(DressClient(FIRST, votes=votes(0, 0, 0)))
+    story = dress(DressClient(FIRST, votes=votes(0, 1, 0, 2)))
     assert story == Story(**{**SELECTED,
-                             "script": ((0, TOLD[0]), (1, TOLD[1]), (2, TOLD[2]),
-                                        (0, TOLD[3]))},
-                          votes=(0, 1, None, 0), memory_order="kept")
+                             "script": ((0, TOLD[0]), (1, TOLD[1]), (1, TOLD[2]),
+                                        (2, TOLD[3]))},
+                          votes=(0, 1, 0, 2), memory_order="kept", held=(2,))
 
 
 def test_a_voice_cast_by_the_voice_retry_survives_the_match():
     client = DressClient(
         dress_answer([0, 1, 0, 2]),                              # no voice cast
         dress_answer([2, 0, 2, 1], ["", "aidar", "", ""]),       # cast
-        votes=votes(0, 0, 0),
+        votes=votes(0, 1, 0, 2),
     )
     story = dress(client, notes=VOICE_NOTE, speakers=SPEAKERS)
     assert len(client.staged("dress")) == 2
-    assert [photo for photo, _ in story.script] == [0, 1, 2, 0]
+    assert [photo for photo, _ in story.script] == [0, 1, 1, 2]
     assert story.voices == ("", "aidar", "", "")
 
 
@@ -971,48 +956,41 @@ def test_a_voice_cast_by_the_voice_retry_survives_the_match():
     '{"photo": 1.5}',
 ])
 def test_an_unusable_answer_keeps_stage_2s_photograph_and_the_calls_go_on(unusable):
-    # An unusable answer gives the first waiting photograph (TECH-86) and the calls go on:
-    # passage 2 picks the 2nd of [1, 2], passage 3 has one waiting, passage 4 picks the
-    # 1st of [0, 2].
-    client = DressClient(FIRST, votes=[unusable, *votes(1, 0)])
+    client = DressClient(FIRST, votes=[unusable, *votes(1, 0, 2)])
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [0, 2, 1, 0]
-    assert story.votes == (None, 2, None, 0)
-    assert len(client.staged("match")) == 3
+    assert [photo for photo, _ in story.script] == [1, 1, 1, 2]
+    assert story.votes == (None, 1, 0, 2)
+    assert len(client.staged("match")) == 4
 
 
 def test_a_raised_match_stops_the_calls_and_stage_2_stands_from_there():
     client = DressClient(FIRST, votes=[*votes(1), RuntimeError("the server went away"),
                                        *votes(0, 0)])
     story = dress(client)
-    # From the failure on, each passage takes the first waiting photograph (TECH-86).
-    assert [photo for photo, _ in story.script] == [1, 0, 2, 0]
+    assert [photo for photo, _ in story.script] == [1, 1, 2, 2]
     assert story.votes == (1, None, None, None)
     assert len(client.staged("match")) == 2
 
 
 def test_a_film_with_no_votes_is_stage_2s_film():
-    # With no vote every photograph still takes its turn (TECH-86); the rest is stage 2's.
     story = dress(DressClient(FIRST))
     assert story == Story(**{**SELECTED,
-                             "script": ((0, TOLD[0]), (1, TOLD[1]), (2, TOLD[2]),
-                                        (0, TOLD[3]))},
-                          votes=(None,) * 4, memory_order="kept")
+                             "script": ((0, TOLD[0]), (0, TOLD[1]), (2, TOLD[2]),
+                                        (2, TOLD[3]))},
+                          votes=(None,) * 4, memory_order="broken", held=(0, 3))
 
 
 @pytest.mark.parametrize("answer", ["this is not json", RuntimeError("gone")],
                          ids=["unparsable", "raised"])
 def test_a_vote_replaces_the_even_fallback_and_it_stays_marked(answer):
-    # Replies are places among the waiting photographs (TECH-86): 3 of [0, 1, 2], 2 of
-    # [0, 1], photograph 0 is the last waiting one, then 1 of [1, 2].
-    story = dress(DressClient(answer, votes=votes(2, 1, 0)))
-    assert [photo for photo, _ in story.script] == [2, 1, 0, 1]
+    story = dress(DressClient(answer, votes=votes(2, 1, 0, 0)))
+    assert [photo for photo, _ in story.script] == [0, 0, 0, 0]
     assert story.matched is False
 
 
 def test_no_vote_leaves_the_even_fallback_marked():
     story = dress(DressClient("this is not json"))
-    assert [photo for photo, _ in story.script] == [0, 1, 2, 0]
+    assert [photo for photo, _ in story.script] == [0, 0, 1, 2]
     assert story.matched is False
     assert story.memory_order == "kept"
 
@@ -1034,4 +1012,4 @@ def test_cancel_stops_the_photograph_calls_that_are_left():
 
     assert client.calls == 1
     assert matched.votes == (1, None, None)
-    assert [index for index, _text in matched.script] == [1, 0, 1]
+    assert [index for index, _text in matched.script] == [0, 0, 0]

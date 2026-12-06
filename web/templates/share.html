@@ -1,0 +1,66 @@
+{# The viewer's shared page (design §3.2, §13, §13.1): one memory or one album, outside
+   the app. No app shell, no owner control, and no address outside /s/<token> and
+   /static/. A memory's film plays in an overlay over the page — page state, never a
+   history entry. #}
+<!doctype html>
+<html lang="{{ ui_language }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="referrer" content="same-origin">
+    {% set heading = title if title is not none else (t("Shared memory") if kind == "memory" else t("Shared album")) %}
+    <title>{{ heading }}</title>
+    <link rel="stylesheet" href="/static/share.css?v={{ static_v('share.css') }}">
+    {% if language %}
+      <link rel="stylesheet" href="/static/feed.css?v={{ static_v('feed.css') }}">
+      {# The player's Russian texts (design §13.2). Not `i18n.js`: its language check
+         fetches an owner route, and a shared page fetches nothing outside the link. #}
+      <script id="i18n-catalog" type="application/json">{{ ui_script_catalog | tojson }}</script>
+    {% endif %}
+  </head>
+  <body class="share-body"
+        {% if language %}data-timeline="/s/{{ token }}/timeline.json?lang={{ language }}" data-img="/s/{{ token }}/img/" data-lang="{{ language }}"{% endif %}>
+    <main class="share">
+      <header class="share-head">
+        <h1>{{ heading }}</h1>
+        {% if description %}<p class="share-desc">{{ description }}</p>{% endif %}
+        {% if language %}
+          <p class="share-films">
+            <button class="share-play" id="share-play" type="button">{{ t("▶ Play film") }}</button>
+            {% for code, label in others %}
+              <a class="share-lang" href="/s/{{ token }}?lang={{ code }}">{{ label }}</a>
+            {% endfor %}
+          </p>
+        {% endif %}
+      </header>
+      <div class="share-grid">
+        {% for pid in photo_ids %}
+          <a href="/s/{{ token }}/photo/{{ pid }}"><img src="/s/{{ token }}/img/{{ pid }}" loading="lazy" alt=""></a>
+        {% endfor %}
+      </div>
+    </main>
+    {% if language %}
+      <section class="share-film" id="share-film" hidden>
+        <canvas class="feed-stage" id="stage"></canvas>
+        <p class="feed-text" id="feed-text"></p>
+        <button class="feed-start" id="start" type="button">
+          <span class="feed-start-title">{{ heading }}</span>
+          {% if description %}<span class="feed-start-desc">{{ description }}</span>{% endif %}
+          <span class="feed-start-play">{{ t("▶ Play") }}</span>
+          <span class="feed-start-resume">{{ t("❚❚ Paused — click to resume") }}</span>
+        </button>
+        <button class="share-film-close" id="share-film-close" type="button" aria-label="{{ t("Close") }}">×</button>
+        {% if has_music %}
+          <audio id="music" src="/s/{{ token }}/audio/music?lang={{ language }}" preload="auto"></audio>
+        {% endif %}
+        <audio id="narration" src="/s/{{ token }}/audio/narration?lang={{ language }}" preload="auto"></audio>
+      </section>
+    {% endif %}
+    {# Before the player: share.js gives it the `t()` lookup it calls. #}
+    <script src="/static/share.js?v={{ static_v('share.js') }}" defer></script>
+    {% if language %}
+      <script src="/static/feed-gl.js?v={{ static_v('feed-gl.js') }}" defer></script>
+    {% endif %}
+  </body>
+</html>

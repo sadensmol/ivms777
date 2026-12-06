@@ -20,6 +20,7 @@ from ingest.people import (
     PersonHasVoices,
     PersonNameTaken,
     PersonNotFound,
+    Relation,
     create_person,
     delete_person,
     get_person,
@@ -30,6 +31,7 @@ from ingest.people import (
     person_voices,
     rename_person,
     set_nickname,
+    set_relation,
 )
 from models.catalog import cloning_languages
 from web.accounts_api import current_owner
@@ -38,6 +40,7 @@ from web.translation import translation_context
 from web.voices_api import NOT_AVAILABLE
 
 PERSON_NOT_FOUND = UserMessage("This person does not exist.")
+RELATION_UNKNOWN = UserMessage("Choose who this person is to you from the list.")
 
 
 def refuse_person(error: PersonError) -> HTTPException:
@@ -140,6 +143,24 @@ def register(
         ctx = context()
         try:
             set_nickname(ctx.conn, current_owner(), person_id, nickname)
+        except PersonError as error:
+            raise refuse_person(error) from error
+        return _leaf(request, ctx, person_id)
+
+    @app.post("/people/{person_id}/relation", response_class=HTMLResponse)
+    def person_relation(
+        request: Request, person_id: int, relation: str = Form(default="")
+    ) -> HTMLResponse:
+        ctx = context()
+        owner_id = current_owner()
+        if get_person(ctx.conn, owner_id, person_id) is None:
+            raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
+        try:
+            chosen = Relation(relation) if relation else None
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=RELATION_UNKNOWN) from error
+        try:
+            set_relation(ctx.conn, owner_id, person_id, chosen)
         except PersonError as error:
             raise refuse_person(error) from error
         return _leaf(request, ctx, person_id)

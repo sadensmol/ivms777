@@ -30,6 +30,8 @@ photos (
   caption_vec     BLOB,               -- caption text embedding, for §9 similarity
   embedding_model TEXT,               -- the resolved `image_embed` catalog key (§4.1); NULL = no vector
   exif_json       TEXT,               -- full EXIF as captured, for reference
+  stack_choice    TEXT,               -- the owner's stack choice: NULL | 'cover' | 'removed' (design §6.3)
+  stack_choice_at TEXT,               -- when the owner made it; the latest cover wins
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   UNIQUE(owner_id, content_hash)
@@ -180,8 +182,11 @@ people (
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT,
+  relation   TEXT,  -- who the person is to the owner: 'me', a relation ('wife', 'son', … 'friend'), NULL = none
   UNIQUE(owner_id, name)
 );
+-- At most one "me" per owner.
+CREATE UNIQUE INDEX people_one_me ON people(owner_id) WHERE relation = 'me';
 
 -- A SAVED VOICE (design §6, §11.1): the name the user gave a person's voice. User
 -- data — never a catalog Speaker. Ids use AUTOINCREMENT and are never reused, so a
@@ -452,6 +457,62 @@ faces (
 );
 CREATE INDEX faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX faces_group_id_idx ON faces(group_id);
+-- A private share link (design §3.2, §6): one memory (live) or one album (a snapshot).
+share_links (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: a stale revoke never hits a new link
+  owner_id    INTEGER NOT NULL,
+  token       TEXT NOT NULL UNIQUE,
+  kind        TEXT NOT NULL CHECK (kind IN ('memory', 'album')),
+  group_id    INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL,
+  show_names  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT,                                -- UTC; the first instant the link no longer works
+  CHECK ((kind = 'memory') = (group_id IS NOT NULL))
+);
+CREATE INDEX share_links_owner ON share_links(owner_id, id);
+CREATE INDEX share_links_group ON share_links(group_id);
+-- An album link's photos, in the album's order.
+share_link_photos (
+  link_id  INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  rank     INTEGER NOT NULL,
+  PRIMARY KEY (link_id, photo_id)
+);
+CREATE INDEX share_link_photos_photo ON share_link_photos(photo_id);
+
+-- Near-duplicate stacks (design §6.3): derived by the stacking job, replaced on every run.
+-- A deleted cover takes its stack; the folder-deletion and photo-removal drains delete a
+-- stack left with fewer than two photos.
+stacks (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,                   -- never reused
+  owner_id       INTEGER NOT NULL,
+  cover_photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX stacks_by_owner ON stacks(owner_id);
+stack_photos (
+  stack_id INTEGER NOT NULL REFERENCES stacks(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,  -- one stack per photo
+  PRIMARY KEY (stack_id, photo_id)
+);
+-- The stacking job of one owner: written by the worker that runs it, read by the app
+-- that shows it, cancelled by the app through cancel_requested_at.
+stack_runs (
+  owner_id            INTEGER PRIMARY KEY,
+  state               TEXT NOT NULL,          -- idle | running | cancelled | done
+  stage               TEXT,                   -- Reading photos | Comparing photos | Saving stacks
+  done                INTEGER NOT NULL DEFAULT 0,
+  total               INTEGER NOT NULL DEFAULT 0,
+  signature           TEXT,                   -- the library signature the stored stacks were built from
+  cancelled_signature TEXT,                   -- the signature a cancelled run was built for
+  requested_at        TEXT,                   -- the owner asked for a run (Find stacks again)
+  cancel_requested_at TEXT,                   -- the owner asked the running job to stop
+  started_at          TEXT,
+  finished_at         TEXT,
+  updated_at          TEXT NOT NULL           -- a running row older than 120 s is dead
+);
 
 -- An ACCOUNT (design §3.2): one person who logs in. Its id is the owner_id of every
 -- row it owns, so the first account (id 1) owns the library from before accounts.
@@ -474,7 +535,10 @@ account_sessions (
 CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
 ```
 
-The schema version is 16. Version 15 adds `face_groups` and `faces` and changes no
+The schema version is 17. `share_links` and `share_link_photos` (design §3.2) are new
+tables created by the schema script on every start, so they need no version step.
+Version 17 adds accounts: it moves the model choices (`model_slot.*` in `app_settings`)
+from owner 1 to the app scope. Version 15 adds `face_groups` and `faces` and changes no
 existing table. Version 16 adds `people` and `saved_voices.person_id` (an added column,
 so nullable in SQLite; every write sets it) and moves `face_groups.person_id` from
 `saved_voices` to `people`. Its migration is additive and idempotent (design §6): every
@@ -484,8 +548,12 @@ that voice's person. A `face_groups` table that still links to `saved_voices` (`
 foreign_key_list`) is rebuilt with `faces` in the migration transaction — create the new
 tables, copy every row and id, drop the old ones, rename, recreate the indexes — because
 SQLite cannot change a foreign key in place, and a plain drop of `face_groups` would
-clear every face's group. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
-request (design §13).
+clear every face's group. `people.relation` is an added column, ensured on every migrate
+without a version change (design §6): an existing person gets NULL, and the schema
+script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
+request (design §13). The stack tables and the two `photos.stack_choice*` columns came
+later without a version change: every migrate creates missing tables and adds missing
+columns, so an older database gains them with no data moved.
 
 Plus an FTS5 virtual table `photo_fts(caption, tags_text)`, its rows keyed by
 `photos.id` and refreshed by the taxonomy and caption stages. Because `tags_text`
