@@ -18,6 +18,9 @@ dependencies = [
     "reverse-geocoder>=1.5.1",
     "pycountry>=26.2.16",
     "psutil>=7.2.2",
+    # The ffmpeg binary that joins a generated video's clips (design §11.2), shipped in
+    # the wheel so no image or host needs a system package. Not an AI library.
+    "imageio-ffmpeg>=0.6.0",
 ]
 
 # The `models` service is the only process that loads torch/transformers
@@ -67,6 +70,10 @@ models = [
     # TRIAL ONLY (design §4.1): the second Jetson voice-copy candidate, removed with its
     # override below when it loses the board trial.
     "qwen-tts==0.1.1",
+    # The video model (design §4.1, §11.2): LTX-Video through `diffusers`, mac/cloud only.
+    # `sentencepiece` is its T5 tokenizer.
+    "diffusers>=0.33.0",
+    "sentencepiece>=0.2.0",
 ]
 
 [dependency-groups]

@@ -460,7 +460,37 @@ account_sessions (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
+
+-- A video the app MADE from a memory's film (design §6, §11.2), one row per attempt.
+-- Never `photos`: no ingest stage, search, organizer or plan reads it. `group_id` is
+-- not a foreign key: a video outlives its memory and its film. Only `ready` rows are
+-- library items; one memory and language keeps at most one.
+videos (
+  id             INTEGER PRIMARY KEY,
+  owner_id       INTEGER NOT NULL,
+  group_id       INTEGER,
+  language       TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  generated      INTEGER NOT NULL DEFAULT 1 CHECK (generated IN (0, 1)),
+  status         TEXT NOT NULL CHECK (status IN ('running', 'ready', 'failed')),
+  error          TEXT,
+  storage_key    TEXT,              -- the MP4 in data_dir/videos
+  poster_key     TEXT,              -- its JPEG poster in data_dir/videos
+  seconds        REAL NOT NULL DEFAULT 0,
+  width          INTEGER NOT NULL DEFAULT 0,
+  height         INTEGER NOT NULL DEFAULT 0,
+  bytes          INTEGER NOT NULL DEFAULT 0,
+  model          TEXT,
+  decisions_json TEXT,              -- seed, prompts per shot and their source, clip plan
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
+);
+CREATE INDEX videos_by_owner ON videos(owner_id, status, created_at);
+CREATE INDEX videos_by_film ON videos(owner_id, group_id, language);
 ```
+
+`videos` is a new table and needs no schema version: the schema script creates it on the
+next start (`CREATE TABLE IF NOT EXISTS`).
 
 The schema version is 16. Version 15 adds `face_groups` and `faces` and changes no
 existing table. Version 16 adds `people` and `saved_voices.person_id` (an added column,

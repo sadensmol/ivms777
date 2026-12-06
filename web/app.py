@@ -16,6 +16,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     JSONResponse,
     RedirectResponse,
@@ -101,6 +102,13 @@ from feed.saved_voices import (
     set_narrator,
 )
 from feed.store import FilmState, film_narrator, film_states, read_presentation
+from feed.video import VideoFailed, VideoStorage, build_video
+from feed.video_store import (
+    film_video,
+    latest_attempt,
+    list_ready_videos,
+    read_video,
+)
 from feed.voice import offered, resolve
 from i18n import UserMessage, get_ui_language, job_stage_line, set_ui_language, translate
 from inference.prompts import (
@@ -125,7 +133,7 @@ from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
 from models import catalog as model_catalog
 from models import slots as model_slots
-from models.catalog import cloning_entry_for
+from models.catalog import cloning_entry_for, video_model_for
 from models.resources import snapshot
 from search import signals
 from search.dates import date_where
@@ -328,6 +336,8 @@ def _order_clause(sort: str | None) -> tuple[str, list]:
 # How many photos the similar strip holds. Anything the STRICT gates did not
 # admit lives behind "Show more" (§9), never mixed in with the real matches.
 SIMILAR_K = 12
+# Why Make video is not offered, and why a direct request is refused (§11.2).
+NO_VIDEO_MODEL = "This device has no video model, so it cannot make a video of this film."
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -421,6 +431,9 @@ def create_app(settings: Settings) -> FastAPI:
     # memories rebuild — it is the same kind of long, model-bound background work.
     # `feed_building` holds the album key being prepared, or None.
     app.state.feed_building = None
+    # What `feed_building` makes: "film", or "video" — a ready film's video (§11.2). One
+    # slot holds both, so two GPU-heavy jobs never run at once.
+    app.state.feed_kind = "film"
     app.state.feed_build_thread = None
     # `{"stage": str, "fraction": float}` for the bar, and a flag the Cancel button
     # sets — the job checks it between stages (§11.1).
@@ -431,14 +444,15 @@ def create_app(settings: Settings) -> FastAPI:
     # A single boolean could not do that: the next build reset it to False and the
     # orphan then saved on top.
     app.state.feed_run = 0
-    # At most ONE film waits behind the running one; a second Regenerate replaces it.
+    # At most ONE job waits behind the running one; a second Regenerate replaces it.
     app.state.feed_queued = None
+    app.state.feed_queued_kind = "film"
     # The accounts of `feed_building` and `feed_queued` (§3.2). Each is read only while
     # its film is set: progress, Cancel and "being made" show only for that account.
     app.state.feed_owner = settings.owner_id
     app.state.feed_queued_owner = settings.owner_id
-    # Films of further accounts that wait behind `feed_queued`, as (owner, key,
-    # language): one per account, in the order asked. Each one gets its turn; no
+    # Jobs of further accounts that wait behind `feed_queued`, as (owner, key,
+    # language, kind): one per account, in the order asked. Each one gets its turn; no
     # account's request drops another account's waiting film (§3.2).
     app.state.feed_waiting = []
     # True from a film's start until its thread hands over or ends — also while a
@@ -964,9 +978,9 @@ def create_app(settings: Settings) -> FastAPI:
         for code in LANGUAGES:
             name = language_label(language, code)
             state = states.get(code)
-            if _film_building_here(key, code):
+            if _building_here(key, code, "film"):
                 label, text = translate(language, "Open {language} film", language=name), translate(language, "being made…")
-            elif _film_queued_here(key, code):
+            elif _queued_here(key, code, "film"):
                 label, text = translate(language, "Open {language} film", language=name), translate(language, "waiting to be made…")
             elif state is not None and state.ready:
                 label = translate(language, "▶ Play {language} film", language=name)
@@ -999,7 +1013,7 @@ def create_app(settings: Settings) -> FastAPI:
             "group_id": group_id,
             "rows": rows,
             "retell": retell,
-            "polling": any(_film_building_here(key, code) or _film_queued_here(key, code)
+            "polling": any(_building_here(key, code, "film") or _queued_here(key, code, "film")
                            for code in LANGUAGES),
         }
 
@@ -1235,8 +1249,8 @@ def create_app(settings: Settings) -> FastAPI:
         # this film is running or queued, the page shows progress and stops showing
         # the old film, even though the old row still exists until the new one
         # replaces it.
-        building = _film_building_here(key, language)
-        queued = _film_queued_here(key, language)
+        building = _building_here(key, language, "film")
+        queued = _queued_here(key, language, "film")
         states = film_states(ctx.conn, group_id)
         ready = (presentation is not None and presentation.status == "ready"
                  and presentation.narration_key is not None
@@ -1255,8 +1269,8 @@ def create_app(settings: Settings) -> FastAPI:
                 "languages": [
                     (code, LANGUAGE_DISPLAY[code],
                      code in states and states[code].ready
-                     and not _film_building_here(key, code)
-                     and not _film_queued_here(key, code))
+                     and not _building_here(key, code, "film")
+                     and not _queued_here(key, code, "film"))
                     for code in LANGUAGES
                 ],
                 "language_name": language_name(language),
@@ -1316,6 +1330,8 @@ def create_app(settings: Settings) -> FastAPI:
                 # explains itself instead of looking broken.
                 "missing": (presentation.error
                             if presentation and presentation.status == "ready" else None),
+                # Make video on a ready film, and what became of the last one (§11.2).
+                "video": _film_video(group_id, key, language) if ready else None,
                 # Why the last run produced no film at all. Shown on the prepare card,
                 # immediately, so a failure is never mistaken for "not prepared yet".
                 "failed": (
@@ -1594,7 +1610,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         group_id = _memory_group(key)
         language = _language(lang)
-        if _film_building_here(key, language) or _film_queued_here(key, language):
+        if _building_here(key, language, "film") or _queued_here(key, language, "film"):
             return JSONResponse(
                 {"error": "building",
                  "message": translate(ui_language(),
@@ -1774,66 +1790,78 @@ def create_app(settings: Settings) -> FastAPI:
             _store_narrator(group_id, language, narrator)
         if idea is not None:
             set_idea(context().conn, group_id, idea)
-        owner_id = current_owner()
-        with app.state.jobs_lock:
-            building = app.state.feed_building
-            if building is None and not app.state.feed_slot_busy:
-                _start_film(key, language, owner_id)
-                return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
-            # One film at a time per process (§3.2). Rather than a dead end — "wait, or
-            # go cancel it somewhere else" — QUEUE this one: the finishing thread starts
-            # it. A cancelled film still finishing its model call holds the slot too.
-            _queue_film(owner_id, key, language)
-            if building is None or app.state.feed_owner != owner_id:
-                # Another account's film, or a cancelled one finishing: wait behind
-                # it and never cancel it (§3.2).
-                return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
-            app.state.feed_run += 1        # stop our own running one; ours is queued
+        building = _request_job(key, language, current_owner(), "film")
+        if building is None:
+            return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
         busy_key, busy_language = building
         return RedirectResponse(
             f"/feed/{key}?lang={language}&busy={busy_key}:{busy_language}",
             status_code=303,
         )
 
-    def _film_building_here(key: str, language: str) -> bool:
+    def _request_job(key: str, language: str, owner_id: int,
+                     kind: str) -> tuple[str, str] | None:
+        """Start a film or a video now, or queue it (§3.2). Returns the account's own job
+        this one stops first, or None."""
+        with app.state.jobs_lock:
+            building = app.state.feed_building
+            if building is None and not app.state.feed_slot_busy:
+                _start_film(key, language, owner_id, kind)
+                return None
+            # One job at a time per process, a film or a video (§3.2). Rather than a dead
+            # end — "wait, or go cancel it somewhere else" — QUEUE this one: the finishing
+            # thread starts it. A cancelled job still finishing its model call holds the
+            # slot too.
+            _queue_film(owner_id, key, language, kind)
+            if building is None or app.state.feed_owner != owner_id:
+                # Another account's job, or a cancelled one finishing: wait behind
+                # it and never cancel it (§3.2).
+                return None
+            app.state.feed_run += 1        # stop our own running one; ours is queued
+        return building
+
+    def _building_here(key: str, language: str, kind: str) -> bool:
         return app.state.feed_building == (key, language) \
-            and app.state.feed_owner == current_owner()
+            and app.state.feed_kind == kind and app.state.feed_owner == current_owner()
 
-    def _film_queued_here(key: str, language: str) -> bool:
+    def _queued_here(key: str, language: str, kind: str) -> bool:
         owner_id = current_owner()
-        return (app.state.feed_queued == (key, language)
+        return (app.state.feed_queued == (key, language) and app.state.feed_queued_kind == kind
                 and app.state.feed_queued_owner == owner_id) \
-            or (owner_id, key, language) in app.state.feed_waiting
+            or (owner_id, key, language, kind) in app.state.feed_waiting
 
-    def _queue_film(owner_id: int, key: str, language: str) -> None:
-        """Hold one waiting film per account (call under `jobs_lock`). A new request
-        replaces only the account's own waiting film, in its place in the line."""
+    def _queue_film(owner_id: int, key: str, language: str, kind: str) -> None:
+        """Hold one waiting job per account (call under `jobs_lock`). A new request
+        replaces only the account's own waiting job, in its place in the line."""
         if app.state.feed_queued is None or app.state.feed_queued_owner == owner_id:
             app.state.feed_queued = (key, language)
+            app.state.feed_queued_kind = kind
             app.state.feed_queued_owner = owner_id
             return
         waiting = app.state.feed_waiting
-        for index, (waiting_owner, _, _) in enumerate(waiting):
+        for index, (waiting_owner, _, _, _) in enumerate(waiting):
             if waiting_owner == owner_id:
-                waiting[index] = (owner_id, key, language)
+                waiting[index] = (owner_id, key, language, kind)
                 return
-        waiting.append((owner_id, key, language))
+        waiting.append((owner_id, key, language, kind))
 
-    def _take_queued_film() -> tuple[str, str, int] | None:
-        """Remove the next waiting film and move the line up (call under
-        `jobs_lock`). Returns (key, language, owner) or None."""
+    def _take_queued_film() -> tuple[str, str, int, str] | None:
+        """Remove the next waiting job and move the line up (call under
+        `jobs_lock`). Returns (key, language, owner, kind) or None."""
         queued, owner_id = app.state.feed_queued, app.state.feed_queued_owner
+        kind = app.state.feed_queued_kind
         app.state.feed_queued = None
         if app.state.feed_waiting:
-            next_owner, next_key, next_language = app.state.feed_waiting.pop(0)
+            next_owner, next_key, next_language, next_kind = app.state.feed_waiting.pop(0)
             app.state.feed_queued = (next_key, next_language)
+            app.state.feed_queued_kind = next_kind
             app.state.feed_queued_owner = next_owner
-        return None if queued is None else (*queued, owner_id)
+        return None if queued is None else (*queued, owner_id, kind)
 
-    def _start_film(key: str, language: str, owner_id: int) -> bool:
-        """Begin one film on a daemon thread, and hand off to a queued one on the way
-        out so a Regenerate pressed during a build is honoured without the request
-        ever blocking. `owner_id` is explicit: the hand-off runs on the finishing
+    def _start_film(key: str, language: str, owner_id: int, kind: str = "film") -> bool:
+        """Begin one film — or, with `kind="video"`, one film's video (§11.2) — on a daemon
+        thread, and hand off to a queued one on the way out so a Regenerate pressed during
+        a build is honoured without the request ever blocking. `owner_id` is explicit: the hand-off runs on the finishing
         thread, which has no request. Call under `jobs_lock`. False when no film
         started — the memory is gone, or a step of the start failed (logged) — and then
         the slot and the page are as they were, so the caller moves on (§3.2)."""
@@ -1850,6 +1878,7 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.feed_run += 1
         run_id = app.state.feed_run
         app.state.feed_building = (key, language)
+        app.state.feed_kind = kind
         app.state.feed_owner = owner_id
         app.state.feed_progress = {"stage": "starting", "fraction": 0.0}
 
@@ -1861,6 +1890,13 @@ def create_app(settings: Settings) -> FastAPI:
             # ctx.conn is thread-local (§5), so this daemon thread opens its own
             # connection. Generation goes through the models service conveyor.
             try:
+                if kind == "video":
+                    build_video(ctx.conn, client, VideoStorage(
+                        audio=ctx.audio, originals=ctx.originals, derived=ctx.derived,
+                        videos=ctx.videos), owner_id, group_id, language=language,
+                        planner_model=model, progress=on_progress,
+                        cancelled=lambda: app.state.feed_run != run_id)
+                    return
                 # A memory built before it had text in this language gets it now, once:
                 # the film page shows the title and description in the film's language
                 # (§11, §13.2).
@@ -1877,13 +1913,13 @@ def create_app(settings: Settings) -> FastAPI:
                                    voices=ctx.voices, voice_lock=app.state.voice_calls,
                                    profile=ctx.settings.profile)
             except Cancelled:
-                logger.info("film for %s (%s) cancelled", key, language)
-            except NarrationFailed as exc:
+                logger.info("%s for %s (%s) cancelled", kind, key, language)
+            except (NarrationFailed, VideoFailed) as exc:
                 # Already recorded as a `failed` row with this reason — the page reads
                 # it from there, so nothing more is needed than not crashing.
-                logger.error("film for %s (%s) failed: %s", key, language, exc)
-            except Exception:  # a failed film must never kill the app
-                logger.exception("preparing the film for %s (%s) failed", key, language)
+                logger.error("%s for %s (%s) failed: %s", kind, key, language, exc)
+            except Exception:  # a failed job must never kill the app
+                logger.exception("making the %s for %s (%s) failed", kind, key, language)
             finally:
                 # A stale orphan must not touch state a newer build owns...
                 if app.state.feed_run == run_id:
@@ -1929,17 +1965,27 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/feed/{key}/prepare/progress", response_class=HTMLResponse)
     def feed_progress(key: str, lang: str | None = None) -> HTMLResponse:
+        return _job_progress(key, _language(lang), "film")
+
+    def _job_progress(key: str, language: str, kind: str) -> HTMLResponse:
         # Polled by HTMX while the job runs. It reports the STAGE and a percentage,
         # because "composing the music" is minutes long and a static sentence is
         # indistinguishable from a hung process (§11.1).
-        language = _language(lang)
-        if not _film_building_here(key, language) and not _film_queued_here(key, language):
+        if not _building_here(key, language, kind) and not _queued_here(key, language, kind):
             return HTMLResponse("", headers={"HX-Refresh": "true"})
-        # Queued behind another film: say so and keep polling, rather than reloading
+        # Escaped, and `percent` is coerced to an int, because this fragment is built
+        # by hand rather than rendered through Jinja's autoescaping. `key` only gets
+        # here when it matches `feed_building` — which `_memory_group` validated — but
+        # that is a guard in another function, and this must not depend on it.
+        safe_key = html.escape(key, quote=True)
+        safe_language = html.escape(language, quote=True)
+        base = f"/feed/{safe_key}/prepare" if kind == "film" else f"/feed/{safe_key}/video"
+        cancel = f"/feed/{safe_key}/cancel" if kind == "film" else f"/feed/{safe_key}/video/cancel"
+        ui = ui_language()
+        # Queued behind another job: say so and keep polling, rather than reloading
         # the page in a loop until our turn comes.
-        if _film_queued_here(key, language):
+        if _queued_here(key, language, kind):
             other = app.state.feed_building
-            ui = ui_language()
             if other is not None and app.state.feed_owner != current_owner():
                 waiting = translate(ui, "another account's film")
             else:
@@ -1947,83 +1993,155 @@ def create_app(settings: Settings) -> FastAPI:
                            else translate(ui, "another film"))
             line = html.escape(translate(ui, "waiting for {film} to stop…", film=waiting))
             return HTMLResponse(
-                f'<div class="feed-progress" hx-get="/feed/{html.escape(key, quote=True)}'
-                f'/prepare/progress?lang={html.escape(language, quote=True)}"'
+                f'<div class="feed-progress" hx-get="{base}/progress?lang={safe_language}"'
                 f' hx-trigger="every 1s" hx-swap="outerHTML">'
                 f'<div class="feed-bar"><span style="width: 0%"></span></div>'
                 f'<p class="feed-step">{line}</p></div>'
             )
         state = app.state.feed_progress or {}
-        # Escaped, and `percent` is coerced to an int, because this fragment is built
-        # by hand rather than rendered through Jinja's autoescaping. `key` only gets
-        # here when it matches `feed_building` — which `_memory_group` validated — but
-        # that is a guard in another function, and this must not depend on it.
-        safe_key = html.escape(key, quote=True)
-        ui = ui_language()
         stage = html.escape(job_stage_line(ui, str(state.get("stage", "starting"))))
         percent = max(0, min(100, int(100 * float(state.get("fraction", 0.0)))))
         return HTMLResponse(
-            f'<div class="feed-progress" hx-get="/feed/{safe_key}/prepare/progress'
-            f'?lang={html.escape(language, quote=True)}"'
+            f'<div class="feed-progress" hx-get="{base}/progress?lang={safe_language}"'
             f' hx-trigger="every 1s" hx-swap="outerHTML">'
             f'<div class="feed-bar"><span style="width: {percent}%"></span></div>'
             f'<p class="feed-step">{stage} · {percent}%</p>'
-            f'<form method="post" action="/feed/{safe_key}/cancel">'
-            f'<input type="hidden" name="lang" value="{html.escape(language, quote=True)}">'
+            f'<form method="post" action="{cancel}">'
+            f'<input type="hidden" name="lang" value="{safe_language}">'
             f'<button class="feed-cancel" type="submit">{html.escape(translate(ui, "Cancel"))}'
             '</button></form></div>'
         )
 
     @app.post("/feed/{key}/cancel")
     def feed_cancel(key: str, lang: str = Form(default="")) -> RedirectResponse:
+        _cancel_job(current_owner(), "film")
+        return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
+
+    def _cancel_job(owner_id: int, kind: str) -> None:
         # Release the USER immediately. The worker thread cannot be interrupted inside
         # a multi-minute model call, so cancelling used to appear to do nothing until
         # that call returned. Bumping the run id both makes the thread stop at its next
         # stage AND marks it stale, so whatever it was making is discarded rather than
         # saved. The UI is free at once; the GPU finishes its current call in the
         # background and throws the result away.
-        owner_id = current_owner()
         with app.state.jobs_lock:
-            # Only this account's own film: another account's runs on (§3.2).
-            if app.state.feed_building is not None and app.state.feed_owner == owner_id:
+            # Only this account's own job of this kind: another account's runs on (§3.2).
+            if (app.state.feed_building is not None and app.state.feed_owner == owner_id
+                    and app.state.feed_kind == kind):
                 app.state.feed_run += 1
                 app.state.feed_building = None
                 app.state.feed_progress = {}
             app.state.feed_waiting = [
-                film for film in app.state.feed_waiting if film[0] != owner_id
+                job for job in app.state.feed_waiting if job[0] != owner_id or job[3] != kind
             ]
-            if app.state.feed_queued is not None and app.state.feed_queued_owner == owner_id:
+            if (app.state.feed_queued is not None and app.state.feed_queued_owner == owner_id
+                    and app.state.feed_queued_kind == kind):
                 _take_queued_film()
-        return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
 
     # --- generated videos (design §11.2, §13) -----------------------------------
     @app.post("/feed/{key}/video")
     def feed_video(key: str, lang: str = Form(default="")) -> RedirectResponse:
-        # Make video on a ready film: a job in the one generation slot (§3.2).
-        return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
+        """Make video on a ready film: a job in the one generation slot (§3.2, §11.2)."""
+        ctx = context()
+        language = _language(lang)
+        group_id = _memory_group(key)
+        if video_model_for(ctx.settings.profile) is None:
+            raise HTTPException(status_code=409, detail=UserMessage(NO_VIDEO_MODEL))
+        presentation = read_presentation(ctx.conn, group_id, language)
+        if (presentation is None or presentation.status != "ready"
+                or presentation.narration_key is None):
+            raise HTTPException(status_code=409, detail=UserMessage(
+                "This film is not ready. Prepare it first, then make its video."))
+        _request_job(key, language, current_owner(), "video")
+        return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
 
     @app.get("/feed/{key}/video/progress", response_class=HTMLResponse)
     def feed_video_progress(key: str, lang: str | None = None) -> HTMLResponse:
-        return HTMLResponse("")
+        return _job_progress(key, _language(lang), "video")
 
     @app.post("/feed/{key}/video/cancel")
     def feed_video_cancel(key: str, lang: str = Form(default="")) -> RedirectResponse:
+        _cancel_job(current_owner(), "video")
         return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
+
+    def _film_video(group_id: int, key: str, language: str) -> dict:
+        """The video part of a ready film's page (§11.2): whether this device has a video
+        model, the job of this film, the last attempt's failure, and its ready video."""
+        ctx = context()
+        owner_id = current_owner()
+        making = _building_here(key, language, "video") or _queued_here(key, language, "video")
+        attempt = latest_attempt(ctx.conn, owner_id, group_id, language)
+        problem = None
+        if attempt is not None and not making:
+            if attempt.status == "failed":
+                problem = attempt.error
+            elif attempt.status == "running" and not app.state.feed_slot_busy:
+                problem = translate(ui_language(), "The last video run was interrupted before "
+                                    "it finished — the app restarted. Nothing was saved. Make "
+                                    "it again.")
+        return {"offered": video_model_for(ctx.settings.profile) is not None,
+                "making": making, "problem": problem,
+                "ready": film_video(ctx.conn, owner_id, group_id, language) is not None}
+
+    def _video_row(video_id: int):
+        video = read_video(context().conn, current_owner(), video_id)
+        if video is None or video.status != "ready" or not video.storage_key:
+            raise HTTPException(status_code=404)
+        return video
+
+    def _video_card(video, ui: str) -> dict:
+        minutes, seconds = divmod(round(video.seconds), 60)
+        return {"id": video.id, "title": video.title, "generated": video.generated,
+                "language": language_label(ui, video.language),
+                "length": f"{minutes}:{seconds:02d}", "created": video.created_at[:10]}
 
     @app.get("/library/videos", response_class=HTMLResponse)
     def library_videos(request: Request) -> HTMLResponse:
         # The Generated videos grid: the owner's ready videos, newest first (§13.1).
-        return HTMLResponse("")
+        ui = ui_language()
+        videos = list_ready_videos(context().conn, current_owner())
+        return templates.TemplateResponse(
+            request, "library_videos.html",
+            {"videos": [_video_card(video, ui) for video in videos]})
 
     @app.get("/video/{video_id}", response_class=HTMLResponse)
     def video_page(request: Request, video_id: int) -> HTMLResponse:
-        # A leaf one level under the Generated videos grid (`ctx=videos`, §13.1).
-        return HTMLResponse("")
+        # A leaf one level under the Generated videos grid (`ctx=videos`, §13.1): prev and
+        # next move only inside that grid's order.
+        video = _video_row(video_id)
+        ids = [listed.id for listed in list_ready_videos(context().conn, current_owner())]
+        index = ids.index(video.id)
+        return templates.TemplateResponse(request, "video.html", {
+            "video": _video_card(video, ui_language()),
+            "position": index + 1, "count": len(ids),
+            "prev_id": ids[index - 1] if index > 0 else None,
+            "next_id": ids[index + 1] if index + 1 < len(ids) else None,
+        })
 
     @app.get("/video/{video_id}/file")
     def video_file(request: Request, video_id: int, download: int = 0) -> Response:
         # The MP4, with byte ranges for seeking; `download=1` saves it as an attachment.
-        return Response(b"", media_type="video/mp4")
+        video = _video_row(video_id)
+        path = context().videos.local_path(video.storage_key)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404)
+        if download:
+            return FileResponse(path, media_type="video/mp4",
+                                filename=f"{_file_name(video.title)}.mp4")
+        return FileResponse(path, media_type="video/mp4")
+
+    def _file_name(title: str) -> str:
+        """A download name from the video's title: letters, digits, spaces and dashes."""
+        cleaned = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip()
+        return cleaned[:80] or "video"
+
+    @app.get("/video/{video_id}/poster")
+    def video_poster(video_id: int) -> Response:
+        video = _video_row(video_id)
+        store = context().videos
+        if not video.poster_key or not store.exists(video.poster_key):
+            raise HTTPException(status_code=404)
+        return Response(store.read(video.poster_key), media_type="image/jpeg")
 
     @app.get("/thumb/{photo_id}")
     def thumb(photo_id: int, size: str = "grid") -> Response:

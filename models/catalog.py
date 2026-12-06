@@ -648,12 +648,35 @@ def face_model_for(profile: str) -> ModelEntry | None:
 
 
 # No slot and no user choice: it animates one photograph into a short clip for a
-# generated video (§11.2). Offered only where it fits the profile budget.
-VIDEO_MODELS: tuple[ModelEntry, ...] = ()
+# generated video (§11.2). Offered only where it fits the profile budget: the jetson's
+# 5000 MB cannot hold the T5 text encoder alone, and §3.1 forbids CPU offload.
+VIDEO_MODELS: tuple[ModelEntry, ...] = (
+    ModelEntry(
+        key="ltxv-2b-0.9.6-distilled", slot="video",
+        display="LTX-Video 2B 0.9.6 distilled · video clips",
+        source=HfSource("Lightricks/LTX-Video",
+                        revision="8984fa25007f376c1a299016d0957a37a2f797bb"),
+        files=("model_index.json", "scheduler/*", "tokenizer/*", "text_encoder/*",
+               "ltxv-2b-0.9.6-distilled-04-25.safetensors",
+               "LTX-Video-Open-Weights-License-0.X.txt"),
+        size_mb=24220, cost_mb=18000, cost_measured=False,
+        profiles=("mac", "cloud"),
+        note="Animates one photograph into a clip of a few seconds, steered by a text "
+             "prompt (§4.1, §8.1, §11.2): the 2B distilled transformer and VAE from one "
+             "file, 8 sampling steps, no guidance, and the repo's T5-XXL text encoder in "
+             "bfloat16. LICENCE: LTXV Open Weights License 0.X (free below its revenue "
+             "threshold; read it before any commercial use). The cost is an ESTIMATE: T5 "
+             "about 9.5 GB + transformer about 4 GB + VAE + activations. Measure it and pin "
+             "it with IVMS777_MODEL_COST_MB {\"video\": ...}.",
+    ),
+)
 
 
 def video_model_for(profile: str) -> ModelEntry | None:
     """The `VIDEO_MODELS` entry offered on `profile`, or None (§4.1, §11.2)."""
+    for entry in VIDEO_MODELS:
+        if profile in entry.profiles:
+            return entry
     return None
 
 

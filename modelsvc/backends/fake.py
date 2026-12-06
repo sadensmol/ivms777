@@ -8,12 +8,15 @@ different inputs (almost) never collide — reproducible offline, no model.
 """
 
 import hashlib
+import io
 import itertools
 import math
 from collections.abc import Iterator
 
 import numpy as np
+from PIL import Image, UnidentifiedImageError
 
+from animation.ltx_video import FPS, encode_mp4, frame_count, png
 from audio.speaker_embed import PIPELINE, clip_samples
 from audio.whisper_asr import RATE_IN, take_samples
 from modelsvc.backends.base import (
@@ -25,11 +28,15 @@ from modelsvc.backends.base import (
     SpeakerEmbedRefused,
     TranscribeNotOffered,
     TranscribeRefused,
+    VideoInputRefused,
+    VideoNotOffered,
 )
 from modelsvc.voice_bakes import BakeNotOffered, BakeRunning
 from storage.wav import encode_wav
 
 _DIM = 16
+# The fake clip's width: small, so a test's clips encode in milliseconds.
+VIDEO_WIDTH = 64
 # Stable Audio Open 1.0's ceiling (design §11.1). The fake clamps to the same figure
 # so a caller that asks for too much fails the same way here as on a real board.
 MUSIC_MAX_SECONDS = 47.0
@@ -323,8 +330,21 @@ class FakeBackend:
 
     def video_clip(self, image: bytes, prompt: str, seconds: float,
                    seed: int | None = None) -> dict:
-        return {"video": b"", "last_frame": b"", "seconds": 0.0, "fps": 0,
-                "width": 0, "height": 0, "model": ""}
+        """The photograph held still for the clip's frames: a real MP4, no model."""
+        if self._catalog.video_model_for(self._profile) is None:
+            raise VideoNotOffered("there is no video model on this device")
+        if seconds <= 0:
+            raise VideoInputRefused("a clip needs a positive length")
+        try:
+            picture = Image.open(io.BytesIO(image)).convert("RGB")
+        except (UnidentifiedImageError, OSError) as exc:
+            raise VideoInputRefused(f"the image cannot be read: {exc}") from exc
+        height = max(2, round(picture.height * VIDEO_WIDTH / picture.width / 2) * 2)
+        frame = picture.resize((VIDEO_WIDTH, height))
+        frames = [frame] * frame_count(seconds)
+        return {"video": encode_mp4(frames), "last_frame": png(frame),
+                "seconds": (len(frames) - 1) / FPS, "fps": FPS, "width": VIDEO_WIDTH,
+                "height": height, "model": "fake-video"}
 
     def detect_faces(self, image: bytes) -> dict:
         if self._catalog.face_model_for(self._profile) is None:

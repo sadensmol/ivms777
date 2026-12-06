@@ -368,6 +368,14 @@ class ModelsClient:
     def video_clip(self, image: bytes, prompt: str, seconds: float, *,
                    seed: int | None = None, timeout: float = 1800.0) -> VideoClip:
         """One clip that animates `image` as `prompt` says, as `POST /video/clip`
-        answers it (design §11.2). A non-2xx raises `httpx.HTTPStatusError`."""
-        return VideoClip(video=b"", last_frame=b"", seconds=0.0, fps=0, width=0,
-                         height=0, model="")
+        answers it (design §11.2). 1800 s covers the first call's load of the model and
+        a wait behind another job's call. A non-2xx raises `httpx.HTTPStatusError`."""
+        response = self._client.post(
+            "/video/clip", json={"image": _b64(image), "prompt": prompt, "seconds": seconds,
+                                 "seed": seed}, timeout=timeout)
+        response.raise_for_status()
+        body = response.json()
+        return VideoClip(video=base64.b64decode(body["video"]),
+                         last_frame=base64.b64decode(body["last_frame"]),
+                         seconds=body["seconds"], fps=body["fps"], width=body["width"],
+                         height=body["height"], model=body["model"])
