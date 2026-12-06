@@ -29,6 +29,20 @@ class DetectedFace:
     model: str
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VideoClip:
+    """One clip `POST /video/clip` made (design §11.2): the MP4 bytes and the PNG of its
+    last frame, which the next chained clip of the same shot starts from."""
+
+    video: bytes
+    last_frame: bytes
+    seconds: float
+    fps: int
+    width: int
+    height: int
+    model: str
+
+
 def _detected_face(face: dict, model: str) -> DetectedFace:
     x, y, w, h = face["box"]
     return DetectedFace(box=(x, y, w, h), score=face["score"],
@@ -350,3 +364,18 @@ class ModelsClient:
         body = response.json()
         model = f"{body['model']}@{body['revision']}"
         return [_detected_face(face, model) for face in body["faces"]]
+
+    def video_clip(self, image: bytes, prompt: str, seconds: float, *,
+                   seed: int | None = None, timeout: float = 1800.0) -> VideoClip:
+        """One clip that animates `image` as `prompt` says, as `POST /video/clip`
+        answers it (design §11.2). 1800 s covers the first call's load of the model and
+        a wait behind another job's call. A non-2xx raises `httpx.HTTPStatusError`."""
+        response = self._client.post(
+            "/video/clip", json={"image": _b64(image), "prompt": prompt, "seconds": seconds,
+                                 "seed": seed}, timeout=timeout)
+        response.raise_for_status()
+        body = response.json()
+        return VideoClip(video=base64.b64decode(body["video"]),
+                         last_frame=base64.b64decode(body["last_frame"]),
+                         seconds=body["seconds"], fps=body["fps"], width=body["width"],
+                         height=body["height"], model=body["model"])
