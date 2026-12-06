@@ -96,14 +96,21 @@ def finish_video(conn: sqlite3.Connection, store: Storage, video_id: int,
             " AND language = ? AND status = 'ready' AND id != ?",
             (row["owner_id"], row["group_id"], row["language"], video_id)).fetchall()
         conn.executemany("DELETE FROM videos WHERE id = ?", [(old["id"],) for old in replaced])
+        # Keys are content-addressed: a remake with the same bytes has the same keys, so
+        # a file another row still names is kept.
+        orphaned = {
+            key for old in replaced for key in (old["storage_key"], old["poster_key"])
+            if key and conn.execute(
+                "SELECT 1 FROM videos WHERE storage_key = ? OR poster_key = ? LIMIT 1",
+                (key, key)).fetchone() is None
+        }
     except BaseException:
         conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
-    for old in replaced:
-        for key in (old["storage_key"], old["poster_key"]):
-            if key and store.exists(key):
-                store.delete(key)
+    for key in orphaned:
+        if store.exists(key):
+            store.delete(key)
 
 
 def fail_video(conn: sqlite3.Connection, video_id: int, error: str) -> None:
