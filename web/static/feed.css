@@ -876,3 +876,10 @@
 .feed-body.is-building .feed-notes,
 .feed-body.is-building .feed-bubbles { display: none; }
 
+
+/* Make video on a ready film (§11.2): one row under the settings region. */
+.feed-video { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.feed-video form { margin: 0; }
+.feed-video-note { margin: 0; font-size: 13px; opacity: 0.85; }
+.feed-video-note a { color: inherit; }
+.feed-video .feed-progress { min-width: 240px; }

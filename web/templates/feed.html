@@ -175,6 +175,31 @@
             </div>
           </form>
         </div>
+        {# A real video of this film, made on the server and saved to the library
+           (§11.2). One job at a time with the films, so it queues like a Regenerate. #}
+        <div class="feed-video">
+          {% if not video.offered %}
+            <p class="feed-video-note">{{ t("This device has no video model, so it cannot make a video of this film.") }}</p>
+          {% elif video.making %}
+            <div hx-get="/feed/{{ key }}/video/progress?lang={{ language }}"
+                 hx-trigger="load, every 1s" hx-swap="outerHTML">
+              <div class="feed-bar"><span style="width: 0%"></span></div>
+              <p class="feed-step">{{ t("starting", context="job stage") }} · 0%</p>
+            </div>
+          {% else %}
+            <form method="post" action="/feed/{{ key }}/video">
+              <input type="hidden" name="lang" value="{{ language }}">
+              <button type="submit" class="feed-video-make"
+                      title="{{ t("Animate every photograph of this film with the video model, join them with the voice and the music, and save the video to the library. Takes many minutes; you can close this page.") }}">{{ t("Make video") }}</button>
+            </form>
+            {% if video.problem %}
+              <p class="feed-failed">{{ video.problem }}</p>
+            {% endif %}
+          {% endif %}
+          {% if video.ready and not video.making %}
+            <p class="feed-video-note"><a href="/library/videos">{{ t("Its video is in Generated videos") }}</a></p>
+          {% endif %}
+        </div>
       {% endif %}
     </header>
 

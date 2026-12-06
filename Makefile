@@ -95,7 +95,7 @@ up: llama-mac models ## Ensure host llama-server + weights, then run models + wo
 	 IVMS777_LLM_CTX="$${IVMS777_LLM_CTX:-$(LLAMA_CTX)}" \
 	 bash -c 'IVMS777_INFERENCE_BASE_URL="$${IVMS777_INFERENCE_BASE_URL:-http://localhost:$(LLAMA_PORT)/v1}" \
 	   uv run --no-sync uvicorn modelsvc.asgi:app_factory --factory --host 0.0.0.0 --port $(MODELS_PORT) \
-	     --reload --reload-dir modelsvc --reload-dir audio --reload-dir models \
+	     --reload --reload-dir modelsvc --reload-dir audio --reload-dir animation --reload-dir models \
 	     --reload-dir embedding --reload-dir captioning --reload-dir inference & M=$$!; \
 	   uv run --no-sync watchfiles "python -m ingest.cli" ingest embedding search inference albums storage db models web config.py vocab.yaml & W=$$!; \
 	   ( for i in $$(seq 1 120); do \
