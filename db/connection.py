@@ -66,6 +66,9 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("photos", "ai_description", "TEXT"),
     ("photos", "caption_vec", "BLOB"),
     ("photos", "faces_scan", "TEXT"),
+    ("photos", "stack_choice", "TEXT"),
+    ("photos", "stack_choice_at", "TEXT"),
+    ("photos", "duplicate_of", "INTEGER REFERENCES photos(id) ON DELETE SET NULL"),
     ("groups", "description", "TEXT"),
     ("chat_messages", "elapsed_ms", "INTEGER"),
     ("memory_presentations", "decisions_json", "TEXT"),
@@ -78,6 +81,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("voice_tests", "likeness_error", "TEXT"),
     ("voice_tests", "prompt_example_id", "INTEGER REFERENCES voice_examples(id) ON DELETE SET NULL"),
     ("saved_voices", "person_id", "INTEGER REFERENCES people(id) ON DELETE RESTRICT"),
+    ("people", "relation", "TEXT"),
 )
 
 

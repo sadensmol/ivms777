@@ -106,6 +106,11 @@
        from another. #}
     <header class="feed-head">
       <div class="feed-actions">
+        {% if building %}
+          {# The shell's live resource bar, while the heaviest job the box runs is in
+             progress (§13 `/feed/{key}`); `resources.js` fills it by this id. #}
+          <span id="resbar" class="feed-resbar" aria-live="polite"></span>
+        {% endif %}
         {# Each language is prepared and cached separately (§11.1), so switching offers
            its own Prepare rather than discarding the other. ✓ = its film plays now. #}
         <form class="feed-lang" method="get" action="/feed/{{ key }}">
@@ -414,6 +419,9 @@
         </div>
       </div>
     <script src="/static/feed-notes.js?v={{ static_v('feed-notes.js') }}" defer></script>
+    {% if building %}
+      <script src="/static/resources.js?v={{ static_v('resources.js') }}" defer></script>
+    {% endif %}
 
     <script>
       // §13.1 rules 4/5: close goes UP exactly one level. history.back() restores the

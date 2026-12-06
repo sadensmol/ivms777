@@ -387,11 +387,12 @@ def test_every_sentence_gets_a_photograph():
 
 
 def test_a_photograph_the_matching_call_left_out_stays_out_of_the_film():
-    # GOOD puts sentences 1-3 over photographs 1, 2, 1 — photograph 3 is never shown.
+    # GOOD puts sentences 1-3 over photographs 1, 2, 1, and the time guard holds 2 for the
+    # third — photograph 3 is never shown.
     edit = direct([sig(1), sig(2), sig(3)])
     story = write_story(FakeClient(GOOD), "gemma", title="T", description="D",
                         edit=edit, language="ru")
-    assert [shot for shot, _ in story.script] == [0, 1, 0]
+    assert [shot for shot, _ in story.script] == [0, 1, 1]
     assert story.narration == PROSE
 
 
@@ -818,7 +819,7 @@ def test_a_card_on_a_returning_passage_stays_on_that_passage():
     payload["cards"] = [{"sentence": 3, "text": "Back again"}]
     story = write_story(FakeClient(json.dumps(payload)), "gemma", title="T",
                         description="D", edit=EDIT, language="ru")
-    assert story.script[2][0] == story.script[0][0]
+    assert story.script[2][0] == story.script[1][0]
     assert story.lines_for(len(story.script)) == ["", "", "Back again"]
 
 
@@ -833,10 +834,10 @@ def test_the_schema_and_prompt_ask_for_a_cards_sentence_and_no_order_or_coverage
 
 
 def test_an_answer_in_the_memorys_order_is_kept_with_no_second_stage_2_call():
-    client = FakeClient(GOOD)                         # photographs [0, 1, 0]
+    client = FakeClient(GOOD)                         # stage 2: photographs [0, 1, 0]
     story = write_story(client, "gemma", title="T", description="D", edit=EDIT,
                         language="ru")
-    assert [photo for photo, _ in story.script] == [0, 1, 0]
+    assert [photo for photo, _ in story.script] == [0, 1, 1]
     assert len(client.staged("dress")) == 1
     assert story.memory_order == "kept"
 
@@ -893,13 +894,13 @@ def test_every_matching_prompt_fits_the_server_and_lists_every_photograph():
 def test_a_correct_return_stays_with_an_unused_third_photograph():
     client = DressClient(dress_answer([0, 2, 1]), votes=votes(0, 1, 0))
     story = dress(client, told=TOLD[:3])
-    assert [photo for photo, _ in story.script] == [0, 1, 0]
+    assert [photo for photo, _ in story.script] == [0, 1, 1]
     assert story.memory_order == "kept"
 
 
 def test_stage_2s_repeat_stays_with_an_unused_third_photograph():
     story = dress(DressClient(dress_answer([0, 1, 0])), told=TOLD[:3])
-    assert [photo for photo, _ in story.script] == [0, 1, 0]
+    assert [photo for photo, _ in story.script] == [0, 1, 1]
     assert story.votes == (None, None, None)
 
 
@@ -912,7 +913,7 @@ def test_a_photograph_no_sentence_is_about_is_logged(caplog):
 def test_out_of_order_matches_stay_with_no_further_call():
     client = DressClient(dress_answer([0, 1, 0, 2]), votes=votes(2, 0, 2, 1))
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [2, 0, 2, 1]
+    assert [photo for photo, _ in story.script] == [0, 0, 2, 2]
     assert [text for _, text in story.script] == TOLD
     assert story.memory_order == "broken"
     assert len(client.staged("dress")) == 1
@@ -921,9 +922,9 @@ def test_out_of_order_matches_stay_with_no_further_call():
 def test_a_match_changes_only_the_photographs():
     story = dress(DressClient(FIRST, votes=votes(0, 1, 0, 2)))
     assert story == Story(**{**SELECTED,
-                             "script": ((0, TOLD[0]), (1, TOLD[1]), (0, TOLD[2]),
+                             "script": ((0, TOLD[0]), (1, TOLD[1]), (1, TOLD[2]),
                                         (2, TOLD[3]))},
-                          votes=(0, 1, 0, 2), memory_order="kept")
+                          votes=(0, 1, 0, 2), memory_order="kept", held=(2,))
 
 
 def test_a_voice_cast_by_the_voice_retry_survives_the_match():
@@ -934,7 +935,7 @@ def test_a_voice_cast_by_the_voice_retry_survives_the_match():
     )
     story = dress(client, notes=VOICE_NOTE, speakers=SPEAKERS)
     assert len(client.staged("dress")) == 2
-    assert [photo for photo, _ in story.script] == [0, 1, 0, 2]
+    assert [photo for photo, _ in story.script] == [0, 1, 1, 2]
     assert story.voices == ("", "aidar", "", "")
 
 
@@ -952,7 +953,7 @@ def test_a_voice_cast_by_the_voice_retry_survives_the_match():
 def test_an_unusable_answer_keeps_stage_2s_photograph_and_the_calls_go_on(unusable):
     client = DressClient(FIRST, votes=[unusable, *votes(1, 0, 2)])
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [2, 1, 0, 2]
+    assert [photo for photo, _ in story.script] == [1, 1, 1, 2]
     assert story.votes == (None, 1, 0, 2)
     assert len(client.staged("match")) == 4
 
@@ -961,21 +962,24 @@ def test_a_raised_match_stops_the_calls_and_stage_2_stands_from_there():
     client = DressClient(FIRST, votes=[*votes(1), RuntimeError("the server went away"),
                                        *votes(0, 0)])
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [1, 0, 2, 1]
+    assert [photo for photo, _ in story.script] == [1, 1, 2, 2]
     assert story.votes == (1, None, None, None)
     assert len(client.staged("match")) == 2
 
 
 def test_a_film_with_no_votes_is_stage_2s_film():
     story = dress(DressClient(FIRST))
-    assert story == Story(**SELECTED, votes=(None,) * 4, memory_order="broken")
+    assert story == Story(**{**SELECTED,
+                             "script": ((0, TOLD[0]), (0, TOLD[1]), (2, TOLD[2]),
+                                        (2, TOLD[3]))},
+                          votes=(None,) * 4, memory_order="broken", held=(0, 3))
 
 
 @pytest.mark.parametrize("answer", ["this is not json", RuntimeError("gone")],
                          ids=["unparsable", "raised"])
 def test_a_vote_replaces_the_even_fallback_and_it_stays_marked(answer):
     story = dress(DressClient(answer, votes=votes(2, 1, 0, 0)))
-    assert [photo for photo, _ in story.script] == [2, 1, 0, 0]
+    assert [photo for photo, _ in story.script] == [0, 0, 0, 0]
     assert story.matched is False
 
 
@@ -1003,4 +1007,4 @@ def test_cancel_stops_the_photograph_calls_that_are_left():
 
     assert client.calls == 1
     assert matched.votes == (1, None, None)
-    assert [index for index, _text in matched.script] == [1, 0, 0]
+    assert [index for index, _text in matched.script] == [0, 0, 0]

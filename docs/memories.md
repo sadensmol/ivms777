@@ -145,7 +145,8 @@ nothing appeared" is answerable after the fact.
 `albums/tribute.py`. The atomic swap, the stale signature and the stored count all leave
 tributes out, so Rebuild memories keeps every tribute with its id, notes and films.
 Retell of a tribute picks the person's photos again and writes it again as a funny
-tribute, in place.
+tribute, in place. A tribute about the owner's "me" person is written, and retold, in
+the first person by me (design §11).
 
 **A deleted memory is not remembered.** The owner can delete one memory or tribute from
 its card (design §11). A deleted tribute stays deleted, and its person can have a new one.

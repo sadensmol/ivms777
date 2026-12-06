@@ -15,7 +15,7 @@ from albums.memory_store import TRIBUTE_KIND, Memory
 from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import LANGUAGES as FILM_LANGUAGES
 from inference.client import ChatMessage, InferenceClient
-from ingest.people import Person, person_photos
+from ingest.people import Person, Relation, person_photos
 from search.people import PersonPhotos
 
 logger = logging.getLogger(__name__)
@@ -47,13 +47,33 @@ _PROMPT = (
 )
 
 
+# A tribute about "me" (§11): the same funny story and the same rules, told by the person
+# themselves. Its film is told by me too (feed/build.py).
+_PROMPT_ME = (
+    "You are {name}, writing a TRIBUTE to yourself from your own photos — the funny story "
+    "you would tell about yourself at your own birthday party. Tell it in the first person "
+    "('I', 'me', 'my'), as {name}. Never speak of {name} in the third person. Make it FUNNY: "
+    "playful self-teasing, a little mischief, a big smile at the end. You are the hero of "
+    "every line.\n"
+    "You get one line per photo: id · date · place · what is in it · tags. ONLY WHAT IS "
+    "REALLY THERE: invent no events, no other names and no birthday date. Never say "
+    '"image", "photo", "picture" or "shows".\n'
+    "Reply with ONLY one JSON object:\n"
+    '{{"action":"answer","keep":true,"title":"short, funny, names {name}",'
+    '"description":"2-4 short, funny sentences in the first person","drop_photo_ids":[],'
+    '"order":[<photo ids>]}}\n'
+    "order is the order the tribute is told in: list every photo id you keep, exactly "
+    "once. drop_photo_ids holds only a photo that does not belong, usually none."
+)
+
+
 def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> list[int]:
     """The person's captioned photos for a tribute, oldest first: at most
     MAX_TRIBUTE_PHOTOS, spread evenly over all of them, the oldest and newest always in."""
     photo_ids = person_photos(conn, owner_id, person_id)
     captioned = {
         int(row["id"]) for row in conn.execute(
-            "SELECT id FROM photos WHERE caption IS NOT NULL"
+            "SELECT id FROM photos WHERE caption IS NOT NULL AND duplicate_of IS NULL"
             " AND id IN (SELECT value FROM json_each(?))",
             (json.dumps(photo_ids),),
         )
@@ -89,7 +109,7 @@ def tribute_candidates(conn: sqlite3.Connection, owner_id: int) -> list[PersonPh
         " JOIN face_groups g ON g.person_id = pe.id AND g.owner_id = pe.owner_id"
         " JOIN faces f ON f.group_id = g.id"
         " JOIN photos p ON p.id = f.photo_id AND p.owner_id = pe.owner_id"
-        " WHERE pe.owner_id = ? AND p.caption IS NOT NULL"
+        " WHERE pe.owner_id = ? AND p.caption IS NOT NULL AND p.duplicate_of IS NULL"
         " GROUP BY pe.id, pe.name HAVING COUNT(DISTINCT p.id) >= ?",
         (owner_id, MIN_TRIBUTE_PHOTOS),
     ).fetchall()
@@ -119,7 +139,9 @@ def compose_tribute(
     if progress is not None:
         progress(WRITING, 20)
     messages: list[ChatMessage] = [
-        {"role": "system", "content": _PROMPT.format(name=person.name)},
+        {"role": "system",
+         "content": (_PROMPT_ME if person.relation is Relation.ME else _PROMPT)
+         .format(name=person.name)},
         {"role": "user", "content": f"The hero: {person.name}\n"
                                     + _summarise(conn, owner_id, candidates,
                                                  limit=MAX_TRIBUTE_PHOTOS)},
