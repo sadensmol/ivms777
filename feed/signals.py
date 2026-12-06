@@ -9,7 +9,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from embedding.store import read_vectors
-from ingest.people import people_in_photos
+from ingest.people import film_names_in_photos
 
 # Every dimension the taxonomy produces. The director reads a handful of them; the
 # CONDUCTOR reads all of them, because its job is to put the photograph of the cat under
@@ -47,9 +47,11 @@ class ShotSignal:
 
     def story_line(self, *, dated: bool = False) -> str:
         """The story writer's line: what the photograph shows, then who is in it, so a
-        first-person teller knows who was there (§11.1)."""
+        first-person teller knows who was there (§11.1). `dated` puts the photograph's
+        date first, for a film whose photographs are not all of one day."""
         shown = self.description or self.caption
-        return f"{shown} (people: {', '.join(self.people)})" if self.people else shown
+        line = f"{shown} (people: {', '.join(self.people)})" if self.people else shown
+        return f"{self.shot_at[:10]}: {line}" if dated and self.shot_at else line
 
     def brief(self) -> str:
         """One line describing this photograph to the conductor.
@@ -82,6 +84,9 @@ class ShotSignal:
             parts.append(f"people={', '.join(self.people)}")
         parts.append("portrait" if is_portrait(self) else "landscape")
         return " · ".join(parts)
+
+
+UNKNOWN_DATES = "unknown dates"
 
 
 def digest(signals: list["ShotSignal"], *, guesses: bool = True) -> str:
@@ -130,9 +135,15 @@ def digest(signals: list["ShotSignal"], *, guesses: bool = True) -> str:
 
 def span(signals: list["ShotSignal"]) -> str:
     """The film's time span for the story prompts: "" when every dated photograph is on
-    one calendar day, else the first and last date (`YYYY-MM-DD`), or that the dates are
-    unknown."""
-    return ""
+    one calendar day, else the first and last date (`YYYY-MM-DD`), or `UNKNOWN_DATES`
+    when no photograph is dated — a guess of one day is how years were told as one
+    evening (§11.1)."""
+    days = sorted({s.shot_at[:10] for s in signals if s.shot_at})
+    if not days:
+        return UNKNOWN_DATES
+    if len(days) == 1:
+        return ""
+    return f"{days[0]} — {days[-1]}"
 
 
 def _common(values: list[str | None], limit: int = 3) -> list[str]:
@@ -173,7 +184,7 @@ def read_signals(conn: sqlite3.Connection, group_id: int) -> list[ShotSignal]:
     places = _places(conn, ids)
     facets = _facets(conn, ids)
     vectors = read_vectors(conn, ids)
-    people = people_in_photos(conn, int(rows[0]["owner_id"]), ids)
+    people = film_names_in_photos(conn, int(rows[0]["owner_id"]), ids)
     return [
         ShotSignal(
             photo_id=int(r["id"]),

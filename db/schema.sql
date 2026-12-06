@@ -240,6 +240,7 @@ CREATE TABLE IF NOT EXISTS people (
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT,
+  nickname   TEXT,                                -- what a film calls the person; NULL: the first word of name (§11.1)
   UNIQUE(owner_id, name)
 );
 -- A SAVED VOICE (design §6, §11.1): the name the user gave a person's voice. User data — never a catalog Speaker.

@@ -29,6 +29,7 @@ from ingest.people import (
     person_photos,
     person_voices,
     rename_person,
+    set_nickname,
 )
 from models.catalog import cloning_languages
 from web.accounts_api import current_owner
@@ -136,7 +137,12 @@ def register(
     def person_nickname(
         request: Request, person_id: int, nickname: str = Form(default="")
     ) -> HTMLResponse:
-        return _leaf(request, context(), person_id)
+        ctx = context()
+        try:
+            set_nickname(ctx.conn, current_owner(), person_id, nickname)
+        except PersonError as error:
+            raise refuse_person(error) from error
+        return _leaf(request, ctx, person_id)
 
     @app.post("/people/{person_id}/delete")
     def person_delete(person_id: int) -> Response:

@@ -129,6 +129,9 @@
                   title="{{ t("Record this film to a video file. Plays it through once in real time — leave the tab visible while it records.") }}">
             <span class="feed-download-text">{{ t("↓ Download") }}</span>
           </button>
+          {# Space is not the only way to pause: a mouse or a touch screen needs a control
+             to press. Shown only while the film plays (§11.1 Controls). #}
+          <button class="feed-pause" id="pause" type="button">{{ t("❚❚ Pause") }}</button>
         {% endif %}
         <button class="feed-close" type="button" data-origin="{{ origin_url }}"
                 aria-label="{{ t("Close") }}">×</button>

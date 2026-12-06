@@ -1280,7 +1280,10 @@ The library is one SQLite file. **The full DDL — every table and index, the
   the persisted chat transcript (§10).
 - **`people`** — one owner's list of people: a name per owner, 1-80 characters,
   unique per owner case-insensitive (checked in code; the schema holds
-  `UNIQUE(owner_id, name)`), with created and updated times. A person is its own record:
+  `UNIQUE(owner_id, name)`), with created and updated times, and an optional **`nickname`**
+  (0-80 characters, NULL when not set): what a film calls the person (§11.1). A person's
+  **film name** is the nickname, else the first word of the name
+  (`ingest.people.film_name`), so a film never says a surname. A person is its own record:
   **a person owns voices and face groups, never the other way round**. A person holds no
   file, so deleting one runs inline, with no outbox. It is refused with its reason while
   the person owns a saved voice, one being deleted included (`saved_voices.person_id` is
@@ -2434,7 +2437,9 @@ near-duplicate member (§6.1) is never a tribute's photo. A background job (stag
 Create cancels the running job and runs next) takes that person's captioned photos —
 all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
 smallest context — and makes ONE model call for the title, the story and the photo
-order, through the models service. The title always names the person. One more call
+order, through the models service. The tribute is written with the person's **film
+name** (§6: the nickname, else the first word of the name), never the surname, and the
+title always names them by it. One more call
 writes the Russian title and story, as for any memory. A failed or unusable answer
 stores nothing, and the page says that no tribute could be written for that person.
 The tribute is stored as one more memory of kind `tribute` (§6), so it plays, takes
@@ -2574,15 +2579,46 @@ whole difference between a film and a slideshow with a soundtrack near it.
    back to the person who lived it, and it wrote as an outside viewer — "I tell what I
    see". Feeling, thought and meaning are free; events, people, places and weather still
    come only from the facts. **The teller is named only when the user chose a
-   saved voice as the narrator**: the teller is that voice's person (`people.name`, never
-   the voice's own name), and the instruction forbids speaking of them in the third person.
+   saved voice as the narrator**: the teller is that voice's person by their **film name**
+   (§6: the person's `nickname`, else the first word of `people.name`; never the voice's
+   own name, never a surname), and the instruction forbids speaking of them in the third
+   person. A tribute's hero is named the same way.
    Automatic and a chosen preset have an unnamed "I", because Automatic casts its
    narrator in this same call, after the words. The film records the teller in
    `decisions["story"]["teller"]` (the name, or null). The "write more" follow-up keeps
    the same first person and the same teller, and the one-sentence note rewrite keeps
    the first person. Each photograph line also carries **the people named in it**
-   (`ShotSignal.people`, after the description) — a first-person teller has to know who
-   was with them. A photograph with no named person keeps its bare description.
+   (`ShotSignal.people`, after the description, each by their film name) — a first-person
+   teller has to know who was with them. A photograph with no named person keeps its bare
+   description.
+
+   **The story knows the time its photographs cover** (`signals.span`). When every dated
+   photograph is on one calendar day the story is told as one day, as before. Otherwise —
+   photographs on several days, months or years apart, or no photograph dated — the tell
+   and "write more" prompts call it a memory, not a day: they give the span (the first and
+   last date, `YYYY-MM-DD`, or that the dates are unknown), each dated photograph line
+   starts with its date, and the writer is told never to make it all one day or one
+   evening. A tribute is the usual case: its photographs are picked from the oldest to the
+   newest, and the one-day prompt told years of them as "в конце этого дня".
+
+   **Every new story is CHECKED before it is used, and written again when it fails.**
+   A small model can write a sentence that says nothing ("рядом с кем-то, а рядом с
+   кем-то"), so right after the story is told (and translated, if it had to be):
+   - `story.story_problems` finds, in code, a sentence that repeats a run of three or more
+     words, and — when the film covers more than one day — a sentence that calls it one
+     day ("в тот день", "в конце этого дня", "this day", "today");
+   - ONE review call (temperature 0, schema `{"ok": bool, "problems": [string]}`) reads the
+     story with the photograph lines and the facts it was written from, and the span, and
+     lists what a listener would notice: no sense, a repeat, a contradiction of the facts or
+     of the dates.
+
+   Any problem sends the draft and every problem back with the telling prompt, and the
+   answer replaces the draft; then the check runs again. At most `MAX_REWRITES` (2)
+   rewrites. The check never breaks a film: a failed or unusable review is no problem, and
+   a failed, empty or wrong-language rewrite is dropped, so the draft before it stands.
+   `decisions["story"]["review"]` records each round's problems. The "write more" follow-up
+   drops a sentence that fails `story_problems`, as it drops a repeated one. An edited
+   narration is the user's own words and is never checked.
 
    **The film's idea leads the story** (`feed/ideas.py`, `memory_ideas`, §6). The person
    may give the film one idea on the Prepare and ↻ Regenerate forms — "grandma's 80th
@@ -2788,7 +2824,7 @@ passed: Play then says "Loading…" and never starts by itself. The film clock s
 that click, so time spent idle on the title card or paused does not count.
 
 **Controls.** The page's controls sit in ONE header, the only fixed element among
-them: an action row (language, ↓ Download, ×) that wraps, and, on a ready film, a
+them: an action row (language, ↓ Download, ❚❚ Pause, ×) that wraps, and, on a ready film, a
 settings region below it with the ↻ Regenerate form. **The settings fold like Tell the
 story better** (§11.3): a bar holds ↻ Regenerate and the **Film settings ▾** toggle, and
 the body under it holds the "This film" lines, the film's idea and the narrator picker
@@ -2816,6 +2852,11 @@ or a stored narrator choice for the film's language, so no choice is applied uns
 ↻ Regenerate form has no Customize fold-out: its fields fold with the Film settings body. There are no fixed offsets between controls, so a wider control
 pushes the others along instead of covering them. The header's empty parts pass clicks
 through to the film (`docs/ui.md`).
+**❚❚ Pause** (Russian «❚❚ Пауза») is the pointer's pause: Space was the only one, so a
+mouse or a touch screen could not stop a playing film. It shows only while the film plays
+and is not recording — before the first play, while paused and at the end the overlay is
+the play control — and its click is the same pause as Space: picture and both tracks stop
+and the paused overlay shows. It hides with the action row.
 **While the film plays, the controls leave the picture** — they are hidden, not dimmed,
 because a dimmed panel still reads clearly over a bright frame. The settings region is
 hidden for the whole playback, folded or open, its scrollbar with it; it returns on a
@@ -2852,9 +2893,9 @@ no training wait are involved (§4.1).
 flowchart TB
     trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice<br/>the film's idea (memory_ideas), stored by the form, read once"] --> memtext
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
-    sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
+    sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the FILM NAMES of the persons recognised in it (faces → group → person in people, §6: nickname, else first word; never a voice name, never a surname)<br/>span: one calendar day, else first → last date or unknown"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the film name of a chosen saved voice's person, else an unnamed I<br/>over more than one day: the span + a dated line per photo, never called one day<br/>CHECK: repeated word runs + one-day claims (code) + ONE review call → problems → rewrite with the draft, at most 2 · a broken check keeps the story<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph among the WAITING ones: photographs take turns, none twice in a row · no vote → the first waiting<br/>memory order recorded kept or broken, never corrected · left-out photos logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs, in turns as above"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3273,25 +3314,32 @@ in one sampled answer, beside the cards, the cast and the score, and on the film
 2026-11-04 it put "двух котиков … в плетёной корзине" on the photograph of one cat. So
 after stage 2, and after `draft_story` for an edited narration (above),
 `story.match_photographs` makes one small call per passage, at temperature 0, with the schema `{"photo": int}`. The call holds that one sentence and the numbered
-photographs, in the memory's order: their descriptions, else their briefs, through
-`_listing` and `brief_chars`, so a long memory still fits the context. It asks only which
-photograph the sentence describes. It has no order clause: one call sees one sentence, so
-it has no position to judge an order from. A usable answer is that passage's vote, and it
-sets that passage's photograph. An unusable answer (no JSON, no integer, a number outside
-the listing) is no vote: the passage keeps the photograph it came with, stage 2's or the
-draft's. A transport exception stops the calls, and every remaining passage keeps the
-photograph it came with. The step never raises and never rewrites a word. Only the photographs change, so every text, voice, card
-and score entry stays on its passage.
+photographs **that are waiting** (below), in the memory's order: their descriptions, else
+their briefs, through `_listing` and `brief_chars`, so a long memory still fits the context.
+It asks only which photograph the sentence describes. It has no order clause: one call sees
+one sentence, so it has no position to judge an order from. A usable answer is that
+passage's vote, and it sets that passage's photograph. An unusable answer (no JSON, no
+integer, a number outside the listing) is no vote: the passage takes the first waiting
+photograph in the memory's order. A transport exception or a Cancel stops the calls, and
+every remaining passage takes the first waiting photograph in turn. The step never raises
+and never rewrites a word. Only the photographs change, so every text, voice, card and
+score entry stays on its passage.
 
-**Votes stand.** Nothing moves a photograph to serve coverage or chronology. A return to
-an earlier photograph, a match out of the memory's order and a photograph no sentence is
-about all stay: a photograph under words it was not matched to is the defect, not the cure.
+**PHOTOGRAPHS TAKE TURNS.** The same photograph coming back again and again while others
+wait was the defect the owner saw (TECH-86), so matching runs in rounds. In a round every
+photograph of the film waits once; a call lists only the waiting ones, renumbered, and its
+answer maps back. When none waits a new round starts with all of them, and its first
+passage never gets the photograph just shown, so two passages next to each other never
+show the same photograph when the film has two or more. One photograph left to choose
+from needs no call. So a photograph returns only after every other one was shown, and
+every photograph is shown once a story has as many passages as photographs.
 **A repeat is not a reorder**, so the memory's order binds first appearances only:
 photograph N first appears only after photographs 1 to N-1 have, and a return to an earlier
 one is always allowed. `decisions["story"]["memory_order"]` records this for the final
 photographs (`story.introduces_in_order`): `kept` or `broken`. It is a diagnostic: `broken`
 logs at info level, and no call and no change follow. `decisions["story"]` also holds
-`votes` (per passage, the 0-based photograph its call chose, or null for no vote), `photos` (the final 0-based photographs) and `matched` (false when
+`votes` (per passage, the 0-based photograph its call chose, or null when no usable
+answer chose it), `photos` (the final 0-based photographs) and `matched` (false when
 stage 2's own photographs came from the even fallback, which is not a real match). Removing
 a passage of an edited narration (§11.1 above) can make a later return to a photograph its
 first appearance; that film reads `broken`, and the words and their order stay as the user
@@ -3307,10 +3355,10 @@ never looked like itself twice. The agent's `order` is repaired, never trusted: 
 ids are dropped and forgotten ones appended, so a memory cannot silently lose a
 photograph it decided to keep.
 
-**EVERY PHOTOGRAPH GETS ITS CHANCE, BEST EFFORT.** A shot is a passage, so a film can
-only show as many photographs as its story has passages — and a memory's photographs were
-all chosen to be in it. The first two rules give every one a passage to be matched to; a
-longer story is the accepted price. The third says what happens when none is about it:
+**EVERY PHOTOGRAPH GETS ITS CHANCE.** A shot is a passage, so a film can only show as
+many photographs as its story has passages — and a memory's photographs were all chosen to
+be in it. The first two rules give every one a passage; a longer story is the accepted
+price. The third says how the passages are shared:
 
 - **The story is cut into at least as many passages as there are photographs**
   (`story.sentences(text, at_least=…)`). Short sentences are still joined so a picture
@@ -3321,11 +3369,11 @@ longer story is the accepted price. The third says what happens when none is abo
   a two-photo film.
 - **A story with fewer sentences than photographs is extended** — the same follow-up
   call as a short story (`_expand`), asked for the missing sentences.
-- **A photograph no sentence is about may be left out, and is recorded.** Neither
-  stage 2 nor the per-sentence match is told to use every photograph, and nothing
-  substitutes one for a sentence's match. The story pass logs each left-out photograph,
-  the difference between `decisions["story"]["photos"]` and the memory's photographs, so
-  an omission can be read after the fact.
+- **Photographs take turns** (above): a photograph waiting in the round is matched before
+  any returns. A photograph is left out only when the story has fewer passages than
+  photographs; the story pass logs each one, the difference between
+  `decisions["story"]["photos"]` and the memory's photographs, so an omission can be read
+  after the fact.
 
 `story.MAX_PASSAGES` is 40, the same as the director's `max_shots`, so the passage cap
 never drops a photograph the director kept.
@@ -3957,8 +4005,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   `/faces/{id}`; it is hidden when no group waits. It is a top-level grid (§13.1), on
   every profile, jetson included: a person needs no voice copy.
 - **`/people/{id}`** — one person, the leaf of the People grid (§13.1). The header reads
-  "People › <name>", a **⋯** menu (Rename…, Delete person…) and ×. Rename follows the
-  person name rules. Delete is refused with its reason while the person owns a voice
+  "People › <name>", a **⋯** menu (Rename…, **Name in films**, Delete person…) and ×.
+  Rename follows the person name rules. **Name in films** holds the person's nickname
+  (§6), with the first word of the name as its placeholder; Save stores it
+  (`POST /people/{id}/nickname`), an empty value clears it, and one over 80 characters is
+  refused with its reason and changes nothing. Delete is refused with its reason while the person owns a voice
   (§6); otherwise the person goes, their face groups return to "Faces to name", and the
   page closes to `/people`. Then, all in place and with no link to another leaf: the
   person's **voices** by name (plain text), ending with **Record a voice** — a plain link

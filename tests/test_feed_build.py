@@ -1,6 +1,7 @@
 """The film prepare job (design §11.1) — offline generation, fully faked."""
 
 import json
+import re
 import threading
 from itertools import pairwise
 
@@ -196,10 +197,11 @@ def test_the_film_records_that_it_kept_the_memorys_photo_order(conn, memory_grou
 
 
 def test_a_photograph_the_story_never_uses_is_left_out_and_recorded(conn, memory_group, audio):
-    # The fake's script shows photo 1 twice and never photo 3 (§11.1).
+    # The fake's script shows photo 1 twice and never photo 3, and no match call answers.
+    # Photographs take turns (§11.1): photo 3 waits, so it is shown before photo 1 returns.
     result = build_presentation(conn, FakeModels(), audio, 1, memory_group)
-    assert [s["photo_id"] for s in result.timeline["shots"]] == [1, 2, 1]
-    assert result.decisions["story"]["photos"] == [0, 1, 0]
+    assert [s["photo_id"] for s in result.timeline["shots"]] == [1, 2, 3]
+    assert result.decisions["story"]["photos"] == [0, 1, 2]
     assert result.decisions["story"]["votes"] == [None, None, None]
     assert result.decisions["story"]["matched"] is True
 
@@ -210,7 +212,7 @@ def test_every_shot_starts_when_its_own_words_are_spoken(conn, memory_group, aud
     models = FakeModels()
     edit = build_presentation(conn, models, audio, 1, memory_group).timeline
     assert [s["at"] for s in edit["shots"]] == [0.0, 2.0, 4.0]   # the fake speaks 2s each
-    assert [s["photo_id"] for s in edit["shots"]] == [1, 2, 1]
+    assert [s["photo_id"] for s in edit["shots"]] == [1, 2, 3]
     assert all(s["seconds"] > 0 for s in edit["shots"])
 
 
@@ -2075,9 +2077,14 @@ def test_a_chosen_narrator_still_builds_beside_the_automatic_candidates(
 MATCH_MARK = "Which numbered photograph"
 
 
+LISTED_PHOTO = re.compile(r"^(\d+)\. caption (\d+)$", re.MULTILINE)
+
+
 class OutOfOrder(FakeModels):
     """Four sentences over three photographs. Stage 2 introduces them out of the memory's
-    order; `votes` are the per-sentence matches, 0-based, and with none stage 2 stands."""
+    order. `votes` are the photographs the matching calls choose, 0-based, one per call in
+    turn. A call lists only the waiting photographs (§11.1), so the fake answers the chosen
+    one's place in that listing, and a choice that is not listed is an unusable answer."""
 
     PROSE_EN = ("A warm afternoon by the water with nowhere at all to be. "
                 "The light came off the surface of it in long sheets. "
@@ -2095,7 +2102,9 @@ class OutOfOrder(FakeModels):
         prompt = messages[-1]["content"]
         if MATCH_MARK in prompt and self.votes:
             self.story_prompts.append(prompt)
-            return json.dumps({"photo": self.votes.pop(0) + 1})
+            chosen = self.votes.pop(0) + 1
+            places = {int(photo): int(place) for place, photo in LISTED_PHOTO.findall(prompt)}
+            return json.dumps({"photo": places.get(chosen, 0)})
         if "EACH PHOTOGRAPH" not in prompt:
             return super().text_complete(model, messages, json_schema=json_schema, **kw)
         self.story_prompts.append(prompt)
@@ -2124,12 +2133,13 @@ def told_sentences() -> list[str]:
 
 def test_a_disordered_film_keeps_every_passage_with_its_own_words(
         conn, memory_group, audio):
-    models = OutOfOrder()
+    # The matches introduce photo 3 first; photo 2 is the last waiting one, and the new
+    # round's call picks photo 3 again (§11.1).
+    models = OutOfOrder([2, 0, 2])
     result = build_presentation(conn, models, audio, 1, memory_group)
     shots = result.timeline["shots"]
     assert models.segments == told_sentences()
-    # With no votes the selected mapping is stage 2's: photographs 3, 1, 3, 2.
-    assert [s["photo_id"] for s in shots] == [3, 1, 3, 2]
+    assert [s["photo_id"] for s in shots] == [3, 1, 2, 3]
     assert [s["at"] for s in shots] == [0.0, 6.0, 12.0, 18.0]
     assert [s["line"] for s in shots] == ["", "The turn", "", ""]
     # The score turns where passage 3 is spoken.
@@ -2137,36 +2147,37 @@ def test_a_disordered_film_keeps_every_passage_with_its_own_words(
     conductor = next(p for p in models.story_prompts if "THE PHOTOGRAPHS available to you" in p)
     briefs = FakeModels.shot_briefs(conductor)
     assert len(briefs) == 4
-    assert [f"caption {pid}" in brief for pid, brief in zip([3, 1, 3, 2], briefs)] == [True] * 4
+    assert [f"caption {pid}" in brief for pid, brief in zip([3, 1, 2, 3], briefs)] == [True] * 4
     assert result.decisions["story"]["memory_order"] == "broken"
 
 
 def test_a_bracket_gated_voice_speaks_its_own_passage_in_a_disordered_film(
         conn, memory_group, audio):
     bracket_the_second_passage(conn, memory_group, audio)
-    models = OutOfOrder(voice="am_michael")
+    models = OutOfOrder([2, 0, 2], voice="am_michael")
     result = build_presentation(conn, models, audio, 1, memory_group)
     assert models.spoken_voices == ["af_heart", "af_heart", "am_michael", "af_heart"]
-    assert [s["photo_id"] for s in result.timeline["shots"]] == [3, 1, 3, 2]
+    assert [s["photo_id"] for s in result.timeline["shots"]] == [3, 1, 2, 3]
 
 
 def test_the_sentence_matches_move_the_photographs_and_not_the_words(
         conn, memory_group, audio):
-    models = OutOfOrder([0, 1, 0, 2])
+    # Passage 3 has one waiting photograph and needs no call (§11.1).
+    models = OutOfOrder([0, 1, 0])
     result = build_presentation(conn, models, audio, 1, memory_group)
     assert models.segments == told_sentences()
-    assert [s["photo_id"] for s in result.timeline["shots"]] == [1, 2, 1, 3]
+    assert [s["photo_id"] for s in result.timeline["shots"]] == [1, 2, 3, 1]
     assert result.timeline["narration"] == OutOfOrder.PROSE_EN
     assert [s["line"] for s in result.timeline["shots"]] == ["", "The turn", "", ""]
     assert result.decisions["story"]["memory_order"] == "kept"
-    assert result.decisions["story"]["votes"] == [0, 1, 0, 2]
-    assert result.decisions["story"]["photos"] == [0, 1, 0, 2]
+    assert result.decisions["story"]["votes"] == [0, 1, None, 0]
+    assert result.decisions["story"]["photos"] == [0, 1, 2, 0]
 
 
 def test_a_match_out_of_the_memorys_order_stands_and_reads_broken(conn, memory_group, audio):
-    models = OutOfOrder([1, 0, 1, 2])
+    models = OutOfOrder([1, 0, 1])
     result = build_presentation(conn, models, audio, 1, memory_group)
-    assert [s["photo_id"] for s in result.timeline["shots"]] == [2, 1, 2, 3]
+    assert [s["photo_id"] for s in result.timeline["shots"]] == [2, 1, 3, 2]
     assert result.decisions["story"]["memory_order"] == "broken"
 
 
@@ -2179,7 +2190,7 @@ def test_a_film_whose_segments_do_not_pair_keeps_the_told_order(
     result = build_presentation(conn, models, audio, 1, memory_group)
     shots = result.timeline["shots"]
     assert models.arranged
-    assert [s["photo_id"] for s in shots] == [3, 1, 3, 2]
+    assert [s["photo_id"] for s in shots] == [1, 2, 3, 1]
     assert [s["line"] for s in shots] == ["", "The turn", "", ""]
     assert all(b["at"] >= a["at"] + a["seconds"] - 1e-6 for a, b in pairwise(shots))
     assert result.decisions["film"]["conductor_kept_timing"] is False
@@ -2191,7 +2202,12 @@ def test_a_film_whose_segments_do_not_pair_keeps_the_told_order(
 NO_VOICE_CAST = "a note asked for a different voice and none was cast"
 CONDUCTOR_MARKER = "THE PHOTOGRAPHS available to you"
 CONTEXT_TOKENS = 8192
-STORED_PHOTOS = [0, 1, 0, 2]
+# The matching calls of the stored film, and the photographs it ends with: passage 3 has
+# one waiting photograph and needs no call (§11.1).
+STORED_PHOTOS = [0, 1, 0]
+STORED_PHOTO_IDS = [1, 2, 3, 1]
+# The matching calls of the corrected film and its photographs.
+CORRECTED_VOTES = [2, 1, 2]
 CORRECTED_PHOTOS = [2, 1, 0, 2]
 CORRECTED_PHOTO_IDS = [3, 2, 1, 3]
 EDITED_TEXT = "A cold morning by the water."
@@ -2230,9 +2246,9 @@ def test_a_films_passages_are_what_the_voice_spoke(conn, memory_group, audio):
     assert [(p["start"], p["end"]) for p in passages] == [(0.0, 6.0), (6.0, 12.0),
                                                           (12.0, 18.0), (18.0, 24.0)]
     assert [p["n"] for p in passages] == [0, 1, 2, 3]
-    assert (passages[0]["photo"], passages[0]["photo_id"]) == (2, 3)
+    assert (passages[0]["photo"], passages[0]["photo_id"]) == (0, 1)
     assert [p["photo_id"] for p in passages] == [
-        s["photo_id"] for s in result.timeline["shots"]] == [3, 1, 3, 2]
+        s["photo_id"] for s in result.timeline["shots"]] == [1, 2, 3, 1]
 
 
 def test_a_films_script_carries_a_fresh_token_and_its_replay_inputs(conn, memory_group,
@@ -2306,9 +2322,9 @@ def test_a_draft_film_corrects_a_wrong_stored_photograph(conn, memory_group, aud
                        memory_group)
     edit_passage(conn, memory_group, 0, EDITED_TEXT)
     before = json.loads(draft_row(conn, memory_group)["passages_json"])
-    assert [p["photo_id"] for p in before] == [1, 2, 1, 3]
+    assert [p["photo_id"] for p in before] == STORED_PHOTO_IDS
 
-    models = OutOfOrder(CORRECTED_PHOTOS)
+    models = OutOfOrder(CORRECTED_VOTES)
     result = build_presentation(conn, models, audio, 1, memory_group)
 
     passages = result.timeline["passages"]
@@ -2329,13 +2345,14 @@ def test_a_draft_film_records_its_votes_and_the_final_order(conn, memory_group, 
     build_presentation(conn, OutOfOrder(STORED_PHOTOS), audio, 1, memory_group)
     edit_passage(conn, memory_group, 0, EDITED_TEXT)
 
-    models = OutOfOrder(CORRECTED_PHOTOS)
+    models = OutOfOrder(CORRECTED_VOTES)
     story = build_presentation(conn, models, audio, 1, memory_group).decisions["story"]
 
-    assert story["votes"] == story["photos"] == CORRECTED_PHOTOS
+    assert story["photos"] == CORRECTED_PHOTOS
+    assert story["votes"] == [2, 1, None, 2]
     assert story["memory_order"] == "broken"
     prompts = match_prompts(models)
-    assert len(prompts) == 4
+    assert len(prompts) == 3
     assert EDITED_TEXT in prompts[0]
     assert "3. caption 3" in prompts[0]
 
@@ -2346,8 +2363,9 @@ def test_a_passage_with_no_vote_keeps_its_stored_photograph(conn, memory_group, 
 
     result = build_presentation(conn, OutOfOrder([2]), audio, 1, memory_group)
 
+    # Without a vote a passage takes the first waiting photograph (§11.1).
     assert result.decisions["story"]["votes"] == [2, None, None, None]
-    assert [p["photo_id"] for p in result.timeline["passages"]] == [3, 2, 1, 3]
+    assert [p["photo_id"] for p in result.timeline["passages"]] == [3, 1, 2, 1]
 
 
 def test_a_match_call_that_fails_keeps_the_stored_photographs(conn, memory_group, audio):
@@ -2364,32 +2382,34 @@ def test_a_match_call_that_fails_keeps_the_stored_photographs(conn, memory_group
 
     assert result.status == "ready"
     assert result.decisions["story"]["votes"] == [None, None, None, None]
-    assert [p["photo_id"] for p in result.timeline["passages"]] == [1, 2, 1, 3]
+    # Each passage takes the first waiting photograph (§11.1).
+    assert [p["photo_id"] for p in result.timeline["passages"]] == [1, 2, 3, 1]
 
 
 def test_a_ready_draft_film_rebases_the_corrected_photographs(conn, memory_group, audio):
     build_presentation(conn, OutOfOrder(STORED_PHOTOS), audio, 1, memory_group)
     edit_passage(conn, memory_group, 0, EDITED_TEXT)
 
-    result = build_presentation(conn, OutOfOrder(CORRECTED_PHOTOS), audio, 1, memory_group)
+    result = build_presentation(conn, OutOfOrder(CORRECTED_VOTES), audio, 1, memory_group)
 
     stored = json.loads(draft_row(conn, memory_group)["passages_json"])
     assert stored == result.timeline["passages"]
     assert [p["photo_id"] for p in stored] == CORRECTED_PHOTO_IDS
-    again = build_presentation(conn, FakeModels(), audio, 1, memory_group)
+    again = build_presentation(conn, OutOfOrder(CORRECTED_VOTES), audio, 1, memory_group)
     assert [p["photo_id"] for p in again.timeline["passages"]] == CORRECTED_PHOTO_IDS
+    assert [p["text"] for p in again.timeline["passages"]] == [p["text"] for p in stored]
 
 
 def test_a_failed_draft_film_keeps_the_stored_photographs(conn, memory_group, audio):
     build_presentation(conn, OutOfOrder(STORED_PHOTOS), audio, 1, memory_group)
     edit_passage(conn, memory_group, 0, EDITED_TEXT)
     before = draft_row(conn, memory_group)
-    models = OutOfOrder(CORRECTED_PHOTOS, voice_off=True)
+    models = OutOfOrder(CORRECTED_VOTES, voice_off=True)
 
     with pytest.raises(NarrationFailed):
         build_presentation(conn, models, audio, 1, memory_group)
 
-    assert len(match_prompts(models)) == 4
+    assert len(match_prompts(models)) == 3
     assert draft_row(conn, memory_group) == before
 
 
@@ -2397,7 +2417,7 @@ def test_cancel_during_the_match_leaves_the_draft(conn, memory_group, audio):
     build_presentation(conn, OutOfOrder(STORED_PHOTOS), audio, 1, memory_group)
     edit_passage(conn, memory_group, 0, EDITED_TEXT)
     before = draft_row(conn, memory_group)
-    models = OutOfOrder(CORRECTED_PHOTOS)
+    models = OutOfOrder(CORRECTED_VOTES)
 
     with pytest.raises(Cancelled):
         build_presentation(conn, models, audio, 1, memory_group,
@@ -2453,16 +2473,18 @@ def test_a_draft_that_lost_a_photographs_introduction_keeps_its_pairs(conn, memo
                    revision=rows.revision)
     kept = [(p["photo_id"], p["text"]) for p in json.loads(draft_row(conn, memory_group)
                                                            ["passages_json"])]
-    assert [photo_id for photo_id, _ in kept] == [2, 1, 3]
+    assert [photo_id for photo_id, _ in kept] == [2, 3, 1]
     models = FakeModels()
     result = build_presentation(conn, models, audio, 1, memory_group)
     assert no_story_pass(models)
-    assert [(p["photo_id"], p["text"]) for p in result.timeline["passages"]] == kept
-    assert [s["photo_id"] for s in result.timeline["shots"]] == [2, 1, 3]
-    assert result.decisions["story"]["memory_order"] == "broken"
-    assert len(match_prompts(models)) == 3
+    # The words keep their order. No match call answers, so each passage takes the first
+    # waiting photograph (§11.1); the last one needs no call.
+    assert [p["text"] for p in result.timeline["passages"]] == [text for _, text in kept]
+    assert [s["photo_id"] for s in result.timeline["shots"]] == [1, 2, 3]
+    assert result.decisions["story"]["memory_order"] == "kept"
+    assert len(match_prompts(models)) == 2
     assert result.decisions["story"]["votes"] == [None, None, None]
-    assert result.decisions["story"]["photos"] == [1, 0, 2]
+    assert result.decisions["story"]["photos"] == [0, 1, 2]
 
 
 def test_a_draft_with_a_chosen_preset_is_read_by_it_alone(conn, memory_group, audio):

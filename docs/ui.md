@@ -286,13 +286,19 @@ and Esc/backdrop/× just closes it.
     grid→leaf push). With no such group the section is absent.
   - The routes (`web/people_api.py`): `GET /people`, `POST /people` (form `name`;
     answers the cards), `GET /people/{id}` (the person leaf),
-    `POST /people/{id}/rename` (form `name`) and `POST /people/{id}/delete` (409 with its
-    reason while the person owns a voice). A name error answers 400 (empty or too long)
+    `POST /people/{id}/rename` (form `name`), `POST /people/{id}/nickname` (form
+    `nickname`; empty clears it, over 80 characters answers 400 with its reason and changes
+    nothing) and `POST /people/{id}/delete` (409 with its reason while the person owns a
+    voice). A name error answers 400 (empty or too long)
     or 409 (taken) with its reason. A foreign or unknown id is a 404 on every
     `/people/{id}…` route.
 - `/people/{id}` — one person, the **leaf** of the People grid (design §13.1).
   - **Header:** "People › <name>" — "People" is a link that closes the page — a **⋯**
-    menu with **Rename…** (the New person rules) and **Delete person…**, and a **×**.
+    menu with **Rename…** (the New person rules), **Name in films** and **Delete
+    person…**, and a **×**. **Name in films** (Russian «Имя в фильмах») is the person's
+    nickname: a film calls the person by it, else by the first word of the name, never by
+    the surname (design §6, §11.1). The field shows the stored nickname, its placeholder is
+    the first word of the name, and **Save** posts it; an empty value clears it.
   - Then, all in place, with no link to another leaf (design §13.1): the person's
     **Voices** by name, as plain text ("No voices yet." with none), then **Record a
     voice**, a plain `<a href="/voices?person=<id>">` to the Voices grid (a grid, not a
@@ -590,7 +596,7 @@ and Esc/backdrop/× just closes it.
     holds no level of its own, so Esc closes at once.
 - `/feed/{key}` — the **memory film**: one memory played fullscreen as a directed
   short (design §11.1). Its controls sit in **one header** at the top: an **action
-  row** — the language selector, ↓ Download (ready film only) and the × close — that
+  row** — the language selector, ↓ Download and ❚❚ Pause (ready film only; Pause only while it plays) and the × close — that
   wraps on a narrow window, and below it, on a ready film, a **settings region** with
   the ↻ Regenerate form. The region folds like **Tell the story better**: a bar with
   **↻ Regenerate** and the **Film settings ▾** toggle (Russian: «Настройки фильма»), and a
@@ -812,7 +818,10 @@ and Esc/backdrop/× just closes it.
     shot's written line fades up from the bottom. The generated track loops underneath
     and **ducks automatically while the narration speaks** (WebAudio gain ramp, not a
     volume jump).
-  - **Controls:** **space** play/pause, **←** / **→** step a shot back or forward,
+  - **Controls:** **space** play/pause, **❚❚ Pause** in the action row while the film plays
+    (not before the first play, while paused, at the end or while recording; Russian
+    «❚❚ Пауза»; it hides with the action row after 2.5 s idle), **←** / **→** step a shot
+    back or forward,
     **Esc** or the **×** close. Stepping never touches history — §13.1 rule 3 — so
     close is always exactly one step back to `/organize?by=memories`, with the grid's
     scroll restored by bfcache. `prefers-reduced-motion` drops only the CAPTION's

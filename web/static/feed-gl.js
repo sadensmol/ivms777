@@ -1656,6 +1656,15 @@
   };
 
   start.addEventListener('click', toggle);
+  // THE PAUSE BUTTON — the same pause as Space, for a pointer (§11.1). It drops focus as
+  // it hides, so a later Space press is the page's play/pause, not a click on it.
+  const pauseButton = document.getElementById('pause');
+  if (pauseButton) {
+    pauseButton.addEventListener('click', () => {
+      pauseButton.blur();
+      if (playing) { pause(); }
+    });
+  }
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Tab') { wake(e); }
     if (!ready) return;

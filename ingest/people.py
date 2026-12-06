@@ -88,7 +88,7 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
     if person_id is not None:
         where, args = f"{where} AND pe.id = ?", [owner_id, person_id]
     rows = conn.execute(
-        "SELECT pe.id, pe.name,"
+        "SELECT pe.id, pe.name, pe.nickname,"
         " (SELECT COUNT(*) FROM faces f JOIN face_groups g ON g.id = f.group_id"
         "  WHERE g.person_id = pe.id AND g.owner_id = pe.owner_id) AS face_count"
         f" FROM people pe WHERE {where}",
@@ -107,6 +107,7 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
             name=row["name"],
             voice_names=tuple(sorted(voices.get(row["id"], []), key=str.casefold)),
             face_count=row["face_count"],
+            nickname=row["nickname"],
         )
         for row in rows
     ]
@@ -183,14 +184,34 @@ def create_person(conn: sqlite3.Connection, owner_id: int, name: str) -> Person:
 
 
 def film_name(name: str, nickname: str | None) -> str:
-    """What a film calls the person: the nickname, else the first word of the name."""
-    return ""
+    """What a film calls the person: the nickname, else the first word of the name. A film
+    never calls anyone by the surname (design §11.1)."""
+    if nickname and nickname.strip():
+        return nickname.strip()
+    words = name.split()
+    return words[0] if words else ""
 
 
 def set_nickname(conn: sqlite3.Connection, owner_id: int, person_id: int, nickname: str) -> Person:
     """An empty nickname clears it. A missing person raises `PersonNotFound`; a too long
     nickname `PersonError`."""
-    return Person(id=person_id, name="", voice_names=(), face_count=0)
+    clean = nickname.strip()
+    if len(clean) > NAME_MAX:
+        raise PersonError("A nickname can have at most {limit} characters.", limit=NAME_MAX)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        check_person(conn, owner_id, person_id)
+        conn.execute(
+            "UPDATE people SET nickname = ?, updated_at = ? WHERE id = ?",
+            (clean or None, _now(), person_id),
+        )
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    person = get_person(conn, owner_id, person_id)
+    assert person is not None  # checked under the lock a moment ago; only delete_person deletes
+    return person
 
 
 def rename_person(conn: sqlite3.Connection, owner_id: int, person_id: int, name: str) -> Person:
@@ -531,7 +552,20 @@ def film_names_in_photos(
 ) -> dict[int, list[str]]:
     """Per photo, the film names (`film_name`) of the people recognised in it, each once.
     A photo with no named face is not a key."""
-    return {}
+    found: dict[int, list[str]] = {}
+    for row in conn.execute(
+        "SELECT DISTINCT f.photo_id, pe.name, pe.nickname FROM faces f"
+        " JOIN face_groups g ON g.id = f.group_id"
+        " JOIN people pe ON pe.id = g.person_id"
+        " WHERE g.owner_id = ? AND f.photo_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY f.photo_id, pe.name COLLATE NOCASE",
+        (owner_id, json.dumps(list(photo_ids))),
+    ):
+        names = found.setdefault(row["photo_id"], [])
+        called = film_name(row["name"], row["nickname"])
+        if called not in names:
+            names.append(called)
+    return found
 
 
 def prune_empty_groups(conn: sqlite3.Connection, owner_id: int) -> int:
