@@ -15,7 +15,9 @@ model; this file is the per-route detail. Section references point into
   the menu never re-renders and the resource bar never blanks. Boost is **scoped to
   these links only**: every grid↔leaf drill-down (photo, similar, prev/next) is a
   full navigation, so §13.1's bfcache-based `history.back()` is unaffected.
-- **Resource bar** — live status at the **right of the nav row** on **every** page.
+- **Resource bar** — live status at the **right of the nav row** on **every** page
+  of the app shell, and on the film page (`/feed/{key}`) while its film is made or
+  waits, first in that page's top control row.
   It polls `GET /api/resources` (~2 s) and always renders the same shape:
 
   `RAM 7.1/7.4 GB · CPU 5% 51°C · GPU 99% 58°C · captioning · gemma4-E2B +vision`
@@ -126,7 +128,11 @@ and Esc/backdrop/× just closes it.
   command line to run next. Cancel returns to `/organize` with its state intact
   (design §13.1).
 - `/library` — infinite-scroll thumbnail grid. Hover shows caption and top tags; an
-  `×N` badge marks photos with exact duplicates. Left sidebar has two filter groups
+  `×N` badge marks photos with exact duplicates. A near-duplicate stack (design §6.3)
+  is one tile with a stack badge that counts its photos; it opens the stack on the
+  photo page (`ctx=stack:<id>`). The toolbar links to **Review stacks (N)**, the
+  `/stacks` page: every stack with its photos, **Make cover**, **Remove from stack**,
+  and the stacking job line (stage, percentage, Cancel, Find stacks again). Left sidebar has two filter groups
   with counts: model-derived tags per dimension, and EXIF facets (camera, lens, ISO
   and aperture ranges, year, time of day, orientation). A sort control offers capture
   date or any numeric facet. Filters and sort **apply on change** — no Apply button —
@@ -597,8 +603,14 @@ and Esc/backdrop/× just closes it.
   (`ivms777.settings.collapsed`), apart from the notes sheet's state. ↻ Regenerate works
   while folded and is the button that lights up when the film is out of date. Open, the
   body scrolls inside its own bounded height with a thin dark scrollbar. No control has a
-  fixed offset from another, each fades on its own (an exporting ↓ Download stays
-  fully visible), and the header's empty parts pass clicks through to the film. The
+  fixed offset from another, and the header's empty parts pass clicks through to the
+  film. While the film plays the controls are hidden, not dimmed: the settings region
+  (folded or open, with its scrollbar) is hidden for the whole playback, and the action
+  row and the busy notice hide after 2.5 s without pointer activity. A pointer move, a
+  pointer press or Tab shows them again; they stay while the pointer is over a header
+  control. Pause, the end and Esc show everything as before. Each control hides on its
+  own: an exporting ↓ Download stays fully visible and clickable, and a lit ↻ Regenerate
+  stays as the button alone, without the Film settings toggle. The
   language selector reads **Film language** (English / Русский), with a **✓** on each
   language whose film is ready; each language is prepared and cached separately, so
   switching offers its own Prepare rather than discarding the other.
@@ -637,7 +649,11 @@ and Esc/backdrop/× just closes it.
     with a thin dark scrollbar, when it is taller than the window; on a window 66rem or
     wider it leaves the right column free while the notes sheet shows.
     While the background job runs, an HTMX poll shows "Composing music and
-    narration…" and reloads the page the moment it finishes.
+    narration…" and reloads the page the moment it finishes. While the film is made
+    or waits behind another film, the top control row starts with the app's live
+    resource bar (the shell's `resources.js`, same text, ~2 s), and × stays at the
+    right end; the bar wraps on a narrow window. The ready player and the Prepare
+    screen with no build have no resource bar.
   - **Tell the story better:** the notes panel (design §11.3) also lists the film's
     narration, one row per passage, so the user edits the words instead of writing the
     story again. Its data is `<script id="narration-data" type="application/json">`
@@ -828,6 +844,22 @@ and Esc/backdrop/× just closes it.
   memory"** answer additionally renders that memory as the **same Organize memory
   card** below the reply; opening a photo from it pages **within the memory**
   (`ctx=chat-memory:<key>`) and closes back to the conversation (§10, §13.1).
+
+- `/shares` — the owner's **Shared links** (design §3.2, §13), opened from **Shared links**
+  in the Organize head. One row per active link: the target title, the kind (memory or
+  album), the expiry (never, or the last valid date, `YYYY-MM-DD`), the link URL in a
+  read-only field, and **Revoke** (`hx-post="/shares/<id>/revoke"`, answered with the
+  rows in place). Every Organize card has a closed **Share…** block — expiry date, **Show
+  people's names** (unchecked), **Create link** — an htmx POST to `/shares` with the
+  album's `fingerprint` (title + photo ids), that shows the linked title and the new URL,
+  or the refusal's reason (409 when the album changed since the page loaded), under the
+  form.
+- `/s/<token>` — the viewer's shared page, with no app shell (`share.html`, `share.css`):
+  title, description, for a memory link a **▶ Play film** button (and one link per other
+  ready language) that opens the film player over the page, then the photo grid.
+  `/s/<token>/photo/<id>` is the leaf: the link title and `N / M`, the detail preview,
+  ‹ / › (`location.replace`) and × (`history.back()`, fallback `/s/<token>`), Esc closes
+  (`share.js`). No nav, no notes, no narration panel, no download.
 
 ## Nav order
 

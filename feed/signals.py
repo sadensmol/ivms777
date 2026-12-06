@@ -159,7 +159,7 @@ def read_signals(conn: sqlite3.Connection, group_id: int) -> list[ShotSignal]:
         " COALESCE(p.ai_description, p.caption, '') AS description, p.camera, g.owner_id"
         " FROM group_photos gp JOIN photos p ON p.id = gp.photo_id"
         " JOIN groups g ON g.id = gp.group_id"
-        " WHERE gp.group_id = ? AND p.thumb_key IS NOT NULL"
+        " WHERE gp.group_id = ? AND p.thumb_key IS NOT NULL AND p.duplicate_of IS NULL"
         # The order the photographs were taken, for every film (§11.1); undated last.
         " ORDER BY p.shot_at IS NULL, p.shot_at, gp.rank",
         (group_id,),

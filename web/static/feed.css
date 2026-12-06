@@ -170,7 +170,20 @@
   cursor: pointer;
   transition: opacity 0.4s ease;
 }
-.feed-body.is-playing .feed-close { opacity: 0.25; }
+/* The shell's resource bar, shown only while a film is made or waits (design §13). The
+   backing keeps it legible over the drifting photographs; the auto margin keeps × at
+   the right end; it wraps on a narrow window instead of widening the row. */
+.feed-resbar {
+  margin-right: auto;
+  padding: 0.3rem 0.6rem;
+  border-radius: 0.4rem;
+  background: rgba(0, 0, 0, 0.55);
+  color: #bbb;
+  font: 12px/1.6 ui-monospace, monospace;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
 .feed-close:hover, .feed-close:focus { opacity: 1; }
 
 /* The Prepare screen scrolls as ONE region when it is taller than the window, with the
@@ -306,6 +319,7 @@
   align-items: center;
   gap: 0.4rem;
   margin: 0;
+  transition: opacity 0.4s ease;
 }
 .feed-lang-label { font-size: 0.8rem; opacity: 0.7; }
 .feed-lang button {
@@ -323,7 +337,7 @@
 .feed-lang button.is-current { opacity: 1; border-color: #999; }
 
 /* Regenerate, with what this film is and the narrator for the next one. The panel
-   carries its own scrim, so it fades with the control while the film plays. */
+   carries its own scrim. */
 .feed-regen {
   display: flex;
   flex-direction: column;
@@ -351,9 +365,21 @@
   transition: opacity 0.4s ease;
 }
 .feed-regen button[type="submit"]:hover { opacity: 1; }
-.feed-body.is-playing .feed-regen { opacity: 0.12; }
-.feed-body.is-playing .feed-lang { opacity: 0.15; }
 .feed-lang:hover { opacity: 1 !important; }
+
+/* WHILE THE FILM PLAYS the controls leave the picture (design §11.1). Dimmed was not
+   enough: a 12 % panel still reads clearly over a bright frame, and the region's own
+   scrollbar was never dimmed at all. The settings region goes for the whole playback;
+   the action row goes once the pointer rests (`is-idle`, set by feed-gl.js) and comes
+   back at its normal look on any pointer activity. */
+.feed-body.is-playing .feed-settings:not(:has(button.is-stale)) { display: none; }
+.feed-body.is-playing.is-idle .feed-lang,
+.feed-body.is-playing.is-idle .feed-close,
+.feed-body.is-playing.is-idle .feed-busy,
+.feed-body.is-playing.is-idle:not(.is-exporting) .feed-download {
+  opacity: 0;
+  pointer-events: none;
+}
 
 /* Only the CAPTION's slide-in is dropped here. The CAMERA is deliberately NOT gated
    on this: freezing it turned the film into a slideshow for anyone with macOS "Reduce
@@ -415,6 +441,7 @@
   font-size: 0.9rem;
   max-width: 80vw;
   text-align: center;
+  transition: opacity 0.4s ease;
 }
 
 /* What a film is missing, and why — shown on the title card so a silent film
@@ -531,7 +558,6 @@
   transition: opacity 0.4s ease;
 }
 .feed-download:hover { opacity: 1; }
-.feed-body.is-playing .feed-download { opacity: 0.12; }
 /* WHILE RECORDING it must stay readable and stay clickable — it is also the stop
    button, and a control that fades out mid-export is a control that looks broken. */
 .feed-body.is-exporting .feed-download {
@@ -821,9 +847,15 @@
   background: rgba(30, 80, 140, 0.9);
   animation: feed-nudge 2.2s ease-in-out infinite;
 }
-/* It stays lit even while the film plays, where the controls normally fade right
-   back — that is exactly when it would otherwise be missed. */
-.feed-body.is-playing .feed-regen:has(button.is-stale) { opacity: 1; }
+/* It stays lit even while the film plays, where the other controls are hidden — that
+   is exactly when it would otherwise be missed. It shows as the button ALONE: the rest
+   of the panel and its scrim would cover half the picture again (design §11.3). */
+.feed-body.is-playing .feed-regen:has(button.is-stale) {
+  padding: 0;
+  background: transparent;
+}
+.feed-body.is-playing .feed-regen:has(button.is-stale) .feed-settings-title,
+.feed-body.is-playing .feed-regen:has(button.is-stale) .feed-settings-body { display: none; }
 @keyframes feed-nudge {
   0%, 100% { box-shadow: 0 0 0 0 rgba(122, 184, 255, 0.55); }
   50%      { box-shadow: 0 0 0 0.5rem rgba(122, 184, 255, 0); }

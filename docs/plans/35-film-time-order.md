@@ -1,4 +1,4 @@
-# PLAN 34 — TECH-82: every film tells its photos in the order they were taken
+# PLAN 35 — TECH-82: every film tells its photos in the order they were taken
 
 - **Issue:** TECH-82 — https://linear.app/sadensmol/issue/TECH-82
 - **Repo:** `ivms777` only.

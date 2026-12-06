@@ -1,0 +1,21 @@
+{# The near-duplicate stacking job (§6.3): a named stage, a percentage and Cancel while it
+   runs; polled while it runs, waits or is queued. #}
+{% set busy = stack_job.state in ("running", "queued", "waiting") %}
+<div class="stack-job" id="stack-job"{% if busy %} hx-get="/stacks/job" hx-trigger="every 1500ms" hx-swap="outerHTML"{% endif %}>
+  <span class="stack-job-title">{{ t("Similar shots") }}:</span>
+  {% if stack_job.state == "running" %}
+    <span class="stack-job-stage">{{ t(stack_job.stage or "Reading photos") }} — {{ stack_job.percent }}%</span>
+    <progress value="{{ stack_job.percent }}" max="100"></progress>
+    <button type="button" hx-post="/stacks/cancel" hx-target="#stack-job" hx-swap="outerHTML">{{ t("Cancel") }}</button>
+  {% else %}
+    <span class="stack-job-state">
+      {% if stack_job.state == "queued" %}{{ t("starting soon") }}
+      {% elif stack_job.state == "waiting" %}{{ t("waiting for indexing to finish") }}
+      {% elif stack_job.state == "cancelled" %}{{ t("stopped — the stacks may be out of date") }}
+      {% else %}{{ tn("{count} stack", "{count} stacks", stack_job.stacks) }}{% endif %}
+    </span>
+    {% if stack_job.state != "queued" %}
+      <button type="button" hx-post="/stacks/run" hx-target="#stack-job" hx-swap="outerHTML">{{ t("Find stacks again") }}</button>
+    {% endif %}
+  {% endif %}
+</div>
