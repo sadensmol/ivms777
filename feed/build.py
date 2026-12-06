@@ -363,6 +363,7 @@ def build_presentation(
             shots=[s.brief() for s in told_signals[: len(edit.shots)]],
             language=language, digest=digest(shot_signals),
             photos=[s.story_line() for s in told_signals[: len(edit.shots)]],
+            times=[s.taken() for s in shot_signals[: len(edit.shots)]],
             facts=digest(shot_signals[: len(edit.shots)], guesses=False),
             cancelled=cancelled,
             # What the viewer typed into an earlier cut of this same film (§11.3).
@@ -391,12 +392,14 @@ def build_presentation(
         "teller_is_me": teller_is_me,
         "tribute": tribute_name or None,
         "passages": len(story.script),
-        # Whether the final photographs keep the memory's order, "kept" or "broken". A
-        # diagnostic: nothing acts on it (§11.1).
+        # Whether the proposed photographs, before the time guard, keep the order they
+        # were taken in, "kept" or "broken"; `held` names the passages the guard changed
+        # (§11.1).
         "memory_order": story.memory_order,
         "votes": list(story.votes),
         "photos": [index for index, _text in story.script],
         "matched": story.matched,
+        "held": list(story.held),
         "narrator_asked": story.narrator,
         "score_plan": [{"from": index, "brief": brief} for index, brief in story.score],
         "music_prompt": story.music_prompt,
@@ -615,7 +618,8 @@ def build_presentation(
     # and the narration's own sentence timings. It never raises: a failure falls back to
     # an even, beat-snapped arrangement (feed/conductor.py).
     # The conductor now chooses EFFECTS and transitions only. Order and timing already
-    # belong to the story and the voice, and no model gets to overrule them.
+    # belong to the story and the voice, and no model gets to overrule them. A film with
+    # no script keeps the order its photographs were taken in (§11.1).
     aligned = bool(segments) and len(segments) == len(edit.shots)
     edit = with_arrangement(edit, arrange(
         client, planner_model, title=title, description=description, edit=edit,
@@ -633,7 +637,7 @@ def build_presentation(
             f"THE FILM'S IDEA, for the whole film: {idea}" if idea else "",
             notes_for_prompt(viewer_notes, previous_seconds, photo_at=photo_at),
         ) if part),
-    ), keep_timing=aligned, keep_order=bool(story.script))
+    ), keep_timing=aligned, keep_order=True)
 
     step("saving the film")
     decisions["film"] = {"runtime": runtime, "shots": len(edit.shots),

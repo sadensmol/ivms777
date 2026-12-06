@@ -2591,7 +2591,8 @@ near-duplicate member (§6.1) is never a tribute's photo. A background job (stag
 Create cancels the running job and runs next) takes that person's captioned photos —
 all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
 smallest context — and makes ONE model call for the title, the story and the photo
-order, through the models service. The title always names the person. One more call
+order of its album (its film plays in capture-time order, §11.1), through the models
+service. The title always names the person. One more call
 writes the Russian title and story, as for any memory. A failed or unusable answer
 stores nothing, and the page says that no tribute could be written for that person.
 The tribute is stored as one more memory of kind `tribute` (§6), so it plays, takes
@@ -2686,7 +2687,8 @@ whole difference between a film and a slideshow with a soundtrack near it.
    grouped) and what the library already knows about each
    photo: orientation from `width`/`height`, the top-scoring label per tag dimension
    (`vibe`, `palette`, `light`, `quality`, `subject`, …), `place_city`, `shot_at`,
-   and its SigLIP vector. Pure SQL.
+   and its SigLIP vector. Pure SQL. The photographs are read in **capture-time order**:
+   oldest first, undated ones last, the memory's stored order breaking ties (below).
 2. **Direct** (`feed/director.py`) — turn those signals into an **`Edit`**: for each
    shot a duration, a **camera move** (scale + translation, eased), the **transition**
    into it, a **colour grade**, and whether it is a **hero** shot. Deterministic, no
@@ -2720,7 +2722,8 @@ whole difference between a film and a slideshow with a soundtrack near it.
    **The words are WRITTEN from what the photographs show, not from labels.** The
    story is written in its own call before any photograph is matched to it (one job,
    so it is a story and not a caption track), and that call — and the "write more"
-   follow-up — is shown every photograph's **description in the memory's order**, as
+   follow-up — is shown every photograph's **description in capture-time order**, each
+   line ending with when it was taken (` · YYYY-MM-DD HH:MM`), as
    the facts the story is built on, plus only the hard facts of the digest
    (`signals.digest(guesses=False)`: count, time, place, camera). It is NOT shown the
    zero-shot labels (mood, feeling, weather, light, setting, colour): they are guesses
@@ -2841,10 +2844,11 @@ previous film playable.
      like, when to reach for it and when not to, with every parameter's range explained.
 
    It returns, per position: which photograph plays, when it starts, how long it holds,
-   which effect with which parameters, and how it arrives. **It never reorders a film
-   with a script**: the story pass already put each photograph under its own words, so
-   the shot order is the told order (`keep_order`, "THE PHOTO ORDER BELONGS TO THE
-   MEMORY" below), and the conductor's answer gives the times and the effects.
+   which effect with which parameters, and how it arrives. **It never reorders a film**:
+   with a script, the story pass already put each photograph under its own words, so
+   the shot order is the told order; without one, the shots keep capture-time order
+   (`keep_order`, "EVERY FILM PLAYS IN CAPTURE-TIME ORDER" below). The conductor's answer
+   gives the times and the effects.
 
    Nothing trusts the answer. `director.with_arrangement` repairs it: every photograph
    appears exactly once, times are forced monotonic, names are validated, out-of-range
@@ -3029,12 +3033,12 @@ flowchart TB
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it, in memory order (no guessed labels)<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>teller = me in a tribute about me · a teller who is me reads each person's relation: Anna (my wife)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote stands, no vote keeps stage 2's photograph<br/>memory order recorded kept or broken, never corrected · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match runs: no vote keeps the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it + when it was taken, in capture-time order (no guessed labels) · told in that order<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>teller = me in a tribute about me · a teller who is me reads each person's relation: Anna (my wife)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote proposes it, no vote proposes stage 2's photograph<br/>the time guard keeps the most forward matches, the rest hold the photograph before: the film never goes back in time · held passages recorded · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match and the time guard run: no vote proposes the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
     beats["4c · Beats (PURE numpy, feed/beats.py)<br/>spectral flux → onset envelope → tempo → downbeats<br/>NO model"] --> cond
-    cond["5 · Conduct (model call 2, feed/conductor.py)<br/>briefed with: every photo's description + 10 tag dimensions +<br/>place/time/EXIF + people · every narration sentence's timing ·<br/>every downbeat · the whole effect library · the film's idea + the notes<br/>returns: WHEN each shot plays, with which effect + params<br/>never reorders a film with a script: the shots keep the told order<br/>repaired by director.with_arrangement · fallback = even + snapped"] --> persist
+    cond["5 · Conduct (model call 2, feed/conductor.py)<br/>briefed with: every photo's description + 10 tag dimensions +<br/>place/time/EXIF + people · every narration sentence's timing ·<br/>every downbeat · the whole effect library · the film's idea + the notes<br/>returns: WHEN each shot plays, with which effect + params<br/>never reorders any film: a film with a script keeps the told order, one with none keeps capture-time order<br/>repaired by director.with_arrangement · fallback = even + snapped"] --> persist
     persist["6 · Persist<br/>WAVs → data_dir/audio (content-addressed, §6.1)<br/>row → memory_presentations(group_id, language)<br/>saved film: voice check → WAVs → row in one transaction<br/>timeline.passages + script · a used draft is rebased in the same transaction"] --> play
     persist -- "a used saved voice was deleted (no WAV written)" --> failed
     play["/feed/{key}?lang=… — WebGL2 player<br/>CLOCK = the soundtrack's currentTime, never a timer<br/>36 shot effects + 14 transitions, one fragment shader<br/>NO model · NO ffmpeg · a LEAF under the memory grid (§13.1)"] --> save
@@ -3167,11 +3171,13 @@ With a draft (`feed/narration.py`):
 - **Each passage's photograph is matched again.** A stored photograph can be wrong, and
   edited words can describe another picture. So after `draft_story` the build runs
   `story.match_photographs` (below), with the photographs' descriptions, the context the
-  server reports and Cancel. A vote sets its passage's photograph. No vote, a failed call
-  or Cancel keeps the stored photograph. The words, their order, the voices, the narrator,
-  the cards and the score plan do not change. The film records the diagnostic
-  `memory_order`, "kept" or "broken", from the final photographs (below); nothing relabels
-  them.
+  server reports and Cancel. A vote proposes its passage's photograph. No vote, a failed
+  call or Cancel proposes the stored photograph. The time guard (`story.in_time_order`,
+  below) then sets the final photographs, so the film never goes back in time, and the
+  film records the passages it changed in `held`. The words, their order, the voices, the
+  narrator, the cards and the score plan do not change. The film records the diagnostic
+  `memory_order`, "kept" or "broken", from the proposed photographs, before the guard
+  (below).
 - **A changed row loses its title card.** A card was written for the words of its passage.
   So a change that gives a row new text removes that row's card from the draft's script,
   at the seed and at every later change: `save_passage` and `rewrite_passages` alike. A
@@ -3430,12 +3436,18 @@ delete."), and, when a draft exists, "Deletes your edited narration in: <Languag
 The narrator choices in `memory_narrators` stay, and so does the film's idea
 (`memory_ideas`): a retelling neither reads nor changes it.
 
-**THE PHOTO ORDER BELONGS TO THE MEMORY.** It is decided once, by the memory-composing
-agent (`albums/compose.py`), which now returns an `order` alongside `keep`/`title`/
-`description`: every kept photograph exactly once, pictures of the same thing placed
-next to each other so they read as one beat, and those groups sequenced the way the day
-would be told. The **description is written for that order**. The Organize album shows
-it, and the story pass of every film of that memory is shown the photographs in that order.
+**EVERY FILM PLAYS IN CAPTURE-TIME ORDER** (TECH-82). A memory film, a tribute film, a
+film of an edited narration and a film with no script all read their photographs in the
+order they were taken (`signals.read_signals`): oldest first, photographs with no
+`shot_at` after the dated ones, and the stored order breaking ties. Memories built before
+this play that way too, with no rebuild. The memory-composing agent (`albums/compose.py`)
+and the tribute writer (`albums/tribute.py`) still return an `order` alongside `keep`/
+`title`/`description`: every kept photograph exactly once, pictures of the same thing
+next to each other. That stored order is the Organize album's, the chat memory card's and
+the waiting screen's; no film follows it. The story pass is shown the photographs oldest
+first, each line ending with its date and time, and told to tell them in that order: what
+happened earlier comes earlier, never opening on a later photograph and never going back
+to an earlier one as if it came after.
 
 **The told order is the film's order.** The passages are never sorted. Sentence `i` of
 the story is passage `i`: its words, its `/speak` chunk, its voice, its shot, its title
@@ -3448,39 +3460,48 @@ in one sampled answer, beside the cards, the cast and the score, and on the film
 2026-11-04 it put "двух котиков … в плетёной корзине" on the photograph of one cat. So
 after stage 2, and after `draft_story` for an edited narration (above),
 `story.match_photographs` makes one small call per passage, at temperature 0, with the schema `{"photo": int}`. The call holds that one sentence and the numbered
-photographs, in the memory's order: their descriptions, else their briefs, through
+photographs, in capture-time order: their descriptions, else their briefs, through
 `_listing` and `brief_chars`, so a long memory still fits the context. It asks only which
 photograph the sentence describes. It has no order clause: one call sees one sentence, so
 it has no position to judge an order from. A usable answer is that passage's vote, and it
-sets that passage's photograph. An unusable answer (no JSON, no integer, a number outside
-the listing) is no vote: the passage keeps the photograph it came with, stage 2's or the
-draft's. A transport exception stops the calls, and every remaining passage keeps the
-photograph it came with. The step never raises and never rewrites a word. Only the photographs change, so every text, voice, card
-and score entry stays on its passage.
+proposes that passage's photograph. An unusable answer (no JSON, no integer, a number outside
+the listing) is no vote: the passage proposes the photograph it came with, stage 2's or the
+draft's. A transport exception stops the calls, and every remaining passage proposes the
+photograph it came with. The time guard below then sets the final photographs. The step
+never raises and never rewrites a word. Only the photographs change, so every text, voice,
+card and score entry stays on its passage.
 
-**Votes stand.** Nothing moves a photograph to serve coverage or chronology. A return to
-an earlier photograph, a match out of the memory's order and a photograph no sentence is
-about all stay: a photograph under words it was not matched to is the defect, not the cure.
-**A repeat is not a reorder**, so the memory's order binds first appearances only:
-photograph N first appears only after photographs 1 to N-1 have, and a return to an earlier
-one is always allowed. `decisions["story"]["memory_order"]` records this for the final
-photographs (`story.introduces_in_order`): `kept` or `broken`. It is a diagnostic: `broken`
-logs at info level, and no call and no change follow. `decisions["story"]` also holds
-`votes` (per passage, the 0-based photograph its call chose, or null for no vote), `photos` (the final 0-based photographs) and `matched` (false when
-stage 2's own photographs came from the even fallback, which is not a real match). Removing
-a passage of an edited narration (§11.1 above) can make a later return to a photograph its
-first appearance; that film reads `broken`, and the words and their order stay as the user
-left them.
+**The film never goes back in time.** The photographs are numbered oldest first, so a
+film in time order is one whose passages' photographs never decrease. A late photograph
+opening the film, or a return to an early one as if it came after, is the defect the owner
+reported (TECH-82). So `story.in_time_order` sets the final photographs from the proposed
+ones (each passage's vote, else the photograph it came with). It keeps as they are the
+most passages whose photographs never go back; on a tie, the set that shows the most
+different photographs; on a further tie, the earliest passages. Every other passage holds
+the photograph of the passage before it, and a passage before the first kept one takes
+that one's photograph. Pure and deterministic: `[5,0,1,2,3,4]` plays `[0,0,1,2,3,4]`,
+`[0,1,0,2]` plays `[0,1,1,2]`. A held passage can show the photograph before it under words
+matched to another one; telling the story in capture-time order is what keeps that rare.
+The same guard runs on the film of an edited narration, whose words and their order stay
+as the user left them. A photograph no sentence is about stays left out.
 
-The conductor never reorders the shots of a film with a script (`with_arrangement`
-with `keep_order`): this order holds for every film, also when the voice's segments do
-not pair with the passages. Exact sync — shot `i` starts on segment `i` — needs paired
+`decisions["story"]` records `votes` (per passage, the 0-based photograph its call chose,
+or null for no vote), `photos` (the final 0-based photographs, never decreasing), `held`
+(the 0-based passages whose photograph the guard changed) and `matched` (false when stage
+2's own photographs came from the even fallback, which is not a real match).
+`decisions["story"]["memory_order"]` is a diagnostic of the proposed photographs, before
+the guard (`story.introduces_in_order`): `kept` when each photograph first appears only
+after every earlier-taken one has, else `broken`.
+
+The conductor never reorders the shots of any film (`with_arrangement` with
+`keep_order`): the told order holds for a film with a script, also when the voice's
+segments do not pair with the passages, and capture-time order holds for a film with
+none. Exact sync — shot `i` starts on segment `i` — needs paired
 segments (`keep_timing`); without them the conductor's monotonic times stand and every
-passage time stays null. The memory's order changes only when the memory itself is rebuilt.
-Without this the same memory came out in a different sequence on every regeneration and
-never looked like itself twice. The agent's `order` is repaired, never trusted: invented
-ids are dropped and forgotten ones appended, so a memory cannot silently lose a
-photograph it decided to keep.
+passage time stays null. Capture time does not change between regenerations, so the
+same memory never comes out in a different sequence. The agent's stored `order` is
+repaired, never trusted: invented ids are dropped and forgotten ones appended, so a
+memory cannot silently lose a photograph it decided to keep.
 
 **EVERY PHOTOGRAPH GETS ITS CHANCE, BEST EFFORT.** A shot is a passage, so a film can
 only show as many photographs as its story has passages — and a memory's photographs were

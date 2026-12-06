@@ -76,8 +76,8 @@ def test_a_photograph_line_names_every_person_and_leaves_unnamed_photos_bare(
     prompt = told(models)
     named = photo_line(prompt, 2)[len("2. caption 2"):]
     assert "Anna" in named and "Max" in named
-    assert photo_line(prompt, 1) == "1. caption 1"
-    assert photo_line(prompt, 3) == "3. caption 3"
+    assert photo_line(prompt, 1) == "1. caption 1 · 2025-07-12 11:00"
+    assert photo_line(prompt, 3) == "3. caption 3 · 2025-07-12 13:00"
 
 
 # --- AC4: the chosen saved voice's person tells the story ------------------------------
