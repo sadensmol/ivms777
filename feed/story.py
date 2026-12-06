@@ -550,6 +550,26 @@ def in_time_order(photos: Sequence[int]) -> list[int]:
     return final
 
 
+def moved_on(photos: Sequence[int], shot_count: int) -> list[int]:
+    """The guarded photographs (`in_time_order`), with a repeat moved on to the next
+    photograph in time order where one fits (§11.1, TECH-86).
+
+    A passage that shows the photograph before it shows the next one not shown yet
+    instead, while that one comes before the next photograph the film moves on to (or the
+    end of the film). A passage where the film moves on keeps its photograph, so the film
+    still never goes back in time.
+    """
+    final: list[int] = []
+    for at, photo in enumerate(photos):
+        if at == 0 or photo > photos[at - 1]:
+            final.append(photo)
+            continue
+        ahead = next((later for later in photos[at + 1:] if later > photo), shot_count)
+        following = final[-1] + 1
+        final.append(following if following < ahead else final[-1])
+    return final
+
+
 def _dress(client, model: str, told: list[str], title: str, description: str, edit: Edit,
            shots: list[str] | None, language: str, digest: str, notes: str,
            directions: str, speakers: str, context_tokens: int | None,
@@ -618,8 +638,8 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
     asked for, which is how two cats ended up on the picture of one. A usable answer
     proposes its passage's photograph; anything else proposes the photograph the passage
     came with: stage 2's, or an edited narration's stored one. `in_time_order` then keeps
-    the film from going back in time, and `held` names the passages it changed. A
-    photograph left out stays left out. Only photographs change, so the voices, cards and
+    the film from going back in time, `moved_on` turns a repeat into the next photograph
+    where one fits, and `held` names the passages whose photograph they changed. Only photographs change, so the voices, cards and
     score stay on their passages. `memory_order` is read from the proposed photographs.
     NEVER raises.
     """
@@ -649,7 +669,7 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
             votes[at] = photo - 1
     proposed = [index if vote is None else vote
                 for vote, (index, _text) in zip(votes, story.script)]
-    final = in_time_order(proposed)
+    final = moved_on(in_time_order(proposed), shot_count)
     return replace(story,
                    script=tuple((photo, text) for photo, (_index, text)
                                 in zip(final, story.script)),

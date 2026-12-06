@@ -287,7 +287,9 @@ def test_a_matcher_that_fails_part_way_still_never_goes_back():
     matched = match_photographs(Voting([2, RuntimeError("gone")]), "m", story, LISTING, 4,
                                 None)
 
-    assert [photo for photo, _ in matched.script] == [1, 1, 2, 2]
+    # The guard plays [1, 1, 2, 2]; the last passage then moves on to photograph 3 instead
+    # of repeating 2 (TECH-86).
+    assert [photo for photo, _ in matched.script] == [1, 1, 2, 3]
     assert matched.votes == (2, None, None, None)
     assert matched.held == (0, 3)
     assert [text for _, text in matched.script] == list(TEXTS)
