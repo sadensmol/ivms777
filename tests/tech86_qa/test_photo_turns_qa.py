@@ -1,9 +1,12 @@
-"""TECH-86 AC5, AC6 (owner's rule after the TECH-82 merge, "Both"): the film never goes
-back in time, and where the time order allows, a passage moves on to the next photograph
-not shown yet instead of repeating the one before it (design §11.1).
+"""TECH-86 AC5, AC6 (owner's rule after the TECH-82 merge, "Both", as decided in review 3):
+the film never goes back in time, and a passage that would repeat a photograph shows a
+photograph not shown yet instead, a later or an earlier one, wherever the film can stay in
+time order (design §11.1).
 
 The photographs are numbered in the order they were taken, so a film in time order is one
-whose passages' photographs never decrease."""
+whose passages' photographs never decrease. Such a film can show at most one photograph per
+passage and at most every photograph, so it shows min(passages, photographs) different
+ones."""
 
 import json
 import random
@@ -11,7 +14,7 @@ from itertools import pairwise
 
 import pytest
 
-from feed.story import Story, in_time_order, match_photographs
+from feed.story import Story, match_photographs
 
 RANDOM_SEED = 86
 RANDOM_FILMS = 300
@@ -69,12 +72,12 @@ def test_a_held_return_shows_the_next_unshown_photograph():
     assert [text for _, text in story.script] == [f"Passage {at}." for at in range(1, 5)]
 
 
-def test_a_repeat_moves_on_only_up_to_the_next_photograph_the_film_reaches():
-    assert shown(matched([0, 0, 0, 2], 4)) == [0, 1, 1, 2]
+def test_repeats_before_a_later_match_take_every_unshown_photograph():
+    assert shown(matched([0, 0, 0, 2], 4)) == [0, 1, 2, 3]
 
 
-def test_the_last_passages_move_on_to_the_photographs_after_them():
-    assert shown(matched([1, 1, 1], 3)) == [1, 2, 2]
+def test_a_repeat_takes_an_earlier_unshown_photograph_when_none_comes_later():
+    assert shown(matched([1, 1, 1], 3)) == [0, 1, 2]
 
 
 @pytest.mark.parametrize(
@@ -105,19 +108,7 @@ def test_a_cancelled_match_still_moves_on_instead_of_repeating():
 # --- AC6 ---------------------------------------------------------------------------------
 
 
-def _repeats_only_where_nothing_fits(photos: list[int], photo_count: int) -> bool:
-    """A passage shows the photograph before it only when no photograph lies after it in
-    time and before the next photograph the film moves on to (or the end of the film)."""
-    for at in range(1, len(photos)):
-        if photos[at] != photos[at - 1]:
-            continue
-        ahead = next((later for later in photos[at + 1 :] if later > photos[at]), photo_count)
-        if photos[at] + 1 < ahead:
-            return False
-    return True
-
-
-def test_a_film_never_goes_back_and_repeats_only_where_no_unshown_photograph_fits():
+def test_a_film_never_goes_back_and_shows_as_many_photographs_as_time_order_allows():
     generator = random.Random(RANDOM_SEED)
     for _ in range(RANDOM_FILMS):
         photo_count = generator.randrange(2, 7)
@@ -125,16 +116,11 @@ def test_a_film_never_goes_back_and_repeats_only_where_no_unshown_photograph_fit
 
         photos = shown(matched(votes, photo_count))
 
-        guarded = in_time_order(votes)
         case = (votes, photo_count, photos)
+        assert len(photos) == len(votes), case
         assert all(a <= b for a, b in pairwise(photos)), case
         assert all(0 <= photo < photo_count for photo in photos), case
-        assert all(
-            photos[at] == guarded[at]
-            for at in range(1, len(votes))
-            if guarded[at] > guarded[at - 1]
-        ), case
-        assert _repeats_only_where_nothing_fits(photos, photo_count), case
+        assert len(set(photos)) == min(len(votes), photo_count), case
 
 
 def test_a_run_of_repeats_moves_on_up_to_the_next_kept_match():

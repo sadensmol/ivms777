@@ -90,3 +90,54 @@ def test_another_owners_nickname_is_not_a_name_here(conn):
     set_nickname(conn, 2, add_person(conn, owner_id=2, name=FULL_NAME), NICKNAME)
 
     assert not names_people(conn, OWNER, [f"{NICKNAME}: {LEGEND_TITLE}"])
+
+
+def test_people_who_share_a_first_name_keep_their_own_relations(conn, audio):
+    for pid in PHOTOS:
+        add_photo(
+            conn,
+            photo_id=pid,
+            content_hash=f"h{pid}",
+            thumb_key=f"{pid}.jpg",
+            width=4000,
+            height=3000,
+            ai_title=f"caption {pid}",
+            shot_at=f"2025-07-12T1{pid}:00:00",
+        )
+    relations = {
+        ME: Relation.ME,
+        "Анна Иванова": Relation.WIFE,
+        "Анна Смирнова": None,
+        "Саша Петров": Relation.SON,
+        "Саша Иванов": Relation.BROTHER,
+    }
+    faces = {ME: 1, "Анна Иванова": 1, "Анна Смирнова": 2, "Саша Петров": 3, "Саша Иванов": 3}
+    people = {name: add_person(conn, name=name) for name in relations}
+    for name, pid in faces.items():
+        add_face(
+            conn,
+            photo_id=pid,
+            group_id=add_face_group(conn, person_id=people[name]),
+            vector=(1.0, 0.0),
+        )
+    for name, relation in relations.items():
+        if relation is not None:
+            set_relation(conn, OWNER, people[name], relation)
+    group = store_tribute(
+        conn,
+        title="Sergey and the cake",
+        description="Cake everywhere.",
+        photo_ids=list(PHOTOS),
+        person_id=people[ME],
+        person_name=ME,
+    )
+    models = FakeModels()
+
+    build_presentation(conn, models, audio, OWNER, group)
+
+    prompt = told(models)
+    assert "Анна (my wife)" in photo_line(prompt, 1)
+    friend = photo_line(prompt, 2)
+    assert "Анна" in friend and "Анна (" not in friend
+    brothers = photo_line(prompt, 3)
+    assert "Саша (my son)" in brothers and "Саша (my brother)" in brothers
