@@ -487,11 +487,7 @@ def release_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> FaceG
     group; None when the face is missing. The old group is deleted when it is left empty."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        face = conn.execute(
-            "SELECT f.group_id FROM faces f JOIN photos p ON p.id = f.photo_id"
-            " WHERE f.id = ? AND p.owner_id = ?",
-            (face_id, owner_id),
-        ).fetchone()
+        face = _shown_face(conn, owner_id, face_id)
         if face is None:
             conn.execute("ROLLBACK")
             return None
@@ -500,17 +496,99 @@ def release_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> FaceG
             (owner_id, _now()),
         ).lastrowid
         conn.execute("UPDATE faces SET group_id = ?, pinned = 1 WHERE id = ?", (new_group, face_id))
-        if face["group_id"] is not None:
-            conn.execute(
-                "DELETE FROM face_groups WHERE id = ?"
-                " AND NOT EXISTS (SELECT 1 FROM faces WHERE group_id = face_groups.id)",
-                (face["group_id"],),
-            )
+        _delete_if_empty(conn, face["group_id"])
     except BaseException:
         _rollback(conn)
         raise
     conn.execute("COMMIT")
     return group_detail(conn, owner_id, int(new_group))
+
+
+def _shown_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> sqlite3.Row | None:
+    """The owner's face that is not hidden (`group_id`, `group_size`), else None."""
+    row: sqlite3.Row | None = conn.execute(
+        "SELECT f.group_id, (SELECT COUNT(*) FROM faces x WHERE x.group_id = f.group_id)"
+        " AS group_size FROM faces f JOIN photos p ON p.id = f.photo_id"
+        " WHERE f.id = ? AND p.owner_id = ? AND f.dismissed = 0",
+        (face_id, owner_id),
+    ).fetchone()
+    return row
+
+
+def _delete_if_empty(conn: sqlite3.Connection, group_id: int | None) -> None:
+    if group_id is None:
+        return
+    conn.execute(
+        "DELETE FROM face_groups WHERE id = ?"
+        " AND NOT EXISTS (SELECT 1 FROM faces WHERE group_id = face_groups.id)",
+        (group_id,),
+    )
+
+
+def _largest_group(conn: sqlite3.Connection, owner_id: int, person_id: int) -> int | None:
+    row = conn.execute(
+        "SELECT g.id FROM face_groups g LEFT JOIN faces f ON f.group_id = g.id"
+        " WHERE g.owner_id = ? AND g.person_id = ?"
+        " GROUP BY g.id ORDER BY COUNT(f.id) DESC, g.id LIMIT 1",
+        (owner_id, person_id),
+    ).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def link_face(
+    conn: sqlite3.Connection, owner_id: int, face_id: int, person_id: int
+) -> FaceGroup | None:
+    """Move this one face to the owner's person: pinned, into the person's largest group, or
+    a new group of that person when they have none; a face alone in its group attaches its
+    group instead. An emptied group is deleted. Returns the face's group now; None when the
+    face (or a hidden one) or the person is missing."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        face = _shown_face(conn, owner_id, face_id)
+        if face is None or not _person_exists(conn, owner_id, person_id):
+            conn.execute("ROLLBACK")
+            return None
+        if face["group_id"] is not None and face["group_size"] == 1:
+            group_id = int(face["group_id"])
+            _set_person(conn, owner_id, group_id, person_id)
+        else:
+            target = _largest_group(conn, owner_id, person_id)
+            if target is None:
+                target = int(
+                    conn.execute(
+                        "INSERT INTO face_groups(owner_id, person_id, created_at) VALUES (?, ?, ?)",
+                        (owner_id, person_id, _now()),
+                    ).lastrowid
+                    or 0
+                )
+            group_id = target
+            conn.execute(
+                "UPDATE faces SET group_id = ?, pinned = 1 WHERE id = ?", (group_id, face_id)
+            )
+            _delete_if_empty(conn, face["group_id"])
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    return group_detail(conn, owner_id, group_id)
+
+
+def dismiss_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> bool:
+    """Delete face: hide the face for good, out of its group; an emptied group is deleted.
+    The photo stays. False when the face is missing or hidden already."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        face = _shown_face(conn, owner_id, face_id)
+        if face is None:
+            conn.execute("ROLLBACK")
+            return False
+        conn.execute("UPDATE faces SET dismissed = 1, group_id = NULL WHERE id = ?", (face_id,))
+        _delete_if_empty(conn, face["group_id"])
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    return True
 
 
 def photo_faces(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> list[PhotoFace]:
@@ -531,7 +609,7 @@ def photo_faces(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> list[
             " FROM faces f JOIN photos p ON p.id = f.photo_id"
             " LEFT JOIN face_groups g ON g.id = f.group_id AND g.owner_id = p.owner_id"
             " LEFT JOIN people pe ON pe.id = g.person_id"
-            " WHERE p.id = ? AND p.owner_id = ? ORDER BY f.box_x, f.id",
+            " WHERE p.id = ? AND p.owner_id = ? AND f.dismissed = 0 ORDER BY f.box_x, f.id",
             (photo_id, owner_id),
         )
     ]
@@ -543,7 +621,7 @@ def _face_group_on_photo(
     """The face's row (`group_id`) when the face is on the owner's photo, else None."""
     row: sqlite3.Row | None = conn.execute(
         "SELECT f.group_id FROM faces f JOIN photos p ON p.id = f.photo_id"
-        " WHERE f.id = ? AND f.photo_id = ? AND p.owner_id = ?",
+        " WHERE f.id = ? AND f.photo_id = ? AND p.owner_id = ? AND f.dismissed = 0",
         (face_id, photo_id, owner_id),
     ).fetchone()
     return row

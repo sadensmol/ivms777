@@ -505,7 +505,8 @@ CREATE TABLE IF NOT EXISTS faces (
   vector     BLOB NOT NULL,
   model      TEXT NOT NULL,                       -- '<face model key>@<revision>'
   pinned     INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  dismissed  INTEGER NOT NULL DEFAULT 0          -- the owner deleted the face: hidden for good, in no group
 );
 CREATE INDEX IF NOT EXISTS faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX IF NOT EXISTS faces_group_id_idx ON faces(group_id);

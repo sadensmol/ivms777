@@ -1,0 +1,57 @@
+{# The face viewer (design §13 `/people/{id}`, `/faces/{id}`, §13.1): one dialog shared by the
+   person leaf and the face-group leaf, driven by face-viewer.js. It is leaf state: no history,
+   no URL change, and Esc closes it before the page.
+
+   `face_viewer_list` goes INSIDE the page part the page swaps (`swap`, its id), so every swap
+   refreshes the faces the viewer steps through. `face_viewer_dialog` goes OUTSIDE it, so an
+   open viewer survives the swap; its #face-viewer-actions is swapped from the same answer.
+   The actions act on the face shown, alone: face-viewer.js sets each form's action to
+   /faces/face/<id>/<data-action>. #}
+{% macro face_viewer_list(faces, swap) %}
+<div class="face-viewer-host" data-face-viewer data-face-viewer-swap="{{ swap }}">
+  <ol class="face-viewer-list" hidden>
+    {% for face in faces %}
+      <li data-face-id="{{ face.id }}" data-photo-id="{{ face.photo_id }}"></li>
+    {% endfor %}
+  </ol>
+</div>
+{% endmacro %}
+
+{% macro face_viewer_dialog(people, current_person_id, can_release) %}
+<dialog id="face-viewer" class="face-viewer" aria-label="{{ t("Faces") }}">
+  <div class="face-viewer-head">
+    <span class="face-viewer-position"></span>
+    <button type="button" class="face-viewer-close voices-close" aria-label="{{ t("Close") }}">×</button>
+  </div>
+  <div class="face-viewer-body">
+    <button type="button" class="face-viewer-prev" aria-label="{{ t("Previous face") }}">‹</button>
+    <img class="face-viewer-crop" alt="" width="200" height="200">
+    <img class="face-viewer-photo" alt="" width="200" height="200">
+    <button type="button" class="face-viewer-next" aria-label="{{ t("Next face") }}">›</button>
+  </div>
+  <div id="face-viewer-actions" class="face-viewer-actions">
+    {% set others = people | rejectattr("id", "equalto", current_person_id) | list %}
+    {% if others %}
+      <form class="js-face-viewer-form face-viewer-link" method="post" data-action="link">
+        <label for="face-viewer-person">{{ t("This is") }}</label>
+        <select id="face-viewer-person" name="person_id" required>
+          {% for person in others %}
+            <option value="{{ person.id }}">{{ person.name }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit">{{ t("Attach") }}</button>
+      </form>
+    {% endif %}
+    {% if can_release %}
+      <form class="js-face-viewer-form face-viewer-release" method="post" data-action="release">
+        <button type="submit" class="reprocess-btn">{{ t("Not this person") }}</button>
+      </form>
+    {% endif %}
+    <form class="js-face-viewer-form face-viewer-delete" method="post" data-action="delete"
+          data-confirm="{{ t("Delete this face? It is hidden everywhere for good. The photo stays.") }}">
+      <button type="submit" class="danger">{{ t("Delete face") }}</button>
+    </form>
+  </div>
+  <p class="face-viewer-error voices-error" role="alert" hidden></p>
+</dialog>
+{% endmacro %}

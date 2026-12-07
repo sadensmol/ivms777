@@ -453,7 +453,8 @@ faces (
   vector     BLOB NOT NULL,                                           -- float32, L2-normalised, the entry's dim (512)
   model      TEXT NOT NULL,                                           -- '<face model key>@<revision>'
   pinned     INTEGER NOT NULL DEFAULT 0,                              -- 1 = moved by the owner; grouping never moves it
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  dismissed  INTEGER NOT NULL DEFAULT 0                               -- 1 = deleted by the owner: in no group, shown nowhere
 );
 CREATE INDEX faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX faces_group_id_idx ON faces(group_id);
@@ -580,7 +581,8 @@ tables, copy every row and id, drop the old ones, rename, recreate the indexes �
 SQLite cannot change a foreign key in place, and a plain drop of `face_groups` would
 clear every face's group. `people.relation` is an added column, ensured on every migrate
 without a version change (design §6): an existing person gets NULL, and the schema
-script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. A face stores no file; a crop is cut from the detail thumbnail on
+script then creates `people_one_me`. `PRAGMA foreign_key_check` runs at the end. `faces.dismissed` is an added column too,
+ensured on every migrate without a version change (design §6): an existing face gets 0. A face stores no file; a crop is cut from the detail thumbnail on
 request (design §13). The stack tables and the two `photos.stack_choice*` columns came
 later without a version change: every migrate creates missing tables and adds missing
 columns, so an older database gains them with no data moved.

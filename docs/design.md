@@ -1543,7 +1543,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   and the person's groups. A `faces` row is one face of one photo: the box in 0..1 of the
   upright image (`box_x`, `box_y`, `box_w`, `box_h`), the detector `score`, the
   L2-normalised float32 `vector`, `model` = `<key>@<revision>`, and `pinned` = the
-  owner moved it by hand ("Not this person"), so grouping never moves it again.
+  owner moved it by hand ("Not this person", or Link in the face viewer), so grouping
+  never moves it again, and `dismissed` = the owner deleted the face (**Delete face** in
+  the face viewer, §13): the row stays, in no group, and is shown, counted and grouped
+  nowhere — not on a person, a face group, "Faces to name", the photo's faces layer, the
+  people filter or a film. A new scan that finds it again keeps the row, so it stays
+  hidden; the photo itself is never touched. An added column, ensured on every migrate.
   `photos.faces_scan` is the stamp of the detection settings the photo's faces were
   found with (§4.1); NULL = scanned before the stamp existed. A new scan of a photo
   keeps each old face it finds again (box overlap, intersection over union, of 0.5 or
@@ -4333,8 +4338,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   the form says "This names all N faces of this group." when the group holds more than
   one face. Each action is a POST to `/photo/{id}/faces/{face_id}/assign` or `/person`,
   answered with the layer and the People line, swapped in place. It works on every
-  photo leaf, whatever its `ctx` (library, album, memory, similar, chat). All
-  drill-down navigation obeys §13.1.
+  photo leaf, whatever its `ctx` (library, album, memory, similar, chat, person). A
+  photo opened from a person page carries `ctx=person:<id>`: it is shown "In <name>"
+  with `N / M`, prev/next step through that person's photos in the person page's order
+  (newest shot first, no shot time last), and close goes back to the person page
+  (§13.1). All drill-down navigation obeys §13.1.
 - **`/organize`** — a principle dropdown (date grain / memories / tributes / camera /
   place) over album cards; memories has the background Rebuild control; the last-opened
   view is remembered. **Tributes** (`/organize?by=tributes`, §11) shows the tribute
@@ -4398,8 +4406,29 @@ that the six top-level links swap without re-rendering the nav. The routes:
   lists no cloning entry for the profile (§4.1; mac, jetson and cloud each list one), the
   text "Voice copy is not available on this device." instead; their **face groups** each with up to four
   crops, the number of faces and **Remove from this person** (the group returns to
-  "Faces to name"), and the thumbnails of the **photos** with their faces. Another
-  owner's person or a missing id answers 404. Under the header, **Who is this to you?**
+  "Faces to name"), and the thumbnails of the **photos** with their faces, newest shot
+  first. The person page is the grid of its photos: each thumbnail is a plain link to
+  the photo leaf `/photo/<photo>?ctx=person:<id>` (§13.1). Each face crop opens the
+  **face viewer** at that face, and **Go through faces (N)** opens it at the first face;
+  it steps through every face of the person, the groups in page order and the faces in
+  group order. Another owner's person or a missing id answers 404.
+
+  The **face viewer** is one dialog shared by the person page and the face-group page
+  `/faces/{id}`: the same partial (`_face_viewer.html`) and the same script
+  (`face-viewer.js`). It shows the face crop, the thumbnail of its photo and `N / M`,
+  with ‹ / › and ← / → to step (not while a field of the viewer has focus). It acts on
+  the face shown, alone: **This is** <person> with **Attach** (Link — the select lists
+  the owner's people but the face's own person) moves the face, pinned, into that
+  person's largest face group, or a new group of theirs when they have none; a face
+  alone in its group attaches its group instead. **Not this person** moves the face out
+  to a new pinned group with no person, listed under "Faces to name"; it is offered when
+  the face's group has a person or holds more than one face. **Delete face** asks first,
+  then hides the face for good (§6). An emptied group is deleted. Each action is a POST
+  (`/faces/face/{face_id}/link`, `/release`, `/delete`) answered 204, or 404 with its
+  reason for another owner's or a missing face or person, shown in the viewer's error
+  line. After an action the page part refreshes in place; the viewer stays on the face
+  when it is still listed, else shows the face now at that place, and closes when no
+  face is left. Under the header, **Who is this to you?**
   sets the person's relation to the owner (§6): a select of "Not set", "Me" and the
   relations (Wife, Husband, Son, …, Friend) with **Save**, answered in place. The page
   then shows the label ("Me", «Это я»; "Wife", «Жена»), and so does the person's card on
@@ -4435,7 +4464,9 @@ that the six top-level links swap without re-rendering the nav. The routes:
   on a face moves it out to a new group of its own and pins it, so it never rejoins a
   group automatically; that group is listed under "Faces to name", so the face can be
   named; a one-face group does not offer it. Every action answers the
-  group leaf, swapped in place. A face crop (`/faces/crop/{face_id}`) is cut from the
+  group leaf, swapped in place. Each crop opens the **face viewer** (see `/people/{id}`)
+  over the group's faces; when its last face is deleted the group is gone, and the leaf
+  closes up to `/people`. A face crop (`/faces/crop/{face_id}`) is cut from the
   detail thumbnail on request, by the face box plus a margin of 20% of its side;
   another owner's face answers 404.
 - **`/voices/{id}`** — one voice, the leaf of the Voices grid (§13.1). The header reads
@@ -4647,12 +4678,16 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    the face group `/faces/{id}` (a "Faces to name" crop is a plain link, the one push).
    Every action on either leaf (rename, delete, attach, create a person, Remove from
    this person, Not this person) is a POST answered in place, never a push: the URL
-   changes only through `replaceState`. The person page shows the person's voices,
-   face groups and photos in place and links to no other leaf — not to a voice, a face
-   group or a photo (that would be leaf-to-leaf). Its one way out besides close is
-   **Record a voice**, a plain link to the Voices grid `/voices?person=<id>`: a move to
-   another top-level grid, like a nav link, never a leaf-to-leaf move. Back from there
-   returns to the person page. The voice page names its person as
+   changes only through `replaceState`. The person page shows the person's voices and
+   face groups in place and links to no other leaf — not to a voice or a face group.
+   **It is also the grid of the person's photos**: a photo thumbnail is a plain link to
+   the photo leaf with `ctx=person:<id>` (a push, like any grid→leaf), so history is
+   People → person → photo and each close goes up exactly one level. Its other way out
+   besides close is **Record a voice**, a plain link to the Voices grid
+   `/voices?person=<id>`: a move to another top-level grid, like a nav link, never a
+   leaf-to-leaf move. Back from there returns to the person page. The **face viewer**
+   (§13) on the person page and the face-group page is leaf state: opening it, stepping
+   and its actions push no history and leave the URL as it is. The voice page names its person as
    plain text, with no link to the person page, and the photo page's People line holds
    no link either. **The photo leaf's faces layer** (§13) is leaf state too: showing
    or hiding it, opening an Add to person form, Attach and Create push no history and
@@ -4692,6 +4727,14 @@ in front of bfcache and break the `[grid, leaf]` invariant.
      leaf was opened from the grid, else to `/voices`.
    - The **person leaf** (`/people/{id}`) and the **face-group leaf** (`/faces/{id}`)
      need no `ctx` either, for the same reason: their grid is `/people`.
+   - `ctx=person:<id>` → the grid is the **person page** `/people/<id>`: the leaf pages
+     within the owner's person's photos in the person page's order (newest shot first,
+     no shot time last), titled with the person's name, with no collage; close runs
+     `history.back()` to the person page, with `/people/<id>` as the fallback link. A
+     missing or foreign person, or a photo the person is not in, falls back to the
+     library. This one grid is itself a leaf of `/people`, so its history is three
+     deep (People → person → photo); every close still goes up one level and no photo
+     is ever replayed, because every move at the photo level still replaces.
    - `ctx=chat` → the grid is the **conversation**; close returns to `/chat`. A
      cited thumbnail carries this ctx, and it pages within the photos the current
      chat session cited (its evidence set), never the wider library.
@@ -4740,8 +4783,10 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    never reads `history.length`. Leaving through a nav link with a live recording or
    an unsaved take asks first. The person leaf and the face-group leaf close the same
    way: × and Esc run `history.back()` when the page carries `data-from-grid` (same
-   origin, path `/people`), else `location.replace("/people")`. They hold no level of
-   their own. Deleting a person closes the person leaf the same way. The photo leaf
+   origin, path `/people`), else `location.replace("/people")`. They hold one level of
+   their own: the open face viewer (§13). Esc closes the face viewer first and only then
+   the page. Deleting a person closes the person leaf the same way, and so does deleting
+   the last face of a face group on its leaf. The photo leaf
    holds one level of its own: an open Add to person form of the faces layer (§13).
    Esc closes the form first and only then closes the photo; while a field of the form
    has focus, ← and → type in the field and never page.

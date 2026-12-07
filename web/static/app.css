@@ -713,6 +713,25 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
 .update-notice[hidden] { display: none; }
 .update-notice button { font: inherit; cursor: pointer; }
 
+/* The face viewer (design §13): one dialog over the person leaf and the face-group leaf. */
+.face-viewer-open { padding: 0; border: 0; background: none; cursor: pointer; border-radius: 6px; }
+.face-viewer-open:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+.person-photo { display: block; }
+.face-viewer { width: min(34rem, 94vw); padding: 1rem 1.25rem; background: #151515; color: #ddd;
+  border: 1px solid #2a2a2a; border-radius: 12px; }
+.face-viewer::backdrop { background: rgba(0, 0, 0, 0.6); }
+.face-viewer-head { display: flex; align-items: center; justify-content: space-between; }
+.face-viewer-body { display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin: 12px 0; }
+.face-viewer-body img { width: 180px; height: 180px; object-fit: cover; border-radius: 8px;
+  background: #222; }
+.face-viewer-prev, .face-viewer-next { font-size: 28px; padding: 4px 10px; }
+.face-viewer-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.face-viewer-actions form { display: flex; align-items: center; gap: 8px; }
+@media (max-width: 520px) {
+  .face-viewer-body img { width: 120px; height: 120px; }
+}
+
 /* Generated videos (§11.2, §13): their grid and the video leaf. */
 .videos-title { margin: 0; font-size: 18px; }
 .video-tile { aspect-ratio: 16 / 9; }

@@ -142,7 +142,7 @@ from ingest.jobs import (
     reprocess,
     reprocess_one,
 )
-from ingest.people import people_in_photos
+from ingest.people import get_person, people_in_photos, person_photos
 from ingest.pipeline import drain_pass
 from ingest.stacks import (
     StackRef,
@@ -184,6 +184,7 @@ from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.notice import clear_update, planned_update
+from web.people_api import newest_shot_first
 from web.people_api import register as register_people_api
 from web.share_api import register as register_share_api
 from web.stacks_api import register as register_stacks_api
@@ -2274,6 +2275,23 @@ def create_app(settings: Settings) -> FastAPI:
                                                   len(stack.photo_ids)),
                         "description": None}
             # The stack is gone (a new stacking run renumbers them) — fall back to the library.
+        if ctx_param and ctx_param.startswith("person:"):
+            # A photo opened from a person page (§13.1): the grid IS that page, so the leaf
+            # pages within the person's photos in its order; close returns to it.
+            person = None
+            try:
+                person = get_person(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
+            except ValueError:
+                pass
+            if person is not None:
+                return {
+                    "ids": newest_shot_first(
+                        ctx.conn, person_photos(ctx.conn, owner, person.id)
+                    ),
+                    "title": person.name,
+                    "description": None,
+                }
+            # The person is gone or not the owner's — fall back to the library.
         if ctx_param and ctx_param.startswith("similar:"):
             # Drilled into a photo FROM another photo's "similar" strip: this layer
             # IS that origin photo's similar set, and it pages within it (§9, §13).
@@ -2391,6 +2409,8 @@ def create_app(settings: Settings) -> FastAPI:
             if len(parts) == 4:
                 _, by, grain, _key = parts
                 return f"/organize?by={by}" + (f"&grain={grain}" if grain else "")
+        if ctx_param and ctx_param.startswith("person:"):
+            return f"/people/{ctx_param.split(':', 1)[1]}"
         library_query = _query_string(params)
         library_url = "/library" + (f"?{library_query}" if library_query else "")
         if ctx_param and ctx_param.startswith(("similar:", "duplicates:")):
