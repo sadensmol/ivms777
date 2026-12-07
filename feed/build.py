@@ -50,7 +50,7 @@ from feed.saved_voices import (
     token,
 )
 from feed.score import plan_sections
-from feed.signals import digest, read_signals, with_relations
+from feed.signals import digest, read_signals, span, with_relations
 from feed.store import (
     Presentation,
     prune_orphan_audio,
@@ -70,7 +70,7 @@ from feed.voice import (
     voice_label,
 )
 from i18n import COUNTDOWN_END, COUNTDOWN_MINUTES, COUNTDOWN_SECONDS, UserMessage
-from ingest.people import me_person, relations_by_name
+from ingest.people import film_name, get_person, me_person, relations_by_person
 from models.catalog import cloning_entry_for
 from storage.base import Storage
 from storage.keys import content_key
@@ -278,7 +278,13 @@ def build_presentation(
     # One energy for the whole film — pace, narrator and score — so it cannot contradict
     # itself (§11.1); None lets each measure the photos' tags.
     tribute = tribute_person(conn, group_id)
-    tribute_name = tribute[1] if tribute is not None else ""
+    tribute_name = ""
+    if tribute is not None:
+        # A film calls a person by the FILM NAME, never the surname (§11.1). A person
+        # deleted since keeps the name the tribute was told with, cut the same way.
+        hero = get_person(conn, owner_id, tribute[0])
+        tribute_name = (film_name(hero.name, hero.nickname) if hero is not None
+                        else film_name(tribute[1], None))
     forced_energy = HIGH if tribute is not None else None
     _mark_running(conn, group_id, language, current_signature(conn, owner_id))
     shot_signals = read_signals(conn, group_id)
@@ -327,7 +333,10 @@ def build_presentation(
     # instead of being rejected whole — which is what an over-long listing did: llama-server
     # refused the call and the film failed for want of narration.
     context_tokens = _context_tokens(client)
-    photos = [s.story_line() for s in shot_signals[: len(edit.shots)]]
+    # Photographs taken on different days are never told as one day (§11.1): the story
+    # is told their span, and each line carries its date.
+    film_span = span(shot_signals[: len(edit.shots)])
+    photos = [s.story_line(dated=bool(film_span)) for s in shot_signals[: len(edit.shots)]]
     # THE USER'S EDITED NARRATION, when there is one: its words are the script, spoken as
     # written, and no story pass runs. Only each passage's photograph is asked for again
     # (§11.1 "Edited narration is spoken as written").
@@ -348,21 +357,25 @@ def build_presentation(
         # name. Automatic casts after the words, so its "I" stays unnamed (§11.1).
         me = me_person(conn, owner_id)
         if tribute is not None and me is not None and tribute[0] == me.id:
-            teller, teller_is_me = me.name, True
+            teller, teller_is_me = film_name(me.name, me.nickname), True
         elif saved_chosen and chosen.voice_id is not None:
             chosen_voice = get_voice(conn, owner_id, chosen.voice_id)
-            if chosen_voice is not None:
-                teller = chosen_voice.person_name or ""
-                teller_is_me = me is not None and chosen_voice.person_id == me.id
+            teller_person = (get_person(conn, owner_id, chosen_voice.person_id)
+                             if chosen_voice is not None and chosen_voice.person_id is not None
+                             else None)
+            if teller_person is not None:
+                teller = film_name(teller_person.name, teller_person.nickname)
+                teller_is_me = me is not None and teller_person.id == me.id
         # A teller who is "me" is told who is who to them: "Anna (my wife)". A relation is
         # relative to me, so any other teller keeps the bare names (§11.1).
-        told_signals = (with_relations(shot_signals, relations_by_name(conn, owner_id), language)
+        told_signals = (with_relations(shot_signals, relations_by_person(conn, owner_id),
+                                       language)
                         if teller_is_me else shot_signals)
         story = write_story(
             client, planner_model, title=title, description=description, edit=edit,
             shots=[s.brief() for s in told_signals[: len(edit.shots)]],
             language=language, digest=digest(shot_signals),
-            photos=[s.story_line() for s in told_signals[: len(edit.shots)]],
+            photos=[s.story_line(dated=bool(film_span)) for s in told_signals[: len(edit.shots)]],
             times=[s.taken() for s in shot_signals[: len(edit.shots)]],
             facts=digest(shot_signals[: len(edit.shots)], guesses=False),
             cancelled=cancelled,
@@ -379,6 +392,7 @@ def build_presentation(
             teller=teller,
             idea=idea,
             tribute=tribute_name,
+            span=film_span,
         )
     # THE STORY IS THE FILM. The shot list is rebuilt from the script's passages, not
     # from the photo list: a shot is a passage, and a photograph is what illustrates it.
@@ -403,6 +417,9 @@ def build_presentation(
         "narrator_asked": story.narrator,
         "score_plan": [{"from": index, "brief": brief} for index, brief in story.score],
         "music_prompt": story.music_prompt,
+        # Each story check round's problems; the last round is the one that passed or the
+        # last rewrite allowed (§11.1).
+        "review": [list(problems) for problems in story.review],
         "notes_uncovered": uncovered_notes(story.narration, viewer_notes and notes_for_prompt(
             viewer_notes, previous_seconds, photo_at=photo_at)),
     }

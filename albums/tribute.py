@@ -15,7 +15,7 @@ from albums.memory_store import TRIBUTE_KIND, Memory
 from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import LANGUAGES as FILM_LANGUAGES
 from inference.client import ChatMessage, InferenceClient
-from ingest.people import Person, Relation, person_photos
+from ingest.people import Person, Relation, film_name, person_photos
 from search.people import PersonPhotos
 
 logger = logging.getLogger(__name__)
@@ -138,11 +138,13 @@ def compose_tribute(
     candidates = list(photo_ids)
     if progress is not None:
         progress(WRITING, 20)
+    # The FILM NAME, never the surname: friends at a party do not toast a surname (§11).
+    hero = film_name(person.name, person.nickname)
     messages: list[ChatMessage] = [
         {"role": "system",
          "content": (_PROMPT_ME if person.relation is Relation.ME else _PROMPT)
-         .format(name=person.name)},
-        {"role": "user", "content": f"The hero: {person.name}\n"
+         .format(name=hero)},
+        {"role": "user", "content": f"The hero: {hero}\n"
                                     + _summarise(conn, owner_id, candidates,
                                                  limit=MAX_TRIBUTE_PHOTOS)},
     ]
@@ -157,8 +159,8 @@ def compose_tribute(
         logger.warning("tribute for person %s: no usable answer; reply=%s", person.id,
                        json.dumps(turn, ensure_ascii=False))
         return None
-    if person.name.casefold() not in title.casefold():
-        title = f"{person.name}: {title}"
+    if hero.casefold() not in title.casefold():
+        title = f"{hero}: {title}"
     dropped = set(turn.get("drop_photo_ids") or [])
     kept = [pid for pid in candidates if pid not in dropped]
     if len(kept) < MIN_TRIBUTE_PHOTOS:

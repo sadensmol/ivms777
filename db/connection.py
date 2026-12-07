@@ -63,6 +63,7 @@ def _has_photos_table(conn: sqlite3.Connection) -> bool:
 # table, so column drift has to be repaired explicitly.
 _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("photos", "ai_title", "TEXT"),
+    ("people", "nickname", "TEXT"),
     ("photos", "ai_description", "TEXT"),
     ("photos", "caption_vec", "BLOB"),
     ("photos", "faces_scan", "TEXT"),

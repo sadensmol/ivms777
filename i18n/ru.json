@@ -1016,5 +1016,8 @@
  "Remove all duplicates — keep the main photo": "Убрать все повторы — оставить главный снимок",
  "Near-duplicates of {label}": "Почти одинаковые с «{label}»",
  "This photo has no near-duplicates, so it cannot be removed here.": "У этого снимка нет почти одинаковых, поэтому здесь его убрать нельзя.",
- "At least one photo of the group must stay in the library.": "Хотя бы один снимок группы должен остаться в библиотеке."
+ "At least one photo of the group must stay in the library.": "Хотя бы один снимок группы должен остаться в библиотеке.",
+ "Name in films": "Имя в фильмах",
+ "A nickname can have at most {limit} characters.": "Прозвище может содержать не больше {limit} символов.",
+ "❚❚ Pause": "❚❚ Пауза"
 }
