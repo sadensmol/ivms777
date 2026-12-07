@@ -4,7 +4,7 @@ and the hidden face, and the plan snapshot exists."""
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parents[2] / "docs"
-PLAN = DOCS / "plans" / "36-person-photos-and-face-viewer.md"
+PLAN = DOCS / "plans" / "37-person-photos-and-face-viewer.md"
 
 
 def _flat(text: str) -> str:
