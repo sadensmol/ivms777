@@ -12,9 +12,10 @@ from albums.memory_store import (
     rewrite_memory,
     stored_signature,
     tribute_person,
+    tribute_prompt,
 )
 from albums.seeds import Candidate, seed_candidates
-from albums.tribute import MIN_TRIBUTE_PHOTOS, compose_tribute, tribute_photos
+from albums.tribute import compose_tribute
 from inference.client import InferenceClient
 from ingest.people import Person, get_person
 
@@ -79,8 +80,8 @@ def rebuild_memory(
     The candidate is the memory's CURRENT photographs, so the agent is re-ordering and
     re-describing what is already there rather than re-clustering the library.
 
-    A tribute is retold as a tribute (§11): about its person, from their photos as they
-    are now.
+    A tribute is retold as a tribute (§11): about its person, from its own photos and the
+    story it was told from.
 
     Returns the new memory, or None when the agent could not produce one — in which
     case nothing is written and the old memory stands.
@@ -107,17 +108,16 @@ def _retell_tribute(
     conn: sqlite3.Connection, client: InferenceClient, model: str, owner_id: int,
     group_id: int, tribute: tuple[int, str],
 ) -> Memory | None:
-    """The person's photos are picked again, so the tribute takes in what was named since.
-    A person deleted since keeps the tribute's own photos and the name it was told with."""
+    """The owner chose the tribute's photos and its story (§11), so a retelling keeps both.
+    A person deleted since keeps the name the tribute was told with."""
     person_id, name = tribute
     person = get_person(conn, owner_id, person_id)
-    photo_ids = tribute_photos(conn, owner_id, person_id) if person is not None else []
-    if len(photo_ids) < MIN_TRIBUTE_PHOTOS:
-        photo_ids = main_photo_ids_for_group(conn, group_id)
     if person is None:
         person = Person(id=person_id, name=name, voice_names=(), face_count=0)
-    memory = compose_tribute(conn, client, model, owner_id, person, photo_ids,
-                             signature=current_signature(conn, owner_id))
+    memory = compose_tribute(conn, client, model, owner_id, person,
+                             main_photo_ids_for_group(conn, group_id),
+                             signature=current_signature(conn, owner_id),
+                             prompt=tribute_prompt(conn, group_id))
     if memory is None:
         return None
     rewrite_memory(conn, group_id, memory)

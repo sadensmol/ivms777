@@ -292,7 +292,9 @@ library.
 - **A tribute job** (§11) belongs to the account that asked for it. One runs at a time.
   A second Create of the same account replaces its own job; another account's Create
   waits in line (one per account, in the order asked) and never cancels it. Progress,
-  Cancel and a failed tribute's note show and act only on the account's own job.
+  Cancel and a failed tribute's note show and act only on the account's own job. The
+  review page's **suggestion job** is one per account too: a new request of the account
+  cancels its old one, and its progress, stories and Cancel answer only for the account.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
 
@@ -1370,8 +1372,10 @@ The library is one SQLite file. **The full DDL — every table and index, the
   photo may belong to any number of memories (§11). A memory's `params` hold its build
   `signature`, its `kind` (`event`, `theme` or `tribute`) and its Russian `texts`. A
   **tribute** (§11) is a `groups(kind='memory')` row with `params.kind = "tribute"`,
-  `params.person_id` (the `people` id it is about) and `params.person_name` (the name it
-  was told with, kept when the person is deleted). No schema change: it is one more
+  `params.person_id` (the `people` id it is about), `params.person_name` (the name it
+  was told with, kept when the person is deleted) and `params.prompt` (the story the
+  owner chose or wrote for it, absent when there was none). A person can have several
+  tributes. No schema change: it is one more
   memory, so its film, notes and narration drafts cascade from it like any memory's.
   The owner can delete one memory or tribute (§11, §13): one transaction deletes its
   `memory_fts` row and its `groups` row, and its `group_photos`, films, notes, narrator
@@ -2641,28 +2645,43 @@ written from, so a Retell during the call is never overwritten. The film page sh
 in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
 the stage-2 plan keep the English title and description.
 
-**Tributes.** A **tribute** (Russian «Посвящение») is a funny, birthday-style story
-about ONE person — the hero of every line. It has its own **Tributes** entry in the
-dropdown. The owner picks a person there: anyone with a named face (§6) in at least two
-captioned photos and no tribute yet. Only main photos count and are picked: a
-near-duplicate member (§6.1) is never a tribute's photo. A background job (stage, percent, Cancel; a second
-Create cancels the running job and runs next) takes that person's captioned photos —
-all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
-smallest context — and makes ONE model call for the title, the story and the photo
-order of its album (its film plays in capture-time order, §11.1), through the models
-service. The tribute is written with the person's **film name** (§6: the nickname, else
-the first word of the name), never the surname, and the title always names them by it.
-One more call
-writes the Russian title and story, as for any memory. A failed or unusable answer
-stores nothing, and the page says that no tribute could be written for that person.
-The tribute is stored as one more memory of kind `tribute` (§6), so it plays, takes
-notes and is retold like a memory; it shares the memories' `memory-<index>` key order.
+**Tributes.** A **tribute** (Russian «Посвящение») is a story about ONE person — the
+hero of every line — funny and birthday-style unless the owner's story asks for another
+tone. It has its own **Tributes** entry in the dropdown. The owner picks a person there:
+anyone with a named face (§6) in at least two captioned photos, also a person who already
+has a tribute — **a person can have several tributes**, each with its own photos and story.
+The pick opens the person's **review page** (§13): every captioned main photo of the
+person, oldest first, each with a checkbox; a near-duplicate member (§6.1) is never shown
+or picked. The 24 spread evenly from the oldest to the newest (so one prompt fits the
+smallest context) are checked first, or all of them when there are fewer; the owner
+chooses 2 to 24. When the page opens, a **suggestion job** (stage, percent, Cancel; one
+per account, a new request cancels the old one) makes ONE model call over the checked
+photos, through the models service, and suggests three short tribute stories in the UI
+language; **Suggest again** asks again for the current choice. A suggestion is a button
+that fills the story field, and the owner edits it or writes their own (at most 1000
+characters). A failed or unusable call says that no story ideas could be written, and
+offers to try again. **Create tribute** refuses fewer than 2 (none checked included) or
+more than 24 photos, a
+photo that is not one of the person's captioned main photos, and a longer story, with the
+reason, and starts nothing. A background job (stage, percent, Cancel; a second Create
+cancels the running job and runs next) then makes ONE model call for the title, the story
+and the photo order of its album (its film plays in capture-time order, §11.1) from the
+chosen photos only, led by the owner's story: its plot and tone win, its facts still come
+only from the photos. The tribute and its suggestions are written with the person's
+**film name** (§6: the nickname, else the first word of the name), never the surname, and
+the title always names them by it. One more call writes the Russian title and story, as
+for any memory. A failed or unusable answer stores nothing,
+and the page says that no tribute could be written for that person. The tribute is stored
+as one more memory of kind `tribute` (§6), with its story in `params.prompt`, so it plays,
+takes notes and is retold like a memory; it shares the memories' `memory-<index>` key
+order. Its story becomes its film's idea (`memory_ideas`, §11.1), or its description when
+it was made with no story. A create that posts only the person (no photos, no story) still
+makes a funny birthday tribute from the 24 spread photos.
 **Rebuild memories never touches a tribute**: the swap, the stale signature and the
-Memories grid all leave tributes out. **Retell** of a tribute picks the person's photos
-again and writes it again as a tribute, in place; a person deleted since keeps the
-tribute's photos and the name it was told with. One tribute per person: Retell
-refreshes it in place, and Delete removes it so the person is offered in the picker
-again and a new tribute can be created.
+Memories grid all leave tributes out. **Retell** of a tribute keeps its own photos and its
+story and writes it again as a tribute, in place; it leaves its film idea as it is; a
+person deleted since keeps the name it was told with. Delete removes one tribute; the
+person's other tributes stay, and the person stays in the picker.
 
 **Deleting a memory or a tribute.** Each memory card and each tribute card has a Delete
 control (§13). After a confirmation it deletes that one memory by its stored id, never by
@@ -2696,10 +2715,13 @@ flowchart TB
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
     ui --> mdelete["Delete one memory (card, confirmed)<br/>its films, notes, narration go · photos stay<br/>a later rebuild may make it again"]
-    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned MAIN photos (named face groups, §6; near-duplicates out, §6.1)<br/>at most 24, spread evenly oldest → newest"]
-    tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>about me: told by me, in the first person<br/>title names the person · photo order"]
+    tstart["Pick a person (anyone with 2+ captioned photos, also with a tribute)"] --> treview["Review page: the person's captioned MAIN photos (named face groups, §6; near-duplicates out, §6.1)<br/>24 spread evenly oldest → newest checked first · the owner chooses 2 to 24"]
+    treview --> tsuggest["Suggest stories (background job: stage · percent · Cancel)<br/>ONE agent call over the chosen photos · 3 stories in the UI language"]
+    tsuggest --> tstory["The owner picks a story and edits it, or writes one"]
+    treview --> tstory
+    tstory --> twrite["Create tribute (background job: stage · percent · Cancel)<br/>Write the tribute (ONE agent call) from the chosen photos only<br/>led by the owner's story · default funny, birthday-style · the person is the hero<br/>about me: told by me, in the first person<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
-    tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
+    tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name + prompt<br/>the story becomes the film's idea<br/>other memories and tributes untouched · rebuild (5) keeps it"]
     tstore --> tui["/organize?by=tributes"]
     tui --> tdelete["Delete one tribute (card, confirmed)<br/>its films, notes, narration go · photos stay"]
     tdelete --> tstart
@@ -2872,7 +2894,9 @@ whole difference between a film and a slideshow with a soundtrack near it.
    casts the narrator while it reads the idea; a chosen narrator stays. Every film
    records the idea in `decisions["story"]["idea"]` (null when there was none) and
    the asked music in `decisions["score"]["asked"]`. With no idea every prompt is as
-   before.
+   before. A new tribute's idea starts as the story it was made from, or its description
+   when it had none (§11), so its Prepare form opens with that story in the field, ready
+   to change.
 4. **Audio** — narration (`POST /speak`) and the score (`POST /music`), both `BATCH`.
    **Narration is MANDATORY and music is not.** A film is a story being told; with no
    voice there is no film, only a slideshow. So a narration that cannot be written in
@@ -4315,9 +4339,22 @@ that the six top-level links swap without re-rendering the nav. The routes:
   place) over album cards; memories has the background Rebuild control; the last-opened
   view is remembered. **Tributes** (`/organize?by=tributes`, §11) shows the tribute
   cards — memory cards, with their films, notes and Retell — and above them a person
-  picker: each person with a named face in at least two captioned photos and no tribute
-  yet, with that number, and **Create tribute** (`POST /organize/tributes`). The job
-  shows its stage for the person and a percentage, polled from
+  picker: each person with a named face in at least two captioned photos, with that
+  number, also a person who already has a tribute, and **Review photos**, a GET form to
+  the person's review page `/organize/tributes/new?person_id=<id>`. The review page is a
+  leaf of the Tributes grid (§13.1; × and Esc go back to it, `/organize?by=tributes` as
+  the fallback): the person's captioned main photos with checkboxes and "N chosen, at most
+  24", the suggested stories (`POST /organize/tributes/suggest`, polled from
+  `/organize/tributes/suggest/progress`, **Cancel** `POST
+  /organize/tributes/suggest/cancel`), each a button that fills the story field, the
+  story field and **Create tribute** (`POST /organize/tributes` with `person_id`,
+  `photo_ids`, `prompt` and `choice`, which marks the photos as the owner's choice so no
+  box checked is refused rather than read as the default 24; a refused choice answers 422
+  and the page shows its reason, Suggest included; Create and Suggest are disabled outside
+  2–24 checked). Create is sent with no history entry and, once accepted, goes up to the
+  grid like × (`history.back()`, so history stays `[grid, leaf]`, §13.1); the grid
+  returned from bfcache refreshes its tributes bar so the job shows. The job then
+  shows on the Tributes grid its stage for the person and a percentage, polled from
   `/organize/tributes/progress`, with **Cancel** (`POST /organize/tributes/cancel`).
   With no one to offer, the page points to naming faces on `/people`. A tribute's film,
   its Retell and a photo opened from its card all return to the Tributes grid. An **Organize files…** button turns the current principle into a

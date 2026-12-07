@@ -526,7 +526,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_people_api(app, context, templates)
     register_share_api(app, context, templates)
     register_stacks_api(app, context, templates)
-    register_tributes_api(app, context, planner_model)
+    register_tributes_api(app, context, planner_model, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
         # Main photos only (§6.1) AND EXIF facets AND model tags AND date range AND people
