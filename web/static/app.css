@@ -712,3 +712,22 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
                  padding: 0.5rem 1rem; background: #2d3a55; color: #f2f4f8; font-size: 14px; }
 .update-notice[hidden] { display: none; }
 .update-notice button { font: inherit; cursor: pointer; }
+
+/* Generated videos (§11.2, §13): their grid and the video leaf. */
+.videos-title { margin: 0; font-size: 18px; }
+.video-tile { aspect-ratio: 16 / 9; }
+.video-badge { background: #8ab4f8; color: #111; border-radius: 4px; padding: 1px 6px;
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+.video-tile .video-badge { position: absolute; top: 6px; left: 6px; }
+.video-tile-info { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 8px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75)); color: #fff;
+  display: flex; flex-direction: column; font-size: 12px; }
+.video-tile-title { font-weight: 600; }
+.video-tile-meta { color: #cfcfcf; }
+.video-view { display: flex; flex-direction: column; gap: 12px; }
+.video-head { display: flex; align-items: center; gap: 12px; }
+.video-collection { margin: 0; color: #888; }
+.video-stage { position: relative; display: flex; align-items: center; justify-content: center; }
+.video-player { width: 100%; max-height: 75vh; background: #000; }
+.video-panel h2 { margin: 0 0 4px; }
+.video-meta { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: #888; }

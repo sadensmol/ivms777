@@ -34,7 +34,8 @@ API.
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
 - Cloud model APIs of any kind.
-- Video files.
+- Video files from a camera. The only videos the library holds are the ones the app
+  makes from a memory's film (§11.2).
 
 ## 3. Constraints and targets
 
@@ -695,6 +696,24 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   profile, else `None`.
 - Only the `faces` stage asks for it, through `POST /faces/detect` (§5.1).
 
+**The video model** animates one photograph into a clip of a few seconds for a film's
+video (§11.2). It is `catalog.VIDEO_MODELS`: one entry, **LTX-Video 2B 0.9.6 distilled**
+(`Lightricks/LTX-Video`, pinned to one commit), loaded through `diffusers`: the
+distilled transformer and VAE from one file, the repo's T5-XXL text encoder, 8 sampling
+steps and no guidance. It takes the picture AND a text prompt, so the story can steer
+the motion.
+
+- It is offered on **mac and cloud only**. The jetson's 5000 MB budget cannot hold the
+  T5 text encoder alone, and §3.1 forbids CPU offload, so `video_model_for("jetson")` is
+  `None` and the film page says the board has no video model.
+- Its resident cost is an **estimate** (`cost_mb` 18000, `cost_measured=False`: T5 about
+  9.5 GB + transformer about 4 GB + VAE + activations); `IVMS777_MODEL_COST_MB='{"video":
+  <measured>}'` overrides it.
+- **Licence:** LTXV Open Weights License 0.X — free below its revenue threshold.
+- It is **no slot and no user choice**, like the face model. `make models` fetches only
+  the files it loads (`ModelEntry.files`), about 24 GB.
+- Only Make video asks for it, through `POST /video/clip` (§5.1).
+
 `caption` and `planner` are **separately selectable but share one `llama-server`
 child** — one process, one port. If they resolve to different GGUFs the child
 restarts when the role changes, which is exactly the cost shape the existing
@@ -814,10 +833,10 @@ flowchart TB
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
         app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
         worker["worker · ingest pipeline (primary writer)<br/>facets · thumbs · taxonomy · caption · faces + face groups · near-duplicate stacks (§6.3) · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
-        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect"]
+        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>animates a photograph into a video clip in a killable video child (§8.1; mac/cloud)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect · /video/clip"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
-        store[("Storage<br/>originals + thumbnails + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)")]
+        store[("Storage<br/>originals + thumbnails + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)<br/>generated videos + their posters (data_dir/videos)")]
         bakecheck["scripts/voice_bake_check.py · manual CLI<br/>bakes one saved voice and judges it blind<br/>reads the database READ-ONLY · the adapter stays in its output folder"]
     end
 
@@ -828,6 +847,7 @@ flowchart TB
     browser -->|"every 3 s: GET /api/status → update notice (§13)"| app
     notice["python -m web.notice · run by make run-jetson<br/>posts the planned update before the restart"] -->|"app scope row"| db
     browser -->|"fullscreen memory film: Edit JSON + generated audio · WebGL (NO model)"| app
+    browser -->|"Make video · Library → Generated videos: play and download the MP4 (§11.2)"| app
     browser -->|"Organize → confirm → download ivms777-plan.json"| app
     sync -->|"verify: GET /api/plan"| app
     disk -.->|"you save the plan into the folder"| sync
@@ -835,10 +855,10 @@ flowchart TB
 
     app <-->|"reads · small short writes"| db
     worker <-->|"owns writes"| db
-    app -->|"read originals / thumbnails · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake"| store
+    app -->|"read originals / thumbnails · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake · write generated videos (ffmpeg joins the clips, §11.2)"| store
     worker -->|"write originals / thumbnails · remove deleted saved-voice files"| store
 
-    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed (HTTP)"| models
+    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed · /video/clip for a film's video (HTTP)"| models
     app -->|"slot switch + downloads: PUT /models/slots · POST /models/download (§4.1)"| models
     app -->|"start-up reattach only, no new bake: /voice/bakes (find · follow · cancel · store · delete this app's own bake)"| models
     bakecheck -->|"/voice/bakes · /speak · /voice/embed (HTTP)"| models
@@ -1209,6 +1229,21 @@ HTTP.
     (`faces identity mismatch`), and every vector must hold the entry's `dim` values.
   - The call runs at `Priority.BATCH`, label "finding faces": it never preempts a
     search or a chat turn. It is not in the voice gate: a bake does not stop it.
+- **`POST /video/clip` — one clip of a film's video (§11.2).** Make video sends one
+  picture and one prompt per call. The service runs `catalog.VIDEO_MODELS` (§4.1) in the
+  `video` child (§8.1).
+  - **The request:** `{image, prompt, seconds, seed}` — `image` is base64 of one upright
+    picture (the photograph, or the last frame of the clip before it in a chain).
+    **The reply (200):** `{video, last_frame, seconds, fps, width, height, model}` —
+    `video` is a base64 H.264 MP4 at 24 fps in the model's frame (768×512 landscape,
+    512×768 portrait, 704×704 square), `last_frame` a base64 PNG of its last frame.
+  - **422** for `seconds` ≤ 0, bad base64 or a picture the child cannot decode.
+  - **503** "there is no video model on this device" when the service has no `video`
+    unit (no `VIDEO_MODELS` entry on this profile), and **503** with the load error when
+    the weights are absent ("video weights are not on disk: …, run `make models`").
+  - **500** with the model's own message for any other error, or when the reply's
+    `revision` is not the entry's pinned commit (`video identity mismatch`).
+  - The call runs at `Priority.BATCH`, label "animating".
 - `POST /music` — `{sections | prompt, seconds, seed, temperature, guidance}` →
   `{audio (base64 WAV), sample_rate, model, segments}`: the whole SCORE for a memory
   film in one call (§11.1). `sections` is `[{brief, seconds}]` in running order, and
@@ -1362,6 +1397,16 @@ The library is one SQLite file. **The full DDL — every table and index, the
   stale presentation in every language for free — a recycled group id can never
   inherit a previous memory's film. A presentation is stale exactly when its stored
   signature no longer matches the library's.
+- **`videos`** — the **generated videos** in the library (§11.2), one row per attempt:
+  the owner, the memory it was made from (`group_id`, NOT a foreign key — a video
+  outlives its memory and its film), the film language, the title copied from the
+  memory, **`generated`** (1: the app made it), `status` (`running`, `ready`, `failed`),
+  the failure's `error`, the MP4 and poster keys in `data_dir/videos`, its length, size
+  and frame, the model and the build's `decisions_json` (the seed, every shot's prompt
+  and where it came from, the clip plan). Only `ready` rows are library items. One memory
+  and language keeps at most one ready video: a new one replaces it, files and all, only
+  once it is finished. It is its own table, never rows in `photos`, so no ingest stage,
+  search, chat, organizer, memory build, stale signature or stage-2 plan reads it.
 - **`uploads`**, **`chat_sessions` / `chat_messages`** — the folder list (§3.2c) and
   the persisted chat transcript (§10).
 - **`people`** — one owner's list of people: a name per owner, 1-80 characters,
@@ -2011,6 +2056,16 @@ no catalog choice. The rules:
   ONNX files plus an unmeasured allowance for the torch runtime and the activations of
   a 1280 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
   overrides it.
+
+**The `video` unit** hosts the video child (`animation.ltx_video:LTXVideo`, the
+`catalog.VIDEO_MODELS` entry of §4.1, `POST /video/clip` in §5.1). It is no slot and no
+catalog choice. `SlotManager` registers it once, when the catalog offers a video model
+on the profile (mac and cloud), like `faces`. The child loads the pinned snapshot on
+disk only, on `mps` or `cuda` in bfloat16 (a CPU device is a load error), with the VAE
+tiled; the module imports no torch or diffusers at module scope. It is an ordinary
+governor unit at `Priority.BATCH`: on mac its estimated 18000 MB evicts gemma and the
+torch units while a video is made, and they load again for the next call that needs
+them. A hot reload ends it.
 
 **Residency is a claim about the world, not a note to self.** gemma lives in a
 separate process that can die without asking us — `llama-server` aborts (SIGABRT) the
@@ -2980,9 +3035,10 @@ slower board outlasts the estimate.
 `<img>` layers and nothing more; the film needs true dissolves and dips, **zoom and
 directional blur** on fast moves, a per-memory **colour grade**, vignette and grain —
 all of which are one fragment shader and none of which the DOM can do. The camera move
-is a UV transform, so it costs no layout and holds 60 fps. There is **no ffmpeg and no
-server-side render** anywhere in this pipeline — a video FILE is produced, but by
-recording this same canvas in the browser (§11.2).
+is a UV transform, so it costs no layout and holds 60 fps. The player renders nothing on the server and
+needs no ffmpeg. A video FILE comes two ways (§11.2): ↓ Download records this same canvas
+in the browser, and **Make video** makes a real video on the server, with a video model
+and ffmpeg.
 
 **Autoplay is a click.** Browsers refuse to start audio without a user gesture, so the
 film opens paused behind a title card; the first click starts picture and sound. A
@@ -3067,6 +3123,9 @@ flowchart TB
     persist -- "a used saved voice was deleted (no WAV written)" --> failed
     play["/feed/{key}?lang=… — WebGL2 player<br/>CLOCK = the soundtrack's currentTime, never a timer<br/>36 shot effects + 14 transitions, one fragment shader<br/>NO model · NO ffmpeg · a LEAF under the memory grid (§13.1)"] --> save
     save["↓ Download (§11.2) — MediaRecorder over THIS canvas + THIS audio bus<br/>real time · mp4 where the browser can encode H.264, else webm<br/>no second renderer, so the file is what you watched"]
+    play -- "Make video on a ready film (§11.2)" --> makevideo
+    makevideo["Make video (§11.2, feed/video.py) · a job in the SAME one-at-a-time slot as Prepare<br/>1 · camera directions: ONE POST /text/complete, a template prompt per shot on failure<br/>2 · every shot animated: POST /video/clip (LTX-Video, mac/cloud) · a long shot is a chain of clips from the last frame<br/>3 · ffmpeg (imageio-ffmpeg) joins them at the film's times + the narration + the music lowered under it → 1280×720 MP4"] --> genvideos
+    genvideos["videos (generated = 1) + data_dir/videos<br/>Library → Generated videos → /video/{id}?ctx=videos · play · download<br/>never read by ingest, search, chat, Organize or the stage-2 plan"]
     play -- "the rows in Tell the story better (§11.3)" --> rephrase
     rephrase["Ask AI to rephrase (feed/rephrase.py, a job in app, POST /text/complete)<br/>reads: active rows · title · notes · photo details (as they are today)<br/>+ the READY film's timeline and decisions (the exact record)<br/>over the model's context: refused, nothing is cut<br/>proposes changed words only · any bad item rejects the whole proposal<br/>writes NOTHING"] -- "Use this: one locked write of the whole patch" --> drafts
     drafts["narration_drafts<br/>the words change · a changed row loses its title card<br/>voices and times stay · the next build matches the photographs again"] -- "↻ Regenerate: an explicit build, step 3 runs no story pass" --> story
@@ -3724,7 +3783,11 @@ film's recorded decisions name the tribute's person.
 
 ### 11.2 Taking the film with you
 
-A film you cannot keep is a demo. **`↓ Download` records the film to a video file**, and
+A film you cannot keep is a demo. There are two ways to keep one: **Make video** makes a
+real video on the server and saves it to the library (below), and **`↓ Download`** records
+the film in the browser.
+
+**`↓ Download` records the film to a video file**, and
 it records **this canvas and this audio bus** — the same WebGL context the player just
 drew and the same WebAudio mix it just played through. There is no second renderer, so
 the file cannot drift from what was on screen, and the effect library grew to thirty-six
@@ -3751,15 +3814,64 @@ Consequences of that choice, both accepted deliberately:
   treats a click during that wait as "never mind". Both waits are bounded (20 s), because
   a browser that never fires `canplaythrough` must not hang the button.
 
-**There is still no ffmpeg and no server-side render.** Exporting on the server would
-mean reimplementing every GLSL effect as a filter graph and maintaining two renderers
-that must agree frame for frame — the exact drift this app avoids everywhere else. The
-canvas already is the renderer; recording it is the whole feature.
+**↓ Download does not re-render the effects on the server.** Exporting the WebGL film
+on the server would mean reimplementing every GLSL effect as a filter graph and keeping
+two renderers that agree frame for frame — the exact drift this app avoids. The canvas
+is that film's renderer; recording it is the whole of ↓ Download.
 
 **One consequence for the audio graph:** `createMediaElementSource` may be called only
 once per `<audio>` element, so the mix is built once into a single `bus` node, and the
 recorder taps that bus. Building a second graph for the export throws and silences the
 film.
+
+**Make video — a real video, made on the server.** A slideshow of still photographs
+with effects is still a slideshow, and ↓ Download needs the browser open for the whole
+film. So a ready film also offers **Make video**: a background job in `app` that animates
+every photograph with a local video model, joins the clips with ffmpeg, and saves the
+result to the library with no browser involved (`feed/video.py`). The rules:
+
+- **It starts from the ready film**, in its language: the shots, their times and
+  transitions, the story line under each shot, the narration WAV and the music WAV. A
+  film that is not ready offers no Make video, and a direct request is refused with the
+  reason.
+- **One job at a time with the films.** It runs in the same slot and queue as Prepare
+  and ↻ Regenerate (§3.2), so two GPU-heavy jobs never run at once and a film prepare
+  never prunes the audio a video is reading. Pressed while another job runs, it waits;
+  pressed while the same account's job runs, that job stops first. Another account's
+  job is never cancelled.
+- **Stages, percentage and Cancel.** "reading the film" → "writing the camera
+  directions" → "animating the shots" (the bar moves with every clip) → "joining the
+  shots" → "saving the video". Cancel stops it before the next clip.
+- **The camera directions.** ONE planner call writes, per shot, an English prompt for
+  its motion from the shot's story line, the photograph's description and its strongest
+  tags (`feed/motion.py`). A failed call or a missed shot gets a template prompt built
+  from the same facts, so it never fails the video.
+- **Every shot is animated** by `POST /video/clip` (§5.1) — the video model of §4.1 in
+  the `models` service; `app` loads no model. A shot's clip covers its hold plus the
+  blend into the next shot. A span longer than 4 s is split evenly into a **chain**:
+  each later clip starts from the last frame of the one before it, so the motion
+  continues without a jump; ffmpeg joins the chain into one shot.
+- **ffmpeg joins the film** (`feed/stitch.py`, the binary of the `imageio-ffmpeg`
+  wheel, so no host needs a package): every clip scaled to 1280×720 at 24 fps (a
+  portrait clip sits centred on a blurred copy of itself), placed at its shot's time,
+  counted in whole frames; `cut` is a hard cut, `dip` fades through black, every other
+  transition is a dissolve. The narration plays from 0 s; the music runs under it at the
+  player's levels, 0.55, lowered to 0.16 while the voice speaks. H.264 + AAC with the
+  index at the front, plus a JPEG poster. No text is burned into the picture.
+- **Saved to the library automatically**, in its own `videos` table with `generated =
+  1` (§6), in **Library → Generated videos** (§13). It is kept out of every library
+  process: no ingest job, caption, tag, embedding, face, facet or full-text row, and no
+  search, chat, Organize, memory build, stale signature or stage-2 plan reads it.
+- **One video per memory and language.** Making it again replaces the old video, files
+  and all, only once the new one is finished. A failure or Cancel adds nothing and keeps
+  the old one. A video outlives its memory and its film: Rebuild memories and Delete keep
+  it.
+- **A failure says why.** The attempt is stored `failed` with the reason (no video
+  model, a clip call that failed, ffmpeg that failed), and the film page shows it. An
+  attempt still `running` with no live job — the app restarted under it — is shown as
+  interrupted.
+- **No video model, no Make video.** On a profile with no `VIDEO_MODELS` entry (the
+  jetson, §4.1) the film page says the device has no video model.
 
 ### 11.3 The viewer's own words
 
@@ -4293,6 +4405,18 @@ that the six top-level links swap without re-rendering the nav. The routes:
   language the tab says "Record a take first. Tests speak from the newest take of the
   language, once its words are heard." and Generate is disabled. No page picks a take
   for films.
+- **`/library/videos`** — the **Generated videos** grid (§11.2): the account's ready
+  videos, newest first, each tile a poster with a **Generated** badge, the title, the
+  film language and the length (`m:ss`). `/library` links to it from its toolbar.
+- **`/video/{id}?ctx=videos`** — one generated video: the grid's name and `N / M` first,
+  a `<video>` player over `/video/{id}/file` (byte ranges, so it seeks),
+  **↓ Download video** (`/video/{id}/file?download=1`, an attachment named after the
+  title), the Generated badge, the language, the length and the day it was made.
+  Another account's video is a 404.
+- **Make video** on a ready film (`/feed/{key}`, under the settings region): the job's
+  stage, percentage and Cancel while it runs, the last attempt's failure or "interrupted"
+  under it, and a link to Generated videos once the film has a video. A device with no
+  video model shows that sentence instead of the button.
 - **`/feed/{key}`** — the fullscreen **memory film**: one memory played as a directed
   short with camera moves, cuts, a colour grade, a generated soundtrack and optional
   narration (§11.1). A **Film language** selector (English / Русский, ✓ on each
@@ -4439,6 +4563,12 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    **The memory feed (`/feed/{key}`, §11.1) is a leaf too**: one level under the
    memory grid, it never opens a photo leaf from inside itself (that would be
    leaf-inside-leaf), and every shot change is player state — never a history entry.
+   **Generated videos (`/library/videos`) is a top-level grid**, and
+   `/video/{id}?ctx=videos` is its one leaf: a tile is a plain link (the one push);
+   prev/next use `location.replace` and move only inside the grid's order (newest
+   first); Close is `history.back()` with `/library/videos` as the deep-link fallback. A
+   playing video is a level of the leaf: Esc pauses it first, then closes. The film page
+   links to the grid itself, never to a video leaf.
    **Voices (`/voices`) is a top-level grid**, and `/voices/{id}` is its one leaf: a
    card is a plain link (the one push; Create opens the new voice the same way, with
    `location.assign`). Tabs (`replaceState`) and every action on the leaf (rename,

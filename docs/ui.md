@@ -602,6 +602,25 @@ and Esc/backdrop/× just closes it.
     the page carries `data-from-grid` (set at mount when `document.referrer` has the
     same origin and the path `/people`), else `location.replace("/people")`. The page
     holds no level of its own, so Esc closes at once.
+- `/library/videos` — the **Generated videos** grid (design §11.2, §13): the account's
+  ready videos, newest first. A tile is a plain link to `/video/{id}?ctx=videos` (the one
+  push) with the poster (`GET /video/{id}/poster`), a **Generated** badge, the title,
+  the film language and the length (`m:ss`). An empty grid says how to make a video.
+  `/library` links here from its toolbar.
+- `/video/{id}?ctx=videos` — one generated video, a leaf under that grid: "Generated
+  videos · N / M", ✕ (`history.back()`, fallback `/library/videos`), ‹ › and the arrow
+  keys (`location.replace`, inside the grid's order), a `<video>` over
+  `GET /video/{id}/file` (byte ranges), **↓ Download video**
+  (`/video/{id}/file?download=1`, an attachment named after the title), the badge, the
+  language, the length and the day. Esc pauses a playing video, then closes. Another
+  account's video is a 404.
+- **Make video** (`POST /feed/{key}/video`, form `lang`) — on a ready film, under the
+  settings region of the header. While the job runs or waits, the row polls
+  `GET /feed/{key}/video/progress?lang=` (stage, percentage, Cancel →
+  `POST /feed/{key}/video/cancel`). Under the button: the last attempt's failure, or
+  "interrupted" for an attempt the app restarted under; a link to Generated videos once
+  the film has a video. With no video model on the device the row says so instead, and
+  a direct POST answers 409 with that sentence; a film that is not ready answers 409.
 - `/feed/{key}` — the **memory film**: one memory played fullscreen as a directed
   short (design §11.1). Its controls sit in **one header** at the top: an **action
   row** — the language selector, ↓ Download (ready film only) and the × close — that
