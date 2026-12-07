@@ -157,7 +157,11 @@ and Esc/backdrop/× just closes it.
   library. The collection travels in a `ctx` URL parameter, which the route resolves
   to the ordered id list. The panel leads with the **collection's identity** — its
   title, description, and `N / M` position — shown on every photo of it, and only then
-  the photo's own data. Closing returns to the collection's top-level grid (the
+  the photo's own data. A photo opened from a person page carries `ctx=person:<id>`:
+  it reads "In <name>", pages through that person's photos newest shot first, and
+  closes back to the person page (`history.back()`, `/people/<id>` as the fallback); a
+  missing or foreign person, or a photo the person is not in, is a plain library leaf.
+  Closing returns to the collection's top-level grid (the
   album/memory/filtered library) with state and scroll intact via the browser's
   history; every in-photo nav (paging, similar) uses replace, so close always lands on
   the grid, never on a prior photo. The per-photo panel carries everything known about
@@ -314,7 +318,25 @@ and Esc/backdrop/× just closes it.
     device." and no link; their **Faces**:
     each face group attached to them with up to four crops, "N faces" and **Remove from
     this person** (the group returns to "Faces to name"), "No faces yet." with none;
-    and the thumbnails of the **Photos** with their faces, newest first, as plain images.
+    and the thumbnails of the **Photos** with their faces, newest first. The page is the
+    grid of its photos: each thumbnail is a plain `<a href="/photo/<photo>?ctx=person:<id>">`
+    (a full navigation, the one push; design §13.1).
+  - **Face viewer** (design §13): every crop of the Faces section opens the face viewer
+    at that face, and **Go through faces (N)** opens it at the first face. It is one
+    `<dialog id="face-viewer">` from `_face_viewer.html`, driven by `face-viewer.js`,
+    shared with `/faces/{id}`. The page lists the faces it covers in a hidden
+    `.face-viewer-list` (every face of the person: groups in page order, faces in group
+    order). The viewer shows the crop, the thumbnail of the face's photo and `N / M`;
+    ‹ / › and ← / → step (not while a field of the viewer has focus). For the face
+    shown: **This is** <person> + **Attach** (Link: a select of the owner's people but
+    the face's own person; the face moves alone, pinned, into that person's largest
+    group or a new group of theirs; a face alone in its group attaches its group),
+    **Not this person** (the face alone goes to a new pinned group under "Faces to name";
+    offered when the group has a person or more than one face) and **Delete face** (asks
+    first; the face is hidden for good, design §6). A refused action shows its reason in
+    the viewer's error line. After an action the page part is fetched again and swapped
+    in place; the viewer keeps its place, and closes when no face is left. The viewer
+    pushes no history and leaves the URL as it is; Esc closes it before the page.
   - **Delete person** is refused with its reason while the person owns a voice, one
     being deleted included. Otherwise the person goes, their face
     groups return to "Faces to name", no photo, face or voice is deleted, and the page
@@ -323,8 +345,8 @@ and Esc/backdrop/× just closes it.
     shows its reason in the page's error line. None pushes history.
   - **Close** (×, the "People" link, Esc) goes up to the grid: `history.back()` when the
     page carries `data-from-grid` (set at mount when `document.referrer` has the same
-    origin and the path `/people`), else `location.replace("/people")`. The page holds
-    no level of its own, so Esc closes at once.
+    origin and the path `/people`), else `location.replace("/people")`. The open face
+    viewer is the page's one level of its own: Esc closes it first, then the page.
 - `/voices` — **Voices** (design §6, §11.1, §13): the voices that can narrate a film,
   each owned by a person. It is a **top-level grid** (design §13.1), the sixth nav link,
   with no × and no `ctx`. The head reads "A voice is a person's own voice. It can narrate a
@@ -383,8 +405,10 @@ and Esc/backdrop/× just closes it.
   - The face routes (`web/faces_api.py`): `GET /faces/{id}` (the group leaf),
     `POST /faces/{id}/assign` (form `person_id`), `POST /faces/{id}/person` (form
     `name`: create a person for the group), `POST /faces/{id}/unassign`,
-    `POST /faces/face/{face_id}/release` (Not this person) and
-    `GET /faces/crop/{face_id}` (a JPEG). The literal paths come before
+    `POST /faces/face/{face_id}/release` (Not this person),
+    `POST /faces/face/{face_id}/link` (form `person_id`: move this one face to the
+    person; 204), `POST /faces/face/{face_id}/delete` (Delete face: hide it for good;
+    204) and `GET /faces/crop/{face_id}` (a JPEG). The literal paths come before
     `/faces/{id}`. A foreign or unknown id is a 404 on every route.
 - `/voices/{id}` — one voice, the **leaf** of the Voices grid (design §13.1).
   - **Header:** "Voices › <name>" — "Voices" is a link that closes the page (below) —
@@ -581,7 +605,9 @@ and Esc/backdrop/× just closes it.
     attached, and **×**, then "N faces". Then every face of the group as a crop (cut
     from the photo's 1600 px detail thumbnail by the face box plus a margin of 20% of
     its side, on request; no file is stored), newest photo first, each with **Not this
-    person** when the group holds more than one face.
+    person** when the group holds more than one face. Each crop opens the **face
+    viewer** (see `/people/{id}`) over the group's faces. When its last face is deleted
+    the group is gone, and the page closes up to the grid as below.
   - **Attach to a person:** a select of the owner's people (from `people`, by name)
     and **Attach**. **New person:** a name (the New person rules: 1-80 characters,
     unique per owner, case-insensitive) and **Create**; a taken or empty name is

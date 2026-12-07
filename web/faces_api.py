@@ -23,7 +23,10 @@ from ingest.people import (
     assign_group,
     create_person_for_face,
     create_person_for_group,
+    dismiss_face,
+    get_person,
     group_detail,
+    link_face,
     list_people,
     people_in_photos,
     photo_faces,
@@ -208,11 +211,19 @@ def register(
     @app.post("/faces/face/{face_id}/link")
     def face_link(face_id: int, person_id: int = Form(default=0)) -> Response:
         """Move this one face to the owner's person (the face viewer's Link)."""
+        ctx = context()
+        owner_id = current_owner()
+        if get_person(ctx.conn, owner_id, person_id) is None:
+            raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
+        if link_face(ctx.conn, owner_id, face_id, person_id) is None:
+            raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
         return Response(status_code=204)
 
     @app.post("/faces/face/{face_id}/delete")
     def face_delete(face_id: int) -> Response:
         """Delete face: hide the face for good (the face viewer's Delete face)."""
+        if not dismiss_face(context().conn, current_owner(), face_id):
+            raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
         return Response(status_code=204)
 
     @app.post("/faces/{group_id}/unassign", response_class=HTMLResponse)

@@ -73,15 +73,18 @@ def register(
         person = get_person(ctx.conn, owner_id, person_id)
         if person is None:
             raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
+        groups = person_groups(ctx.conn, owner_id, person_id)
         return templates.TemplateResponse(
             request,
             "person.html",
             {
                 "person": person,
                 "voices": person_voices(ctx.conn, owner_id, person_id),
+                "people": list_people(ctx.conn, owner_id),
                 "voice_copy": bool(cloning_languages(ctx.settings.profile)),
                 "not_available": translate(get_ui_language(ctx.conn, owner_id), NOT_AVAILABLE),
-                "groups": person_groups(ctx.conn, owner_id, person_id),
+                "groups": groups,
+                "faces": [face for group in groups for face in group.faces],
                 "photo_ids": newest_shot_first(
                     ctx.conn, person_photos(ctx.conn, owner_id, person_id)
                 ),

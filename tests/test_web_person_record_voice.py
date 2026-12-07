@@ -260,4 +260,4 @@ def test_the_person_page_links_only_to_people_and_the_voices_grid(client):
     assert {href for href in hrefs if href.startswith(("/voices/", "/voices?"))} == {f"/voices?person={ann}"}
     assert f"/voices/{voice.id}" not in hrefs
     assert not any(href.startswith("/faces/") for href in hrefs), hrefs
-    assert not any(href.startswith("/photo") for href in hrefs), hrefs
+    assert all(href.endswith(f"?ctx=person:{ann}") for href in hrefs if href.startswith("/photo")), hrefs
