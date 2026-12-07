@@ -21,7 +21,10 @@ from feed.signals import ShotSignal
 from feed.story import Story, match_photographs, narration_words, sentences, write_story
 
 # Which call a prompt is — the fake has to answer five different ones.
-TELL_MARKS = ("ЧТО ЭТО ЗА ДЕНЬ", "WHAT THE DAY WAS")
+# The one-day tell, and the tell of a film whose photographs are undated or over several days.
+TELL_MARKS = ("ЧТО ЭТО ЗА ДЕНЬ", "WHAT THE DAY WAS", "ЧТО ЭТО ЗА ВОСПОМИНАНИЕ", "WHAT THIS MEMORY IS")
+# The story check reads the story before it is cut (§11.1); its answer is not asked for here.
+REVIEW_MARKS = ("REVIEW THE STORY", "ПРОВЕРЬ РАССКАЗ")
 EXPAND_MARKS = ("Допиши", "more sentences")
 WEAVE_MARKS = ("ПРЕДЛОЖЕНИЕ", "SENTENCE:")
 MATCH_MARKS = ("Which numbered photograph",)
@@ -39,6 +42,8 @@ ENGLISH_PROSE = ("We got into Tbilisi late in the evening and went straight out.
 def stage(prompt: str) -> str:
     if prompt.startswith("Translate into"):
         return "translate"
+    if any(mark in prompt for mark in REVIEW_MARKS):
+        return "review"
     for name, marks in (("tell", TELL_MARKS), ("expand", EXPAND_MARKS),
                         ("weave", WEAVE_MARKS), ("match", MATCH_MARKS)):
         if any(mark in prompt for mark in marks):
@@ -387,12 +392,13 @@ def test_every_sentence_gets_a_photograph():
 
 
 def test_a_photograph_the_matching_call_left_out_stays_out_of_the_film():
-    # GOOD puts sentences 1-3 over photographs 1, 2, 1, and the time guard holds 2 for the
-    # third — photograph 3 is never shown.
+    # GOOD puts sentences 1-3 over photographs 1, 2, 1. The time guard holds 2 for the
+    # third, which then moves on to the unshown photograph 3 instead of repeating 2
+    # (TECH-86); only a film with fewer passages than photographs leaves one out.
     edit = direct([sig(1), sig(2), sig(3)])
     story = write_story(FakeClient(GOOD), "gemma", title="T", description="D",
                         edit=edit, language="ru")
-    assert [shot for shot, _ in story.script] == [0, 1, 1]
+    assert [shot for shot, _ in story.script] == [0, 1, 2]
     assert story.narration == PROSE
 
 
@@ -892,28 +898,31 @@ def test_every_matching_prompt_fits_the_server_and_lists_every_photograph():
 
 
 def test_a_correct_return_stays_with_an_unused_third_photograph():
+    # The return to photograph 1 is held at 2 by the time guard, then moves on to the
+    # unused photograph 3 (TECH-86).
     client = DressClient(dress_answer([0, 2, 1]), votes=votes(0, 1, 0))
     story = dress(client, told=TOLD[:3])
-    assert [photo for photo, _ in story.script] == [0, 1, 1]
+    assert [photo for photo, _ in story.script] == [0, 1, 2]
     assert story.memory_order == "kept"
 
 
 def test_stage_2s_repeat_stays_with_an_unused_third_photograph():
     story = dress(DressClient(dress_answer([0, 1, 0])), told=TOLD[:3])
-    assert [photo for photo, _ in story.script] == [0, 1, 1]
+    assert [photo for photo, _ in story.script] == [0, 1, 2]
     assert story.votes == (None, None, None)
 
 
 def test_a_photograph_no_sentence_is_about_is_logged(caplog):
     with caplog.at_level("INFO", logger="feed.story"):
-        dress(DressClient(dress_answer([0, 1, 0])), told=TOLD[:3])
+        dress(DressClient(dress_answer([0, 1])), told=TOLD[:2])
     assert "no sentence is about photographs [2]" in caplog.text
 
 
 def test_out_of_order_matches_stay_with_no_further_call():
     client = DressClient(dress_answer([0, 1, 0, 2]), votes=votes(2, 0, 2, 1))
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [0, 0, 2, 2]
+    # The guard plays [0, 0, 2, 2]; each repeat moves on where a photograph fits (TECH-86).
+    assert [photo for photo, _ in story.script] == [0, 1, 2, 2]
     assert [text for _, text in story.script] == TOLD
     assert story.memory_order == "broken"
     assert len(client.staged("dress")) == 1
@@ -953,7 +962,9 @@ def test_a_voice_cast_by_the_voice_retry_survives_the_match():
 def test_an_unusable_answer_keeps_stage_2s_photograph_and_the_calls_go_on(unusable):
     client = DressClient(FIRST, votes=[unusable, *votes(1, 0, 2)])
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [1, 1, 1, 2]
+    # Every photograph is shown, in time order; the one repeat comes where it moves least
+    # (TECH-86).
+    assert [photo for photo, _ in story.script] == [0, 1, 1, 2]
     assert story.votes == (None, 1, 0, 2)
     assert len(client.staged("match")) == 4
 
@@ -962,7 +973,7 @@ def test_a_raised_match_stops_the_calls_and_stage_2_stands_from_there():
     client = DressClient(FIRST, votes=[*votes(1), RuntimeError("the server went away"),
                                        *votes(0, 0)])
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [1, 1, 2, 2]
+    assert [photo for photo, _ in story.script] == [0, 1, 2, 2]
     assert story.votes == (1, None, None, None)
     assert len(client.staged("match")) == 2
 
@@ -970,16 +981,18 @@ def test_a_raised_match_stops_the_calls_and_stage_2_stands_from_there():
 def test_a_film_with_no_votes_is_stage_2s_film():
     story = dress(DressClient(FIRST))
     assert story == Story(**{**SELECTED,
-                             "script": ((0, TOLD[0]), (0, TOLD[1]), (2, TOLD[2]),
+                             "script": ((0, TOLD[0]), (1, TOLD[1]), (2, TOLD[2]),
                                         (2, TOLD[3]))},
-                          votes=(None,) * 4, memory_order="broken", held=(0, 3))
+                          votes=(None,) * 4, memory_order="broken", held=(0, 1, 3))
 
 
 @pytest.mark.parametrize("answer", ["this is not json", RuntimeError("gone")],
                          ids=["unparsable", "raised"])
 def test_a_vote_replaces_the_even_fallback_and_it_stays_marked(answer):
     story = dress(DressClient(answer, votes=votes(2, 1, 0, 0)))
-    assert [photo for photo, _ in story.script] == [0, 0, 0, 0]
+    # The guard plays [0, 0, 0, 0]; every photograph is then shown, and the one repeat
+    # stays on photograph 0, the one the passages were matched to (TECH-86).
+    assert [photo for photo, _ in story.script] == [0, 0, 1, 2]
     assert story.matched is False
 
 
@@ -1007,4 +1020,4 @@ def test_cancel_stops_the_photograph_calls_that_are_left():
 
     assert client.calls == 1
     assert matched.votes == (1, None, None)
-    assert [index for index, _text in matched.script] == [0, 0, 0]
+    assert [index for index, _text in matched.script] == [0, 0, 1]

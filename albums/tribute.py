@@ -16,7 +16,7 @@ from feed.ideas import MAX_IDEA_CHARS, normalised
 from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import LANGUAGES as FILM_LANGUAGES
 from inference.client import ChatMessage, InferenceClient
-from ingest.people import Person, Relation, person_photos
+from ingest.people import Person, Relation, film_name, person_photos
 from search.people import PersonPhotos
 
 logger = logging.getLogger(__name__)
@@ -146,11 +146,12 @@ def suggest_tribute_prompts(
     """Up to SUGGESTED_PROMPTS tribute stories about `person` from `photo_ids`, written in
     `language` by ONE model call. Empty when the call failed, was unusable or cancelled."""
     template = _SUGGEST_PROMPT_ME if person.relation is Relation.ME else _SUGGEST_PROMPT
+    hero = film_name(person.name, person.nickname)
     messages: list[ChatMessage] = [
         {"role": "system",
-         "content": template.format(name=person.name, count=SUGGESTED_PROMPTS,
+         "content": template.format(name=hero, count=SUGGESTED_PROMPTS,
                                     language=_LANGUAGE_NAMES.get(language, "English"))},
-        {"role": "user", "content": f"The hero: {person.name}\n"
+        {"role": "user", "content": f"The hero: {hero}\n"
                                     + _summarise(conn, owner_id, list(photo_ids),
                                                  limit=MAX_TRIBUTE_PHOTOS)},
     ]
@@ -226,14 +227,16 @@ def compose_tribute(
     story = normalised(prompt)
     if progress is not None:
         progress(WRITING, 20)
-    system = (_PROMPT_ME if person.relation is Relation.ME else _PROMPT).format(name=person.name)
-    hero = f"The hero: {person.name}\n"
+    # The FILM NAME, never the surname: friends at a party do not toast a surname (§11).
+    hero = film_name(person.name, person.nickname)
+    system = (_PROMPT_ME if person.relation is Relation.ME else _PROMPT).format(name=hero)
+    lead = f"The hero: {hero}\n"
     if story:
         system += _STORY_RULE
-        hero += f"The story to tell: {story}\n"
+        lead += f"The story to tell: {story}\n"
     messages: list[ChatMessage] = [
         {"role": "system", "content": system},
-        {"role": "user", "content": hero + _summarise(conn, owner_id, candidates,
+        {"role": "user", "content": lead + _summarise(conn, owner_id, candidates,
                                                       limit=MAX_TRIBUTE_PHOTOS)},
     ]
     turn = _complete(client, model, messages, force_answer=True)
@@ -247,8 +250,8 @@ def compose_tribute(
         logger.warning("tribute for person %s: no usable answer; reply=%s", person.id,
                        json.dumps(turn, ensure_ascii=False))
         return None
-    if person.name.casefold() not in title.casefold():
-        title = f"{person.name}: {title}"
+    if hero.casefold() not in title.casefold():
+        title = f"{hero}: {title}"
     dropped = set(turn.get("drop_photo_ids") or [])
     kept = [pid for pid in candidates if pid not in dropped]
     if len(kept) < MIN_TRIBUTE_PHOTOS:

@@ -152,7 +152,9 @@ def test_an_edited_passage_with_no_vote_cannot_take_the_film_back(conn, memory_i
     result = build_presentation(conn, OutOfOrder([2]), audio, OWNER, memory_in_time)
 
     assert result.decisions["story"]["votes"] == [2, None, None, None]
-    assert [p["photo_id"] for p in result.timeline["passages"]] == [2, 2, 2, 3]
+    # The guard plays photographs 2, 2, 2, 3; the first repeat moves on so every photograph
+    # is shown, still in time order (TECH-86).
+    assert [p["photo_id"] for p in result.timeline["passages"]] == [1, 2, 2, 3]
     assert result.decisions["story"]["held"] == [0]
 
 

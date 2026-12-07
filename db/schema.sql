@@ -268,6 +268,7 @@ CREATE TABLE IF NOT EXISTS people (
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT,
+  nickname   TEXT,                                -- what a film calls the person; NULL: the first word of name (§11.1)
   relation   TEXT,                                -- who the person is to the owner: 'me' or a relation (ingest/people.py Relation); NULL = none
   UNIQUE(owner_id, name)
 );

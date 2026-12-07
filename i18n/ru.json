@@ -1029,5 +1029,8 @@
  "Choose at least {count} photos.": "Выберите не меньше {count} фото.",
  "Choose at most {count} photos.": "Выберите не больше {count} фото.",
  "A chosen photo is not one of {name}'s photos.": "Одна из выбранных фотографий — не фотография человека «{name}».",
- "The story is longer than this app allows: {length} characters, at most {limit}.": "История длиннее, чем позволяет приложение: {length} символов, а можно не больше {limit}."
+ "The story is longer than this app allows: {length} characters, at most {limit}.": "История длиннее, чем позволяет приложение: {length} символов, а можно не больше {limit}.",
+ "Name in films": "Имя в фильмах",
+ "A nickname can have at most {limit} characters.": "Прозвище может содержать не больше {limit} символов.",
+ "❚❚ Pause": "❚❚ Пауза"
 }

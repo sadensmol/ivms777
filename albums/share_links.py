@@ -232,10 +232,13 @@ def names_people(conn: sqlite3.Connection, owner_id: int, texts: Iterable[str]) 
     case and possessive forms ("Маша" → "Маши", "Машин", "Сашиной"; "Андрей" → "Андрея";
     "Павел" → "Павла"; "Лев" → "Льва"; "Пётр" → "Петра"; "Иван" → "Ивановой"; "Anna's").
     Other letters after a name make another word ("Ann" is not in "Annual")."""
+    # A nickname is a name too: films and tributes call a person by it (§11.1).
     forms = [
         form
-        for row in conn.execute("SELECT name FROM people WHERE owner_id = ?", (owner_id,))
-        for name in _name_parts(_fold(row["name"]))
+        for row in conn.execute("SELECT name, nickname FROM people WHERE owner_id = ?",
+                                (owner_id,))
+        for stored in (row["name"], row["nickname"]) if stored
+        for name in _name_parts(_fold(stored))
         for form in _name_forms(name)
     ]
     if not forms:

@@ -70,6 +70,7 @@ class Person:
     name: str
     voice_names: tuple[str, ...]
     face_count: int
+    nickname: str | None = None
     relation: Relation | None = None
 
 
@@ -116,7 +117,7 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
     if person_id is not None:
         where, args = f"{where} AND pe.id = ?", [owner_id, person_id]
     rows = conn.execute(
-        "SELECT pe.id, pe.name, pe.relation,"
+        "SELECT pe.id, pe.name, pe.nickname, pe.relation,"
         " (SELECT COUNT(*) FROM faces f JOIN face_groups g ON g.id = f.group_id"
         "  WHERE g.person_id = pe.id AND g.owner_id = pe.owner_id) AS face_count"
         f" FROM people pe WHERE {where}",
@@ -135,6 +136,7 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
             name=row["name"],
             voice_names=tuple(sorted(voices.get(row["id"], []), key=str.casefold)),
             face_count=row["face_count"],
+            nickname=row["nickname"],
             relation=_RELATIONS.get(row["relation"]),
         )
         for row in rows
@@ -166,6 +168,20 @@ def relations_by_name(conn: sqlite3.Connection, owner_id: int) -> dict[str, Rela
         relation = _RELATIONS.get(row["relation"])
         if relation is not None:
             found[row["name"]] = relation
+    return found
+
+
+def relations_by_person(conn: sqlite3.Connection, owner_id: int) -> dict[int, Relation]:
+    """Each person of the owner who is "me" or has a relation to me, by person id: a film
+    name is not unique, a person id is (§11.1)."""
+    found: dict[int, Relation] = {}
+    for row in conn.execute(
+        "SELECT id, relation FROM people WHERE owner_id = ? AND relation IS NOT NULL",
+        (owner_id,),
+    ):
+        relation = _RELATIONS.get(row["relation"])
+        if relation is not None:
+            found[row["id"]] = relation
     return found
 
 
@@ -230,6 +246,37 @@ def create_person(conn: sqlite3.Connection, owner_id: int, name: str) -> Person:
         raise
     conn.execute("COMMIT")
     return Person(id=person_id, name=name.strip(), voice_names=(), face_count=0)
+
+
+def film_name(name: str, nickname: str | None) -> str:
+    """What a film calls the person: the nickname, else the first word of the name. A film
+    never calls anyone by the surname (design §11.1)."""
+    if nickname and nickname.strip():
+        return nickname.strip()
+    words = name.split()
+    return words[0] if words else ""
+
+
+def set_nickname(conn: sqlite3.Connection, owner_id: int, person_id: int, nickname: str) -> Person:
+    """An empty nickname clears it. A missing person raises `PersonNotFound`; a too long
+    nickname `PersonError`."""
+    clean = nickname.strip()
+    if len(clean) > NAME_MAX:
+        raise PersonError("A nickname can have at most {limit} characters.", limit=NAME_MAX)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        check_person(conn, owner_id, person_id)
+        conn.execute(
+            "UPDATE people SET nickname = ?, updated_at = ? WHERE id = ?",
+            (clean or None, _now(), person_id),
+        )
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    person = get_person(conn, owner_id, person_id)
+    assert person is not None  # checked under the lock a moment ago; only delete_person deletes
+    return person
 
 
 def rename_person(conn: sqlite3.Connection, owner_id: int, person_id: int, name: str) -> Person:
@@ -590,6 +637,27 @@ def people_in_photos(
         (owner_id, json.dumps(list(photo_ids))),
     ):
         found.setdefault(row["photo_id"], []).append(row["name"])
+    return found
+
+
+def film_names_in_photos(
+    conn: sqlite3.Connection, owner_id: int, photo_ids: Sequence[int]
+) -> dict[int, list[tuple[int, str]]]:
+    """Per photo, `(person id, film name)` of each person recognised in it, each person
+    once, by name. Two people can share a film name ("Анна Иванова" and "Анна Смирнова"
+    are both "Анна"), so the id says which one is which (§11.1). A photo with no named face
+    is not a key."""
+    found: dict[int, list[tuple[int, str]]] = {}
+    for row in conn.execute(
+        "SELECT DISTINCT f.photo_id, pe.id, pe.name, pe.nickname FROM faces f"
+        " JOIN face_groups g ON g.id = f.group_id"
+        " JOIN people pe ON pe.id = g.person_id"
+        " WHERE g.owner_id = ? AND f.photo_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY f.photo_id, pe.name COLLATE NOCASE",
+        (owner_id, json.dumps(list(photo_ids))),
+    ):
+        found.setdefault(row["photo_id"], []).append(
+            (row["id"], film_name(row["name"], row["nickname"])))
     return found
 
 

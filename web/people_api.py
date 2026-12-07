@@ -30,6 +30,7 @@ from ingest.people import (
     person_photos,
     person_voices,
     rename_person,
+    set_nickname,
     set_relation,
 )
 from models.catalog import cloning_languages
@@ -131,6 +132,17 @@ def register(
             raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
         try:
             rename_person(ctx.conn, current_owner(), person_id, name)
+        except PersonError as error:
+            raise refuse_person(error) from error
+        return _leaf(request, ctx, person_id)
+
+    @app.post("/people/{person_id}/nickname", response_class=HTMLResponse)
+    def person_nickname(
+        request: Request, person_id: int, nickname: str = Form(default="")
+    ) -> HTMLResponse:
+        ctx = context()
+        try:
+            set_nickname(ctx.conn, current_owner(), person_id, nickname)
         except PersonError as error:
             raise refuse_person(error) from error
         return _leaf(request, ctx, person_id)
