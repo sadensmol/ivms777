@@ -2195,7 +2195,7 @@ CONDUCTOR_MARKER = "THE PHOTOGRAPHS available to you"
 CONTEXT_TOKENS = 8192
 STORED_PHOTOS = [0, 1, 0, 2]
 CORRECTED_PHOTOS = [2, 1, 0, 2]
-CORRECTED_PHOTO_IDS = [2, 2, 2, 3]
+CORRECTED_PHOTO_IDS = [1, 2, 2, 3]
 EDITED_TEXT = "A cold morning by the water."
 
 
@@ -2335,7 +2335,7 @@ def test_a_draft_film_records_its_votes_and_the_final_order(conn, memory_group, 
     story = build_presentation(conn, models, audio, 1, memory_group).decisions["story"]
 
     assert story["votes"] == CORRECTED_PHOTOS
-    assert story["photos"] == [1, 1, 1, 2]
+    assert story["photos"] == [0, 1, 1, 2]
     assert story["memory_order"] == "broken"
     prompts = match_prompts(models)
     assert len(prompts) == 4
@@ -2350,7 +2350,9 @@ def test_a_passage_with_no_vote_keeps_its_stored_photograph(conn, memory_group, 
     result = build_presentation(conn, OutOfOrder([2]), audio, 1, memory_group)
 
     assert result.decisions["story"]["votes"] == [2, None, None, None]
-    assert [p["photo_id"] for p in result.timeline["passages"]] == [2, 2, 2, 3]
+    # Every photograph is shown, in time order, and a repeat comes where it moves least
+    # (TECH-86).
+    assert [p["photo_id"] for p in result.timeline["passages"]] == [1, 2, 2, 3]
 
 
 def test_a_match_call_that_fails_keeps_the_stored_photographs(conn, memory_group, audio):
@@ -2460,12 +2462,14 @@ def test_a_draft_that_lost_a_photographs_introduction_keeps_its_pairs(conn, memo
     models = FakeModels()
     result = build_presentation(conn, models, audio, 1, memory_group)
     assert no_story_pass(models)
-    assert [(p["photo_id"], p["text"]) for p in result.timeline["passages"]] == kept
-    assert [s["photo_id"] for s in result.timeline["shots"]] == [2, 2, 3]
+    # The words keep their order. Three passages over three photographs show each one once,
+    # in time order, instead of repeating photograph 2 (TECH-86).
+    assert [p["text"] for p in result.timeline["passages"]] == [text for _, text in kept]
+    assert [s["photo_id"] for s in result.timeline["shots"]] == [1, 2, 3]
     assert result.decisions["story"]["memory_order"] == "kept"
     assert len(match_prompts(models)) == 3
     assert result.decisions["story"]["votes"] == [None, None, None]
-    assert result.decisions["story"]["photos"] == [1, 1, 2]
+    assert result.decisions["story"]["photos"] == [0, 1, 2]
 
 
 def test_a_draft_with_a_chosen_preset_is_read_by_it_alone(conn, memory_group, audio):

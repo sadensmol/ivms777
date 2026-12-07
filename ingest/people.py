@@ -159,16 +159,29 @@ def me_person(conn: sqlite3.Connection, owner_id: int) -> Person | None:
 
 
 def relations_by_name(conn: sqlite3.Connection, owner_id: int) -> dict[str, Relation]:
-    """Each person of the owner who is "me" or has a relation to me, by film name
-    (`film_name`): the name the film's photograph lines carry (§11.1)."""
+    """Each person of the owner who is "me" or has a relation to me, by name."""
     found: dict[str, Relation] = {}
     for row in conn.execute(
-        "SELECT name, nickname, relation FROM people WHERE owner_id = ? AND relation IS NOT NULL",
+        "SELECT name, relation FROM people WHERE owner_id = ? AND relation IS NOT NULL",
         (owner_id,),
     ):
         relation = _RELATIONS.get(row["relation"])
         if relation is not None:
-            found[film_name(row["name"], row["nickname"])] = relation
+            found[row["name"]] = relation
+    return found
+
+
+def relations_by_person(conn: sqlite3.Connection, owner_id: int) -> dict[int, Relation]:
+    """Each person of the owner who is "me" or has a relation to me, by person id: a film
+    name is not unique, a person id is (§11.1)."""
+    found: dict[int, Relation] = {}
+    for row in conn.execute(
+        "SELECT id, relation FROM people WHERE owner_id = ? AND relation IS NOT NULL",
+        (owner_id,),
+    ):
+        relation = _RELATIONS.get(row["relation"])
+        if relation is not None:
+            found[row["id"]] = relation
     return found
 
 
@@ -629,22 +642,22 @@ def people_in_photos(
 
 def film_names_in_photos(
     conn: sqlite3.Connection, owner_id: int, photo_ids: Sequence[int]
-) -> dict[int, list[str]]:
-    """Per photo, the film names (`film_name`) of the people recognised in it, each once.
-    A photo with no named face is not a key."""
-    found: dict[int, list[str]] = {}
+) -> dict[int, list[tuple[int, str]]]:
+    """Per photo, `(person id, film name)` of each person recognised in it, each person
+    once, by name. Two people can share a film name ("Анна Иванова" and "Анна Смирнова"
+    are both "Анна"), so the id says which one is which (§11.1). A photo with no named face
+    is not a key."""
+    found: dict[int, list[tuple[int, str]]] = {}
     for row in conn.execute(
-        "SELECT DISTINCT f.photo_id, pe.name, pe.nickname FROM faces f"
+        "SELECT DISTINCT f.photo_id, pe.id, pe.name, pe.nickname FROM faces f"
         " JOIN face_groups g ON g.id = f.group_id"
         " JOIN people pe ON pe.id = g.person_id"
         " WHERE g.owner_id = ? AND f.photo_id IN (SELECT value FROM json_each(?))"
         " ORDER BY f.photo_id, pe.name COLLATE NOCASE",
         (owner_id, json.dumps(list(photo_ids))),
     ):
-        names = found.setdefault(row["photo_id"], [])
-        called = film_name(row["name"], row["nickname"])
-        if called not in names:
-            names.append(called)
+        found.setdefault(row["photo_id"], []).append(
+            (row["id"], film_name(row["name"], row["nickname"])))
     return found
 
 

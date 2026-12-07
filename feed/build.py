@@ -70,7 +70,7 @@ from feed.voice import (
     voice_label,
 )
 from i18n import COUNTDOWN_END, COUNTDOWN_MINUTES, COUNTDOWN_SECONDS, UserMessage
-from ingest.people import film_name, get_person, me_person, relations_by_name
+from ingest.people import film_name, get_person, me_person, relations_by_person
 from models.catalog import cloning_entry_for
 from storage.base import Storage
 from storage.keys import content_key
@@ -368,7 +368,8 @@ def build_presentation(
                 teller_is_me = me is not None and teller_person.id == me.id
         # A teller who is "me" is told who is who to them: "Anna (my wife)". A relation is
         # relative to me, so any other teller keeps the bare names (§11.1).
-        told_signals = (with_relations(shot_signals, relations_by_name(conn, owner_id), language)
+        told_signals = (with_relations(shot_signals, relations_by_person(conn, owner_id),
+                                       language)
                         if teller_is_me else shot_signals)
         story = write_story(
             client, planner_model, title=title, description=description, edit=edit,

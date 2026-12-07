@@ -551,23 +551,53 @@ def in_time_order(photos: Sequence[int]) -> list[int]:
 
 
 def moved_on(photos: Sequence[int], shot_count: int) -> list[int]:
-    """The guarded photographs (`in_time_order`), with a repeat moved on to the next
-    photograph in time order where one fits (§11.1, TECH-86).
+    """The guarded photographs (`in_time_order`), with every repeat that time order allows
+    replaced by a photograph not shown yet (§11.1, TECH-86, the owner's rule "Both").
 
-    A passage that shows the photograph before it shows the next one not shown yet
-    instead, while that one comes before the next photograph the film moves on to (or the
-    end of the film). A passage where the film moves on keeps its photograph, so the film
-    still never goes back in time.
+    The film still never goes back in time, and it shows as many different photographs as
+    it can: every passage a different one when there are no more passages than
+    photographs, else every photograph, with a repeat only where the passages outnumber
+    them. Among those films it keeps the one closest to the guarded matches (the smallest
+    sum of how far each passage's photograph moved; on a tie, the one that moves on
+    sooner, so a repeat that cannot be avoided comes late), so
+    a run of passages matched to one photograph takes the unshown photographs around it,
+    earlier ones too: over 4 photographs, `[3,3,3,3]` and `[2,2,2,2]` play `[0,1,2,3]`.
     """
-    final: list[int] = []
-    for at, photo in enumerate(photos):
-        if at == 0 or photo > photos[at - 1]:
-            final.append(photo)
-            continue
-        ahead = next((later for later in photos[at + 1:] if later > photo), shot_count)
-        following = final[-1] + 1
-        final.append(following if following < ahead else final[-1])
-    return final
+    count = len(photos)
+    if not count or shot_count <= 0:
+        return list(photos)
+    # Every passage a different photograph, else every photograph shown (steps of 0 or 1).
+    distinct = count <= shot_count
+    infinite = float("inf")
+    # cost[at][photo]: the least total move of passages 0..at with passage `at` on `photo`.
+    cost = [[infinite] * shot_count for _ in range(count)]
+    came_from = [[-1] * shot_count for _ in range(count)]
+    for at in range(count):
+        lowest = at if distinct else 0
+        highest = shot_count - count + at if distinct else min(at, shot_count - 1)
+        for photo in range(max(lowest, 0), highest + 1):
+            if not distinct and shot_count - 1 - photo > count - 1 - at:
+                continue  # too few passages left to reach the last photograph
+            here = abs(photo - photos[at])
+            if at == 0:
+                if distinct or photo == 0:
+                    cost[at][photo] = here
+                continue
+            before = range(photo) if distinct else (photo - 1, photo)
+            best = min(((cost[at - 1][previous], -previous) for previous in before
+                        if previous >= 0 and cost[at - 1][previous] < infinite),
+                       default=None)
+            if best is not None:
+                cost[at][photo] = best[0] + here
+                came_from[at][photo] = -best[1]
+    last = count - 1
+    ends = [shot_count - 1] if not distinct else range(shot_count)
+    photo = -min((cost[last][end], -end) for end in ends if cost[last][end] < infinite)[1]
+    final = [photo]
+    for at in range(last, 0, -1):
+        photo = came_from[at][photo]
+        final.append(photo)
+    return final[::-1]
 
 
 def _dress(client, model: str, told: list[str], title: str, description: str, edit: Edit,
@@ -638,8 +668,8 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
     asked for, which is how two cats ended up on the picture of one. A usable answer
     proposes its passage's photograph; anything else proposes the photograph the passage
     came with: stage 2's, or an edited narration's stored one. `in_time_order` then keeps
-    the film from going back in time, `moved_on` turns a repeat into the next photograph
-    where one fits, and `held` names the passages whose photograph they changed. Only photographs change, so the voices, cards and
+    the film from going back in time, `moved_on` gives every repeat the time order allows
+    to an unshown photograph, and `held` names the passages whose photograph they changed. Only photographs change, so the voices, cards and
     score stay on their passages. `memory_order` is read from the proposed photographs.
     NEVER raises.
     """

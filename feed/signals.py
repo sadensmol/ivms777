@@ -46,6 +46,7 @@ class ShotSignal:
     camera: str | None = None
     facets: dict[str, str] | None = None   # EXIF, as `FACETS` names them
     people: tuple[str, ...] = ()           # names of the people recognised in the photo (§11.1)
+    person_ids: tuple[int, ...] = ()       # their person ids, in the same order; () when unknown
 
     def story_line(self, *, dated: bool = False) -> str:
         """The story writer's line: what the photograph shows, then who is in it, so a
@@ -128,18 +129,27 @@ def relation_phrase(relation: Relation, language: str) -> str:
 
 
 def with_relations(
-    signals: Sequence["ShotSignal"], relations: Mapping[str, Relation], language: str
+    signals: Sequence["ShotSignal"], relations: Mapping[int, Relation] | Mapping[str, Relation],
+    language: str,
 ) -> list["ShotSignal"]:
     """The signals with each named person that has a relation written `<name> (<phrase>)`,
-    so a teller who is "me" knows who is who to them (§11.1). Every other field stays."""
-    return [
-        replace(signal, people=tuple(
-            f"{name} ({relation_phrase(relations[name], language)})" if name in relations
-            else name
-            for name in signal.people
-        ))
-        for signal in signals
-    ]
+    so a teller who is "me" knows who is who to them (§11.1). Every other field stays.
+
+    A person is looked up by their id when the signal carries `person_ids` (read from the
+    library: a film name is not unique, so two people called "Анна" keep their own
+    relation), else by name."""
+    labelled = []
+    for signal in signals:
+        keys: Sequence[int | str] = (signal.person_ids
+                                     if len(signal.person_ids) == len(signal.people)
+                                     else signal.people)
+        people = []
+        for name, key in zip(signal.people, keys, strict=True):
+            relation = relations.get(key)  # type: ignore[call-overload]  # int or str keys
+            people.append(f"{name} ({relation_phrase(relation, language)})"
+                          if relation is not None else name)
+        labelled.append(replace(signal, people=tuple(people)))
+    return labelled
 
 
 def digest(signals: list["ShotSignal"], *, guesses: bool = True) -> str:
@@ -253,7 +263,8 @@ def read_signals(conn: sqlite3.Connection, group_id: int) -> list[ShotSignal]:
             vector=vectors.get(int(r["id"])),
             camera=r["camera"],
             facets=facets.get(int(r["id"]), {}),
-            people=tuple(people.get(int(r["id"]), [])),
+            people=tuple(name for _person, name in people.get(int(r["id"]), [])),
+            person_ids=tuple(person for person, _name in people.get(int(r["id"]), [])),
         )
         for r in rows
     ]

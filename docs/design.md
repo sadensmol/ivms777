@@ -2847,7 +2847,10 @@ whole difference between a film and a slideshow with a soundtrack near it.
    about me (§11), whatever narrates it — Automatic, a preset or a saved voice of anyone —
    where the teller is my name. Then each photograph line labels me and my relations:
    `Sergey (me)`, `Anna (my wife)` — in Russian `(я)`, `(моя жена)` — and a person with
-   no relation keeps the bare name (`feed/signals.py:with_relations`). A relation is
+   no relation keeps the bare name (`feed/signals.py:with_relations`). The relation is
+   looked up by the person's id (`ingest.people.relations_by_person`), not by the name on
+   the line: a film name is not unique, so "Анна Иванова" (my wife) and "Анна Смирнова" are
+   both "Анна" and only the first reads «Анна (моя жена)». A relation is
    relative to the owner, so every other teller — another person's saved voice, a preset,
    Automatic — keeps the bare names. An edited narration runs no story pass and labels
    nothing. The film records it in `decisions["story"]["teller_is_me"]` (true or false).
@@ -3130,7 +3133,7 @@ flowchart TB
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
     sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the FILM NAMES of the persons recognised in it (faces → group → person in people, §6: nickname, else first word; never a voice name, never a surname)<br/>span: one calendar day, else first → last date or unknown"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it + when it was taken, in capture-time order (no guessed labels) · told in that order<br/>told in the first person by someone who was there · teller = the film name of a chosen saved voice's person, else an unnamed I<br/>teller = me in a tribute about me · a teller who is me reads each person's relation: Anna (my wife)<br/>over more than one day: the span + a dated line per photo, never called one day<br/>CHECK: repeated word runs + one-day claims (code) + ONE review call → problems → rewrite with the draft, at most 2 · a broken check keeps the story<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote proposes it, no vote proposes stage 2's photograph<br/>the time guard keeps the most forward matches, the rest hold the photograph before: the film never goes back in time<br/>then a repeat moves on to the next photograph in time order while one fits before the film's next photograph · changed passages recorded as held · a photo left out is logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match, the time guard and the move-on run: no vote proposes the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it + when it was taken, in capture-time order (no guessed labels) · told in that order<br/>told in the first person by someone who was there · teller = the film name of a chosen saved voice's person, else an unnamed I<br/>teller = me in a tribute about me · a teller who is me reads each person's relation: Anna (my wife)<br/>over more than one day: the span + a dated line per photo, never called one day<br/>CHECK: repeated word runs + one-day claims (code) + ONE review call → problems → rewrite with the draft, at most 2 · a broken check keeps the story<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote proposes it, no vote proposes stage 2's photograph<br/>the time guard keeps the most forward matches, the rest hold the photograph before: the film never goes back in time<br/>then every repeat that time order allows gives way to an unshown photograph, earlier or later: each photograph once when passages ≤ photographs, else all shown · changed passages recorded as held · a photo left out is logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match, the time guard and the move-on run: no vote proposes the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3274,8 +3277,8 @@ With a draft (`feed/narration.py`):
   server reports and Cancel. A vote proposes its passage's photograph. No vote, a failed
   call or Cancel proposes the stored photograph. The time guard (`story.in_time_order`,
   below) and the move-on step (`story.moved_on`, below) then set the final photographs, so
-  the film never goes back in time and does not repeat a photograph while an unshown one
-  fits, and the film records the passages they changed in `held`. The words, their order, the voices, the
+  the film never goes back in time and repeats a photograph only where no unshown one fits
+  in time order, and the film records the passages they changed in `held`. The words, their order, the voices, the
   narrator, the cards and the score plan do not change. The film records the diagnostic
   `memory_order`, "kept" or "broken", from the proposed photographs, before the guard
   (below).
@@ -3585,21 +3588,26 @@ that one's photograph. Pure and deterministic: `[5,0,1,2,3,4]` plays `[0,0,1,2,3
 words matched to another one; telling the story in capture-time order is what keeps that
 rare.
 
-**A repeat moves on to the next photograph when one fits** (TECH-86, the owner's rule
-"Both"). The same photograph shown again and again is the defect the owner reported, so
-after the guard `story.moved_on` looks at every passage that would show the photograph of
-the passage before it — a held passage or a repeated match alike. It shows the next
-photograph in time order instead (the one before it plus one), while that photograph comes
-before the next photograph the film moves on to, or before the end of the film. A passage
-where the film moves on keeps its photograph, so the film still never goes back in time.
-Pure and deterministic, over 4 photographs: `[0,1,0,2]` guards to `[0,1,1,2]`, and the
-held passage would need photograph 2 before the film reaches 2, so it stays `[0,1,1,2]`;
-`[0,1,0,3]` plays `[0,1,2,3]`; `[0,0,0,0]` plays `[0,1,2,3]`; `[2,1,2,0]` guards to
-`[1,1,2,2]` and plays `[1,1,2,3]`. A moved-on passage can show a photograph under words
-matched to the one before it; that is the price of not showing one photograph again and
-again. The guard and the move-on run on the film of an edited narration too, whose words
-and their order stay as the user left them. A photograph is left out only when the film
-reaches the photographs after it without a passage to spare.
+**A repeat gives way to a photograph not shown yet** (TECH-86, the owner's rule "Both":
+keep time order, but move on to an unshown photograph instead of repeating one where the
+time order allows). The same photograph shown again and again is the defect the owner
+reported, so after the guard `story.moved_on` looks at the whole film. It keeps the film in
+time order (never decreasing) and shows as many different photographs as the time order
+allows: every passage a different photograph when the film has no more passages than
+photographs, else every photograph, with a repeat only where the passages outnumber them.
+An unshown photograph may come from before the repeated one as well as after it, as long as
+the film stays in time order. Among those films it keeps the one closest to the guarded
+matches: the smallest sum of how far each passage's photograph moved; on a tie, the one
+that moves on sooner, so a repeat that cannot be avoided comes late. Pure and
+deterministic, over 4 photographs: `[3,3,3,3]` and `[2,2,2,2]` play `[0,1,2,3]`,
+`[0,3,3,3]` plays `[0,1,2,3]`, and `[0,1,0,2]` guards to `[0,1,1,2]` and plays `[0,1,2,3]`;
+over 3 photographs, `[0,0,0,0,0]` plays `[0,0,0,1,2]`. So a film with exactly as many
+passages as photographs shows each one once, in time order, whatever the matches; the
+matches decide which photograph a passage shows only where there is room to choose. A
+passage can then show a photograph under words matched to another one; that is the price of
+not showing one photograph again and again. The guard and this step run on the film of an
+edited narration too, whose words and their order stay as the user left them. A photograph
+is left out only when the film has fewer passages than photographs.
 
 `decisions["story"]` records `votes` (per passage, the 0-based photograph its call chose,
 or null for no vote), `photos` (the final 0-based photographs, never decreasing), `held`

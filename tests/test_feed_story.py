@@ -962,7 +962,9 @@ def test_a_voice_cast_by_the_voice_retry_survives_the_match():
 def test_an_unusable_answer_keeps_stage_2s_photograph_and_the_calls_go_on(unusable):
     client = DressClient(FIRST, votes=[unusable, *votes(1, 0, 2)])
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [1, 1, 1, 2]
+    # Every photograph is shown, in time order; the one repeat comes where it moves least
+    # (TECH-86).
+    assert [photo for photo, _ in story.script] == [0, 1, 1, 2]
     assert story.votes == (None, 1, 0, 2)
     assert len(client.staged("match")) == 4
 
@@ -971,7 +973,7 @@ def test_a_raised_match_stops_the_calls_and_stage_2_stands_from_there():
     client = DressClient(FIRST, votes=[*votes(1), RuntimeError("the server went away"),
                                        *votes(0, 0)])
     story = dress(client)
-    assert [photo for photo, _ in story.script] == [1, 1, 2, 2]
+    assert [photo for photo, _ in story.script] == [0, 1, 2, 2]
     assert story.votes == (1, None, None, None)
     assert len(client.staged("match")) == 2
 
@@ -988,9 +990,9 @@ def test_a_film_with_no_votes_is_stage_2s_film():
                          ids=["unparsable", "raised"])
 def test_a_vote_replaces_the_even_fallback_and_it_stays_marked(answer):
     story = dress(DressClient(answer, votes=votes(2, 1, 0, 0)))
-    # The guard plays [0, 0, 0, 0]; the repeats move on through photographs 1 and 2
-    # (TECH-86).
-    assert [photo for photo, _ in story.script] == [0, 1, 2, 2]
+    # The guard plays [0, 0, 0, 0]; every photograph is then shown, and the one repeat
+    # stays on photograph 0, the one the passages were matched to (TECH-86).
+    assert [photo for photo, _ in story.script] == [0, 0, 1, 2]
     assert story.matched is False
 
 
@@ -1018,4 +1020,4 @@ def test_cancel_stops_the_photograph_calls_that_are_left():
 
     assert client.calls == 1
     assert matched.votes == (1, None, None)
-    assert [index for index, _text in matched.script] == [0, 1, 1]
+    assert [index for index, _text in matched.script] == [0, 0, 1]
