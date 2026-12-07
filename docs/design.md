@@ -34,7 +34,8 @@ API.
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
 - Cloud model APIs of any kind.
-- Video files.
+- Video files from a camera. The only videos the library holds are the ones the app
+  makes from a memory's film (§11.2).
 
 ## 3. Constraints and targets
 
@@ -291,7 +292,9 @@ library.
 - **A tribute job** (§11) belongs to the account that asked for it. One runs at a time.
   A second Create of the same account replaces its own job; another account's Create
   waits in line (one per account, in the order asked) and never cancels it. Progress,
-  Cancel and a failed tribute's note show and act only on the account's own job.
+  Cancel and a failed tribute's note show and act only on the account's own job. The
+  review page's **suggestion job** is one per account too: a new request of the account
+  cancels its old one, and its progress, stories and Cancel answer only for the account.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
 
@@ -355,8 +358,8 @@ exactly its own pages and nothing else of the app.
      name but no named face, a film's words): a title or description that names one of
      the owner's people becomes "Shared memory" / "Shared album", and a film whose words
      name one is not offered — spoken words cannot be edited. The exact stored name and
-     each part of it ("Anna Smith" → "Anna", "Smith"; brackets and hyphens split too)
-     count, case-blind and with "ё" read as "е", with their case and possessive forms: a
+     each part of it ("Anna Smith" → "Anna", "Smith"; brackets and hyphens split too),
+     and the person's nickname (§6, what films call them) and its parts, count, case-blind and with "ё" read as "е", with their case and possessive forms: a
      final vowel replaced ("Маша" → "Маши", "Андрей" → "Андрея"), a fleeting vowel
      dropped ("Павел" → "Павла", "Лев" → "Льва"), "Пётр" → "Петра", a possessive
      adjective ("Машин", "Сашиной", "Ивановой"), "Anna's". Other letters after it make
@@ -693,6 +696,24 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   profile, else `None`.
 - Only the `faces` stage asks for it, through `POST /faces/detect` (§5.1).
 
+**The video model** animates one photograph into a clip of a few seconds for a film's
+video (§11.2). It is `catalog.VIDEO_MODELS`: one entry, **LTX-Video 2B 0.9.6 distilled**
+(`Lightricks/LTX-Video`, pinned to one commit), loaded through `diffusers`: the
+distilled transformer and VAE from one file, the repo's T5-XXL text encoder, 8 sampling
+steps and no guidance. It takes the picture AND a text prompt, so the story can steer
+the motion.
+
+- It is offered on **mac and cloud only**. The jetson's 5000 MB budget cannot hold the
+  T5 text encoder alone, and §3.1 forbids CPU offload, so `video_model_for("jetson")` is
+  `None` and the film page says the board has no video model.
+- Its resident cost is an **estimate** (`cost_mb` 18000, `cost_measured=False`: T5 about
+  9.5 GB + transformer about 4 GB + VAE + activations); `IVMS777_MODEL_COST_MB='{"video":
+  <measured>}'` overrides it.
+- **Licence:** LTXV Open Weights License 0.X — free below its revenue threshold.
+- It is **no slot and no user choice**, like the face model. `make models` fetches only
+  the files it loads (`ModelEntry.files`), about 24 GB.
+- Only Make video asks for it, through `POST /video/clip` (§5.1).
+
 `caption` and `planner` are **separately selectable but share one `llama-server`
 child** — one process, one port. If they resolve to different GGUFs the child
 restarts when the role changes, which is exactly the cost shape the existing
@@ -812,10 +833,10 @@ flowchart TB
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
         app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
         worker["worker · ingest pipeline (primary writer)<br/>facets · thumbs · taxonomy · caption · faces + face groups · near-duplicate stacks (§6.3) · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
-        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect"]
+        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>animates a photograph into a video clip in a killable video child (§8.1; mac/cloud)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect · /video/clip"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
-        store[("Storage<br/>originals + thumbnails + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)")]
+        store[("Storage<br/>originals + thumbnails + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)<br/>generated videos + their posters (data_dir/videos)")]
         bakecheck["scripts/voice_bake_check.py · manual CLI<br/>bakes one saved voice and judges it blind<br/>reads the database READ-ONLY · the adapter stays in its output folder"]
     end
 
@@ -826,6 +847,7 @@ flowchart TB
     browser -->|"every 3 s: GET /api/status → update notice (§13)"| app
     notice["python -m web.notice · run by make run-jetson<br/>posts the planned update before the restart"] -->|"app scope row"| db
     browser -->|"fullscreen memory film: Edit JSON + generated audio · WebGL (NO model)"| app
+    browser -->|"Make video · Library → Generated videos: play and download the MP4 (§11.2)"| app
     browser -->|"Organize → confirm → download ivms777-plan.json"| app
     sync -->|"verify: GET /api/plan"| app
     disk -.->|"you save the plan into the folder"| sync
@@ -833,10 +855,10 @@ flowchart TB
 
     app <-->|"reads · small short writes"| db
     worker <-->|"owns writes"| db
-    app -->|"read originals / thumbnails · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake"| store
+    app -->|"read originals / thumbnails · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake · write generated videos (ffmpeg joins the clips, §11.2)"| store
     worker -->|"write originals / thumbnails · remove deleted saved-voice files"| store
 
-    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed (HTTP)"| models
+    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed · /video/clip for a film's video (HTTP)"| models
     app -->|"slot switch + downloads: PUT /models/slots · POST /models/download (§4.1)"| models
     app -->|"start-up reattach only, no new bake: /voice/bakes (find · follow · cancel · store · delete this app's own bake)"| models
     bakecheck -->|"/voice/bakes · /speak · /voice/embed (HTTP)"| models
@@ -1207,6 +1229,21 @@ HTTP.
     (`faces identity mismatch`), and every vector must hold the entry's `dim` values.
   - The call runs at `Priority.BATCH`, label "finding faces": it never preempts a
     search or a chat turn. It is not in the voice gate: a bake does not stop it.
+- **`POST /video/clip` — one clip of a film's video (§11.2).** Make video sends one
+  picture and one prompt per call. The service runs `catalog.VIDEO_MODELS` (§4.1) in the
+  `video` child (§8.1).
+  - **The request:** `{image, prompt, seconds, seed}` — `image` is base64 of one upright
+    picture (the photograph, or the last frame of the clip before it in a chain).
+    **The reply (200):** `{video, last_frame, seconds, fps, width, height, model}` —
+    `video` is a base64 H.264 MP4 at 24 fps in the model's frame (768×512 landscape,
+    512×768 portrait, 704×704 square), `last_frame` a base64 PNG of its last frame.
+  - **422** for `seconds` ≤ 0, bad base64 or a picture the child cannot decode.
+  - **503** "there is no video model on this device" when the service has no `video`
+    unit (no `VIDEO_MODELS` entry on this profile), and **503** with the load error when
+    the weights are absent ("video weights are not on disk: …, run `make models`").
+  - **500** with the model's own message for any other error, or when the reply's
+    `revision` is not the entry's pinned commit (`video identity mismatch`).
+  - The call runs at `Priority.BATCH`, label "animating".
 - `POST /music` — `{sections | prompt, seconds, seed, temperature, guidance}` →
   `{audio (base64 WAV), sample_rate, model, segments}`: the whole SCORE for a memory
   film in one call (§11.1). `sections` is `[{brief, seconds}]` in running order, and
@@ -1335,8 +1372,10 @@ The library is one SQLite file. **The full DDL — every table and index, the
   photo may belong to any number of memories (§11). A memory's `params` hold its build
   `signature`, its `kind` (`event`, `theme` or `tribute`) and its Russian `texts`. A
   **tribute** (§11) is a `groups(kind='memory')` row with `params.kind = "tribute"`,
-  `params.person_id` (the `people` id it is about) and `params.person_name` (the name it
-  was told with, kept when the person is deleted). No schema change: it is one more
+  `params.person_id` (the `people` id it is about), `params.person_name` (the name it
+  was told with, kept when the person is deleted) and `params.prompt` (the story the
+  owner chose or wrote for it, absent when there was none). A person can have several
+  tributes. No schema change: it is one more
   memory, so its film, notes and narration drafts cascade from it like any memory's.
   The owner can delete one memory or tribute (§11, §13): one transaction deletes its
   `memory_fts` row and its `groups` row, and its `group_photos`, films, notes, narrator
@@ -1358,11 +1397,24 @@ The library is one SQLite file. **The full DDL — every table and index, the
   stale presentation in every language for free — a recycled group id can never
   inherit a previous memory's film. A presentation is stale exactly when its stored
   signature no longer matches the library's.
+- **`videos`** — the **generated videos** in the library (§11.2), one row per attempt:
+  the owner, the memory it was made from (`group_id`, NOT a foreign key — a video
+  outlives its memory and its film), the film language, the title copied from the
+  memory, **`generated`** (1: the app made it), `status` (`running`, `ready`, `failed`),
+  the failure's `error`, the MP4 and poster keys in `data_dir/videos`, its length, size
+  and frame, the model and the build's `decisions_json` (the seed, every shot's prompt
+  and where it came from, the clip plan). Only `ready` rows are library items. One memory
+  and language keeps at most one ready video: a new one replaces it, files and all, only
+  once it is finished. It is its own table, never rows in `photos`, so no ingest stage,
+  search, chat, organizer, memory build, stale signature or stage-2 plan reads it.
 - **`uploads`**, **`chat_sessions` / `chat_messages`** — the folder list (§3.2c) and
   the persisted chat transcript (§10).
 - **`people`** — one owner's list of people: a name per owner, 1-80 characters,
   unique per owner case-insensitive (checked in code; the schema holds
-  `UNIQUE(owner_id, name)`), with created and updated times. A person is its own record:
+  `UNIQUE(owner_id, name)`), with created and updated times, and an optional **`nickname`**
+  (0-80 characters, NULL when not set): what a film calls the person (§11.1). A person's
+  **film name** is the nickname, else the first word of the name
+  (`ingest.people.film_name`), so a film never says a surname. A person is its own record:
   **a person owns voices and face groups, never the other way round**. A person holds no
   file, so deleting one runs inline, with no outbox. It is refused with its reason while
   the person owns a saved voice, one being deleted included (`saved_voices.person_id` is
@@ -2013,6 +2065,16 @@ no catalog choice. The rules:
   a 1280 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
   overrides it.
 
+**The `video` unit** hosts the video child (`animation.ltx_video:LTXVideo`, the
+`catalog.VIDEO_MODELS` entry of §4.1, `POST /video/clip` in §5.1). It is no slot and no
+catalog choice. `SlotManager` registers it once, when the catalog offers a video model
+on the profile (mac and cloud), like `faces`. The child loads the pinned snapshot on
+disk only, on `mps` or `cuda` in bfloat16 (a CPU device is a load error), with the VAE
+tiled; the module imports no torch or diffusers at module scope. It is an ordinary
+governor unit at `Priority.BATCH`: on mac its estimated 18000 MB evicts gemma and the
+torch units while a video is made, and they load again for the next call that needs
+them. A hot reload ends it.
+
 **Residency is a claim about the world, not a note to self.** gemma lives in a
 separate process that can die without asking us — `llama-server` aborts (SIGABRT) the
 moment a `cudaMalloc` fails, including *mid-request* at image decode. So every model
@@ -2588,26 +2650,43 @@ written from, so a Retell during the call is never overwritten. The film page sh
 in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
 the stage-2 plan keep the English title and description.
 
-**Tributes.** A **tribute** (Russian «Посвящение») is a funny, birthday-style story
-about ONE person — the hero of every line. It has its own **Tributes** entry in the
-dropdown. The owner picks a person there: anyone with a named face (§6) in at least two
-captioned photos and no tribute yet. Only main photos count and are picked: a
-near-duplicate member (§6.1) is never a tribute's photo. A background job (stage, percent, Cancel; a second
-Create cancels the running job and runs next) takes that person's captioned photos —
-all of them, or 24 spread evenly from the oldest to the newest so one prompt fits the
-smallest context — and makes ONE model call for the title, the story and the photo
-order of its album (its film plays in capture-time order, §11.1), through the models
-service. The title always names the person. One more call
-writes the Russian title and story, as for any memory. A failed or unusable answer
-stores nothing, and the page says that no tribute could be written for that person.
-The tribute is stored as one more memory of kind `tribute` (§6), so it plays, takes
-notes and is retold like a memory; it shares the memories' `memory-<index>` key order.
+**Tributes.** A **tribute** (Russian «Посвящение») is a story about ONE person — the
+hero of every line — funny and birthday-style unless the owner's story asks for another
+tone. It has its own **Tributes** entry in the dropdown. The owner picks a person there:
+anyone with a named face (§6) in at least two captioned photos, also a person who already
+has a tribute — **a person can have several tributes**, each with its own photos and story.
+The pick opens the person's **review page** (§13): every captioned main photo of the
+person, oldest first, each with a checkbox; a near-duplicate member (§6.1) is never shown
+or picked. The 24 spread evenly from the oldest to the newest (so one prompt fits the
+smallest context) are checked first, or all of them when there are fewer; the owner
+chooses 2 to 24. When the page opens, a **suggestion job** (stage, percent, Cancel; one
+per account, a new request cancels the old one) makes ONE model call over the checked
+photos, through the models service, and suggests three short tribute stories in the UI
+language; **Suggest again** asks again for the current choice. A suggestion is a button
+that fills the story field, and the owner edits it or writes their own (at most 1000
+characters). A failed or unusable call says that no story ideas could be written, and
+offers to try again. **Create tribute** refuses fewer than 2 (none checked included) or
+more than 24 photos, a
+photo that is not one of the person's captioned main photos, and a longer story, with the
+reason, and starts nothing. A background job (stage, percent, Cancel; a second Create
+cancels the running job and runs next) then makes ONE model call for the title, the story
+and the photo order of its album (its film plays in capture-time order, §11.1) from the
+chosen photos only, led by the owner's story: its plot and tone win, its facts still come
+only from the photos. The tribute and its suggestions are written with the person's
+**film name** (§6: the nickname, else the first word of the name), never the surname, and
+the title always names them by it. One more call writes the Russian title and story, as
+for any memory. A failed or unusable answer stores nothing,
+and the page says that no tribute could be written for that person. The tribute is stored
+as one more memory of kind `tribute` (§6), with its story in `params.prompt`, so it plays,
+takes notes and is retold like a memory; it shares the memories' `memory-<index>` key
+order. Its story becomes its film's idea (`memory_ideas`, §11.1), or its description when
+it was made with no story. A create that posts only the person (no photos, no story) still
+makes a funny birthday tribute from the 24 spread photos.
 **Rebuild memories never touches a tribute**: the swap, the stale signature and the
-Memories grid all leave tributes out. **Retell** of a tribute picks the person's photos
-again and writes it again as a tribute, in place; a person deleted since keeps the
-tribute's photos and the name it was told with. One tribute per person: Retell
-refreshes it in place, and Delete removes it so the person is offered in the picker
-again and a new tribute can be created.
+Memories grid all leave tributes out. **Retell** of a tribute keeps its own photos and its
+story and writes it again as a tribute, in place; it leaves its film idea as it is; a
+person deleted since keeps the name it was told with. Delete removes one tribute; the
+person's other tributes stay, and the person stays in the picker.
 
 **Deleting a memory or a tribute.** Each memory card and each tribute card has a Delete
 control (§13). After a confirmation it deletes that one memory by its stored id, never by
@@ -2641,10 +2720,13 @@ flowchart TB
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
     persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
     ui --> mdelete["Delete one memory (card, confirmed)<br/>its films, notes, narration go · photos stay<br/>a later rebuild may make it again"]
-    tstart["Create tribute for one person (background job: stage · percent · Cancel)"] --> tphotos["The person's captioned MAIN photos (named face groups, §6; near-duplicates out, §6.1)<br/>at most 24, spread evenly oldest → newest"]
-    tphotos --> twrite["Write the tribute (ONE agent call)<br/>funny, birthday-style, the person is the hero<br/>about me: told by me, in the first person<br/>title names the person · photo order"]
+    tstart["Pick a person (anyone with 2+ captioned photos, also with a tribute)"] --> treview["Review page: the person's captioned MAIN photos (named face groups, §6; near-duplicates out, §6.1)<br/>24 spread evenly oldest → newest checked first · the owner chooses 2 to 24"]
+    treview --> tsuggest["Suggest stories (background job: stage · percent · Cancel)<br/>ONE agent call over the chosen photos · 3 stories in the UI language"]
+    tsuggest --> tstory["The owner picks a story and edits it, or writes one"]
+    treview --> tstory
+    tstory --> twrite["Create tribute (background job: stage · percent · Cancel)<br/>Write the tribute (ONE agent call) from the chosen photos only<br/>led by the owner's story · default funny, birthday-style · the person is the hero<br/>about me: told by me, in the first person<br/>title names the person · photo order"]
     twrite --> tru["Russian title and story (params.texts.ru)"]
-    tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name<br/>other memories untouched · rebuild (5) keeps it"]
+    tru --> tstore["Add ONE memory of kind tribute<br/>params.person_id + person_name + prompt<br/>the story becomes the film's idea<br/>other memories and tributes untouched · rebuild (5) keeps it"]
     tstore --> tui["/organize?by=tributes"]
     tui --> tdelete["Delete one tribute (card, confirmed)<br/>its films, notes, narration go · photos stay"]
     tdelete --> tstart
@@ -2746,22 +2828,56 @@ whole difference between a film and a slideshow with a soundtrack near it.
    back to the person who lived it, and it wrote as an outside viewer — "I tell what I
    see". Feeling, thought and meaning are free; events, people, places and weather still
    come only from the facts. **The teller is named only when the user chose a
-   saved voice as the narrator**: the teller is that voice's person (`people.name`, never
-   the voice's own name), and the instruction forbids speaking of them in the third person.
+   saved voice as the narrator**: the teller is that voice's person by their **film name**
+   (§6: the person's `nickname`, else the first word of `people.name`; never the voice's
+   own name, never a surname), and the instruction forbids speaking of them in the third
+   person. A tribute's hero is named the same way.
    Automatic and a chosen preset have an unnamed "I", because Automatic casts its
    narrator in this same call, after the words. The film records the teller in
    `decisions["story"]["teller"]` (the name, or null). The "write more" follow-up keeps
    the same first person and the same teller, and the one-sentence note rewrite keeps
    the first person. Each photograph line also carries **the people named in it**
-   (`ShotSignal.people`, after the description) — a first-person teller has to know who
-   was with them. A photograph with no named person keeps its bare description.
+   (`ShotSignal.people`, after the description, each by their film name) — a first-person
+   teller has to know who was with them. A photograph with no named person keeps its bare
+   description.
+
+   **The story knows the time its photographs cover** (`signals.span`). When every dated
+   photograph is on one calendar day the story is told as one day, as before. Otherwise —
+   photographs on several days, months or years apart, or no photograph dated — the tell
+   and "write more" prompts call it a memory, not a day: they give the span (the first and
+   last date, `YYYY-MM-DD`, or that the dates are unknown), each dated photograph line
+   starts with its date, and the writer is told never to make it all one day or one
+   evening. A tribute is the usual case: its photographs are picked from the oldest to the
+   newest, and the one-day prompt told years of them as "в конце этого дня".
+
+   **Every new story is CHECKED before it is used, and written again when it fails.**
+   A small model can write a sentence that says nothing ("рядом с кем-то, а рядом с
+   кем-то"), so right after the story is told (and translated, if it had to be):
+   - `story.story_problems` finds, in code, a sentence that repeats a run of three or more
+     words, and — when the film covers more than one day — a sentence that calls it one
+     day ("в тот день", "в конце этого дня", "this day", "today");
+   - ONE review call (temperature 0, schema `{"ok": bool, "problems": [string]}`) reads the
+     story with the photograph lines and the facts it was written from, and the span, and
+     lists what a listener would notice: no sense, a repeat, a contradiction of the facts or
+     of the dates.
+
+   Any problem sends the draft and every problem back with the telling prompt, and the
+   answer replaces the draft; then the check runs again. At most `MAX_REWRITES` (2)
+   rewrites. The check never breaks a film: a failed or unusable review is no problem, and
+   a failed, empty or wrong-language rewrite is dropped, so the draft before it stands.
+   `decisions["story"]["review"]` records each round's problems. The "write more" follow-up
+   drops a sentence that fails `story_problems`, as it drops a repeated one. An edited
+   narration is the user's own words and is never checked.
 
    **A story told by me names who is who to me.** The teller is "me" (§6) when the
    chosen saved voice belongs to the owner's "me" person, and in every film of a tribute
    about me (§11), whatever narrates it — Automatic, a preset or a saved voice of anyone —
    where the teller is my name. Then each photograph line labels me and my relations:
    `Sergey (me)`, `Anna (my wife)` — in Russian `(я)`, `(моя жена)` — and a person with
-   no relation keeps the bare name (`feed/signals.py:with_relations`). A relation is
+   no relation keeps the bare name (`feed/signals.py:with_relations`). The relation is
+   looked up by the person's id (`ingest.people.relations_by_person`), not by the name on
+   the line: a film name is not unique, so "Анна Иванова" (my wife) and "Анна Смирнова" are
+   both "Анна" and only the first reads «Анна (моя жена)». A relation is
    relative to the owner, so every other teller — another person's saved voice, a preset,
    Automatic — keeps the bare names. An edited narration runs no story pass and labels
    nothing. The film records it in `decisions["story"]["teller_is_me"]` (true or false).
@@ -2783,7 +2899,9 @@ whole difference between a film and a slideshow with a soundtrack near it.
    casts the narrator while it reads the idea; a chosen narrator stays. Every film
    records the idea in `decisions["story"]["idea"]` (null when there was none) and
    the asked music in `decisions["score"]["asked"]`. With no idea every prompt is as
-   before.
+   before. A new tribute's idea starts as the story it was made from, or its description
+   when it had none (§11), so its Prepare form opens with that story in the field, ready
+   to change.
 4. **Audio** — narration (`POST /speak`) and the score (`POST /music`), both `BATCH`.
    **Narration is MANDATORY and music is not.** A film is a story being told; with no
    voice there is no film, only a slideshow. So a narration that cannot be written in
@@ -2961,9 +3079,10 @@ slower board outlasts the estimate.
 `<img>` layers and nothing more; the film needs true dissolves and dips, **zoom and
 directional blur** on fast moves, a per-memory **colour grade**, vignette and grain —
 all of which are one fragment shader and none of which the DOM can do. The camera move
-is a UV transform, so it costs no layout and holds 60 fps. There is **no ffmpeg and no
-server-side render** anywhere in this pipeline — a video FILE is produced, but by
-recording this same canvas in the browser (§11.2).
+is a UV transform, so it costs no layout and holds 60 fps. The player renders nothing on the server and
+needs no ffmpeg. A video FILE comes two ways (§11.2): ↓ Download records this same canvas
+in the browser, and **Make video** makes a real video on the server, with a video model
+and ffmpeg.
 
 **Autoplay is a click.** Browsers refuse to start audio without a user gesture, so the
 film opens paused behind a title card; the first click starts picture and sound. A
@@ -2972,7 +3091,7 @@ passed: Play then says "Loading…" and never starts by itself. The film clock s
 that click, so time spent idle on the title card or paused does not count.
 
 **Controls.** The page's controls sit in ONE header, the only fixed element among
-them: an action row (language, ↓ Download, ×) that wraps, and, on a ready film, a
+them: an action row (language, ↓ Download, ❚❚ Pause, ×) that wraps, and, on a ready film, a
 settings region below it with the ↻ Regenerate form. **The settings fold like Tell the
 story better** (§11.3): a bar holds ↻ Regenerate and the **Film settings ▾** toggle, and
 the body under it holds the "This film" lines, the film's idea and the narrator picker
@@ -3000,6 +3119,11 @@ or a stored narrator choice for the film's language, so no choice is applied uns
 ↻ Regenerate form has no Customize fold-out: its fields fold with the Film settings body. There are no fixed offsets between controls, so a wider control
 pushes the others along instead of covering them. The header's empty parts pass clicks
 through to the film (`docs/ui.md`).
+**❚❚ Pause** (Russian «❚❚ Пауза») is the pointer's pause: Space was the only one, so a
+mouse or a touch screen could not stop a playing film. It shows only while the film plays
+and is not recording — before the first play, while paused and at the end the overlay is
+the play control — and its click is the same pause as Space: picture and both tracks stop
+and the paused overlay shows. It hides with the action row.
 **While the film plays, the controls leave the picture** — they are hidden, not dimmed,
 because a dimmed panel still reads clearly over a bright frame. The settings region is
 hidden for the whole playback, folded or open, its scrollbar with it; it returns on a
@@ -3036,9 +3160,9 @@ no training wait are involved (§4.1).
 flowchart TB
     trigger["Prepare film (manual, background thread)<br/>one at a time per process · per LANGUAGE<br/>narrator: Automatic · a preset voice · a saved voice<br/>the film's idea (memory_ideas), stored by the form, read once"] --> memtext
     memtext["0 · Memory text in the film's language (ru only)<br/>stored in params.texts → no call<br/>missing → ONE POST /text/complete writes the title + description, stored once<br/>failed → the English text, the film goes on"] --> sig
-    sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the names of the persons recognised in it (faces → group → person in people, §6; never a voice name)"] --> dir
+    sig["1 · Signals (PURE SQL, no model)<br/>orientation · tags (vibe/palette/light/quality/subject)<br/>place_city · shot_at · SigLIP vector<br/>people: the FILM NAMES of the persons recognised in it (faces → group → person in people, §6: nickname, else first word; never a voice name, never a surname)<br/>span: one calendar day, else first → last date or unknown"] --> dir
     dir["2 · Direct (PURE, no model)<br/>camera move per shot (one eased PUSH, never a pan)<br/>burst → hard cuts · hero → long push-in<br/>palette+light → grade · a DEFAULT effect per shot<br/>this is the film if no model ever runs"] --> story
-    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it + when it was taken, in capture-time order (no guessed labels) · told in that order<br/>told in the first person by someone who was there · teller = the person of a chosen saved voice, else an unnamed I<br/>teller = me in a tribute about me · a teller who is me reads each person's relation: Anna (my wife)<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote proposes it, no vote proposes stage 2's photograph<br/>the time guard keeps the most forward matches, the rest hold the photograph before: the film never goes back in time · held passages recorded · a photo no sentence is about is left out and logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match and the time guard run: no vote proposes the stored photograph"] --> narr
+    story["3 · Story (model call 1, POST /text/complete)<br/>THE FILM'S IDEA leads both calls: plot · angle · tone · music_asked<br/>both story prompts are counted (POST /text/tokens) and cut to the server's context, answer room kept · no room → no call (dressing: only when the server counted it)<br/>narration WRITTEN from each photo's description + the people named in it + when it was taken, in capture-time order (no guessed labels) · told in that order<br/>told in the first person by someone who was there · teller = the film name of a chosen saved voice's person, else an unnamed I<br/>teller = me in a tribute about me · a teller who is me reads each person's relation: Anna (my wife)<br/>over more than one day: the span + a dated line per photo, never called one day<br/>CHECK: repeated word runs + one-day claims (code) + ONE review call → problems → rewrite with the draft, at most 2 · a broken check keeps the story<br/>sparse title cards · music prompt<br/>+ SCORE PLAN: where the music changes, and to what<br/>written DIRECTLY in en or ru<br/>passages ≥ photos, best effort · told order = film order<br/>then ONE temperature-0 call per passage matches its photograph: a vote proposes it, no vote proposes stage 2's photograph<br/>the time guard keeps the most forward matches, the rest hold the photograph before: the film never goes back in time<br/>then every repeat that time order allows gives way to an unshown photograph, earlier or later: each photograph once when passages ≤ photographs, else all shown · changed passages recorded as held · a photo left out is logged<br/>Automatic only: casts the narrator + a per-passage voice from the preset table and the saved voices ready for the language<br/>an edited narration (narration_drafts): no story call, its words are the script<br/>only the per-passage match, the time guard and the move-on run: no vote proposes the stored photograph"] --> narr
     narr["4a · Narration (POST /speak, BATCH) — MANDATORY<br/>kokoro (en) · silero v4_ru (ru, split at sentences)<br/>a SAVED voice — voxcpm2 (mac/cloud) · omnivoice (jetson): its newest heard take of the language, with its words, + the film's language<br/>a CHOSEN narrator (preset or saved) reads EVERY passage<br/>Automatic: a [voice] bracket may give ONE passage another voice of the narrator's kind<br/>returns segments [{text,start,end}] — the film's SPINE<br/>no script in the language, or no speech → FAIL"] --> music
     narr -- "cannot speak · chosen or picked narrator unavailable" --> failed["status='failed' + the reason<br/>the page shows the error, never a mute film"]
     music["4b · SCORE (POST /music, BATCH) — feed/score.py plans it<br/>2-4 sections on the story's own turns, each a CONTINUATION of the last<br/>brief per section = the idea's music_asked + mood + THAT stretch's photographs + role (open/lift/turn/close)<br/>covers the runtime and ENDS — no loop · 503 when the slot is off"] --> beats
@@ -3048,6 +3172,9 @@ flowchart TB
     persist -- "a used saved voice was deleted (no WAV written)" --> failed
     play["/feed/{key}?lang=… — WebGL2 player<br/>CLOCK = the soundtrack's currentTime, never a timer<br/>36 shot effects + 14 transitions, one fragment shader<br/>NO model · NO ffmpeg · a LEAF under the memory grid (§13.1)"] --> save
     save["↓ Download (§11.2) — MediaRecorder over THIS canvas + THIS audio bus<br/>real time · mp4 where the browser can encode H.264, else webm<br/>no second renderer, so the file is what you watched"]
+    play -- "Make video on a ready film (§11.2)" --> makevideo
+    makevideo["Make video (§11.2, feed/video.py) · a job in the SAME one-at-a-time slot as Prepare<br/>1 · camera directions: ONE POST /text/complete, a template prompt per shot on failure<br/>2 · every shot animated: POST /video/clip (LTX-Video, mac/cloud) · a long shot is a chain of clips from the last frame<br/>3 · ffmpeg (imageio-ffmpeg) joins them at the film's times + the narration + the music lowered under it → 1280×720 MP4"] --> genvideos
+    genvideos["videos (generated = 1) + data_dir/videos<br/>Library → Generated videos → /video/{id}?ctx=videos · play · download<br/>never read by ingest, search, chat, Organize or the stage-2 plan"]
     play -- "the rows in Tell the story better (§11.3)" --> rephrase
     rephrase["Ask AI to rephrase (feed/rephrase.py, a job in app, POST /text/complete)<br/>reads: active rows · title · notes · photo details (as they are today)<br/>+ the READY film's timeline and decisions (the exact record)<br/>over the model's context: refused, nothing is cut<br/>proposes changed words only · any bad item rejects the whole proposal<br/>writes NOTHING"] -- "Use this: one locked write of the whole patch" --> drafts
     drafts["narration_drafts<br/>the words change · a changed row loses its title card<br/>voices and times stay · the next build matches the photographs again"] -- "↻ Regenerate: an explicit build, step 3 runs no story pass" --> story
@@ -3178,8 +3305,9 @@ With a draft (`feed/narration.py`):
   `story.match_photographs` (below), with the photographs' descriptions, the context the
   server reports and Cancel. A vote proposes its passage's photograph. No vote, a failed
   call or Cancel proposes the stored photograph. The time guard (`story.in_time_order`,
-  below) then sets the final photographs, so the film never goes back in time, and the
-  film records the passages it changed in `held`. The words, their order, the voices, the
+  below) and the move-on step (`story.moved_on`, below) then set the final photographs, so
+  the film never goes back in time and repeats a photograph only where no unshown one fits
+  in time order, and the film records the passages they changed in `held`. The words, their order, the voices, the
   narrator, the cards and the score plan do not change. The film records the diagnostic
   `memory_order`, "kept" or "broken", from the proposed photographs, before the guard
   (below).
@@ -3485,14 +3613,35 @@ most passages whose photographs never go back; on a tie, the set that shows the 
 different photographs; on a further tie, the earliest passages. Every other passage holds
 the photograph of the passage before it, and a passage before the first kept one takes
 that one's photograph. Pure and deterministic: `[5,0,1,2,3,4]` plays `[0,0,1,2,3,4]`,
-`[0,1,0,2]` plays `[0,1,1,2]`. A held passage can show the photograph before it under words
-matched to another one; telling the story in capture-time order is what keeps that rare.
-The same guard runs on the film of an edited narration, whose words and their order stay
-as the user left them. A photograph no sentence is about stays left out.
+`[0,1,0,2]` guards to `[0,1,1,2]`. A held passage can show the photograph before it under
+words matched to another one; telling the story in capture-time order is what keeps that
+rare.
+
+**A repeat gives way to a photograph not shown yet** (TECH-86, the owner's rule "Both":
+keep time order, but move on to an unshown photograph instead of repeating one where the
+time order allows). The same photograph shown again and again is the defect the owner
+reported, so after the guard `story.moved_on` looks at the whole film. It keeps the film in
+time order (never decreasing) and shows as many different photographs as the time order
+allows: every passage a different photograph when the film has no more passages than
+photographs, else every photograph, with a repeat only where the passages outnumber them.
+An unshown photograph may come from before the repeated one as well as after it, as long as
+the film stays in time order. Among those films it keeps the one closest to the guarded
+matches: the smallest sum of how far each passage's photograph moved; on a tie, the one
+that moves on sooner, so a repeat that cannot be avoided comes late. Pure and
+deterministic, over 4 photographs: `[3,3,3,3]` and `[2,2,2,2]` play `[0,1,2,3]`,
+`[0,3,3,3]` plays `[0,1,2,3]`, and `[0,1,0,2]` guards to `[0,1,1,2]` and plays `[0,1,2,3]`;
+over 3 photographs, `[0,0,0,0,0]` plays `[0,0,0,1,2]`. So a film with exactly as many
+passages as photographs shows each one once, in time order, whatever the matches; the
+matches decide which photograph a passage shows only where there is room to choose. A
+passage can then show a photograph under words matched to another one; that is the price of
+not showing one photograph again and again. The guard and this step run on the film of an
+edited narration too, whose words and their order stay as the user left them. A photograph
+is left out only when the film has fewer passages than photographs.
 
 `decisions["story"]` records `votes` (per passage, the 0-based photograph its call chose,
 or null for no vote), `photos` (the final 0-based photographs, never decreasing), `held`
-(the 0-based passages whose photograph the guard changed) and `matched` (false when stage
+(the 0-based passages whose final photograph differs from the proposed one: the guard's or
+the move-on's change) and `matched` (false when stage
 2's own photographs came from the even fallback, which is not a real match).
 `decisions["story"]["memory_order"]` is a diagnostic of the proposed photographs, before
 the guard (`story.introduces_in_order`): `kept` when each photograph first appears only
@@ -3705,7 +3854,11 @@ film's recorded decisions name the tribute's person.
 
 ### 11.2 Taking the film with you
 
-A film you cannot keep is a demo. **`↓ Download` records the film to a video file**, and
+A film you cannot keep is a demo. There are two ways to keep one: **Make video** makes a
+real video on the server and saves it to the library (below), and **`↓ Download`** records
+the film in the browser.
+
+**`↓ Download` records the film to a video file**, and
 it records **this canvas and this audio bus** — the same WebGL context the player just
 drew and the same WebAudio mix it just played through. There is no second renderer, so
 the file cannot drift from what was on screen, and the effect library grew to thirty-six
@@ -3732,15 +3885,64 @@ Consequences of that choice, both accepted deliberately:
   treats a click during that wait as "never mind". Both waits are bounded (20 s), because
   a browser that never fires `canplaythrough` must not hang the button.
 
-**There is still no ffmpeg and no server-side render.** Exporting on the server would
-mean reimplementing every GLSL effect as a filter graph and maintaining two renderers
-that must agree frame for frame — the exact drift this app avoids everywhere else. The
-canvas already is the renderer; recording it is the whole feature.
+**↓ Download does not re-render the effects on the server.** Exporting the WebGL film
+on the server would mean reimplementing every GLSL effect as a filter graph and keeping
+two renderers that agree frame for frame — the exact drift this app avoids. The canvas
+is that film's renderer; recording it is the whole of ↓ Download.
 
 **One consequence for the audio graph:** `createMediaElementSource` may be called only
 once per `<audio>` element, so the mix is built once into a single `bus` node, and the
 recorder taps that bus. Building a second graph for the export throws and silences the
 film.
+
+**Make video — a real video, made on the server.** A slideshow of still photographs
+with effects is still a slideshow, and ↓ Download needs the browser open for the whole
+film. So a ready film also offers **Make video**: a background job in `app` that animates
+every photograph with a local video model, joins the clips with ffmpeg, and saves the
+result to the library with no browser involved (`feed/video.py`). The rules:
+
+- **It starts from the ready film**, in its language: the shots, their times and
+  transitions, the story line under each shot, the narration WAV and the music WAV. A
+  film that is not ready offers no Make video, and a direct request is refused with the
+  reason.
+- **One job at a time with the films.** It runs in the same slot and queue as Prepare
+  and ↻ Regenerate (§3.2), so two GPU-heavy jobs never run at once and a film prepare
+  never prunes the audio a video is reading. Pressed while another job runs, it waits;
+  pressed while the same account's job runs, that job stops first. Another account's
+  job is never cancelled.
+- **Stages, percentage and Cancel.** "reading the film" → "writing the camera
+  directions" → "animating the shots" (the bar moves with every clip) → "joining the
+  shots" → "saving the video". Cancel stops it before the next clip.
+- **The camera directions.** ONE planner call writes, per shot, an English prompt for
+  its motion from the shot's story line, the photograph's description and its strongest
+  tags (`feed/motion.py`). A failed call or a missed shot gets a template prompt built
+  from the same facts, so it never fails the video.
+- **Every shot is animated** by `POST /video/clip` (§5.1) — the video model of §4.1 in
+  the `models` service; `app` loads no model. A shot's clip covers its hold plus the
+  blend into the next shot. A span longer than 4 s is split evenly into a **chain**:
+  each later clip starts from the last frame of the one before it, so the motion
+  continues without a jump; ffmpeg joins the chain into one shot.
+- **ffmpeg joins the film** (`feed/stitch.py`, the binary of the `imageio-ffmpeg`
+  wheel, so no host needs a package): every clip scaled to 1280×720 at 24 fps (a
+  portrait clip sits centred on a blurred copy of itself), placed at its shot's time,
+  counted in whole frames; `cut` is a hard cut, `dip` fades through black, every other
+  transition is a dissolve. The narration plays from 0 s; the music runs under it at the
+  player's levels, 0.55, lowered to 0.16 while the voice speaks. H.264 + AAC with the
+  index at the front, plus a JPEG poster. No text is burned into the picture.
+- **Saved to the library automatically**, in its own `videos` table with `generated =
+  1` (§6), in **Library → Generated videos** (§13). It is kept out of every library
+  process: no ingest job, caption, tag, embedding, face, facet or full-text row, and no
+  search, chat, Organize, memory build, stale signature or stage-2 plan reads it.
+- **One video per memory and language.** Making it again replaces the old video, files
+  and all, only once the new one is finished. A failure or Cancel adds nothing and keeps
+  the old one. A video outlives its memory and its film: Rebuild memories and Delete keep
+  it.
+- **A failure says why.** The attempt is stored `failed` with the reason (no video
+  model, a clip call that failed, ffmpeg that failed), and the film page shows it. An
+  attempt still `running` with no live job — the app restarted under it — is shown as
+  interrupted.
+- **No video model, no Make video.** On a profile with no `VIDEO_MODELS` entry (the
+  jetson, §4.1) the film page says the device has no video model.
 
 ### 11.3 The viewer's own words
 
@@ -4145,9 +4347,22 @@ that the six top-level links swap without re-rendering the nav. The routes:
   place) over album cards; memories has the background Rebuild control; the last-opened
   view is remembered. **Tributes** (`/organize?by=tributes`, §11) shows the tribute
   cards — memory cards, with their films, notes and Retell — and above them a person
-  picker: each person with a named face in at least two captioned photos and no tribute
-  yet, with that number, and **Create tribute** (`POST /organize/tributes`). The job
-  shows its stage for the person and a percentage, polled from
+  picker: each person with a named face in at least two captioned photos, with that
+  number, also a person who already has a tribute, and **Review photos**, a GET form to
+  the person's review page `/organize/tributes/new?person_id=<id>`. The review page is a
+  leaf of the Tributes grid (§13.1; × and Esc go back to it, `/organize?by=tributes` as
+  the fallback): the person's captioned main photos with checkboxes and "N chosen, at most
+  24", the suggested stories (`POST /organize/tributes/suggest`, polled from
+  `/organize/tributes/suggest/progress`, **Cancel** `POST
+  /organize/tributes/suggest/cancel`), each a button that fills the story field, the
+  story field and **Create tribute** (`POST /organize/tributes` with `person_id`,
+  `photo_ids`, `prompt` and `choice`, which marks the photos as the owner's choice so no
+  box checked is refused rather than read as the default 24; a refused choice answers 422
+  and the page shows its reason, Suggest included; Create and Suggest are disabled outside
+  2–24 checked). Create is sent with no history entry and, once accepted, goes up to the
+  grid like × (`history.back()`, so history stays `[grid, leaf]`, §13.1); the grid
+  returned from bfcache refreshes its tributes bar so the job shows. The job then
+  shows on the Tributes grid its stage for the person and a percentage, polled from
   `/organize/tributes/progress`, with **Cancel** (`POST /organize/tributes/cancel`).
   With no one to offer, the page points to naming faces on `/people`. A tribute's film,
   its Retell and a photo opened from its card all return to the Tributes grid. An **Organize files…** button turns the current principle into a
@@ -4179,8 +4394,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   `/faces/{id}`; it is hidden when no group waits. It is a top-level grid (§13.1), on
   every profile, jetson included: a person needs no voice copy.
 - **`/people/{id}`** — one person, the leaf of the People grid (§13.1). The header reads
-  "People › <name>", a **⋯** menu (Rename…, Delete person…) and ×. Rename follows the
-  person name rules. Delete is refused with its reason while the person owns a voice
+  "People › <name>", a **⋯** menu (Rename…, **Name in films**, Delete person…) and ×.
+  Rename follows the person name rules. **Name in films** holds the person's nickname
+  (§6), with the first word of the name as its placeholder; Save stores it
+  (`POST /people/{id}/nickname`), an empty value clears it, and one over 80 characters is
+  refused with its reason and changes nothing. Delete is refused with its reason while the person owns a voice
   (§6); otherwise the person goes, their face groups return to "Faces to name", and the
   page closes to `/people`. Then, all in place and with no link to another leaf: the
   person's **voices** by name (plain text), ending with **Record a voice** — a plain link
@@ -4287,6 +4505,18 @@ that the six top-level links swap without re-rendering the nav. The routes:
   language the tab says "Record a take first. Tests speak from the newest take of the
   language, once its words are heard." and Generate is disabled. No page picks a take
   for films.
+- **`/library/videos`** — the **Generated videos** grid (§11.2): the account's ready
+  videos, newest first, each tile a poster with a **Generated** badge, the title, the
+  film language and the length (`m:ss`). `/library` links to it from its toolbar.
+- **`/video/{id}?ctx=videos`** — one generated video: the grid's name and `N / M` first,
+  a `<video>` player over `/video/{id}/file` (byte ranges, so it seeks),
+  **↓ Download video** (`/video/{id}/file?download=1`, an attachment named after the
+  title), the Generated badge, the language, the length and the day it was made.
+  Another account's video is a 404.
+- **Make video** on a ready film (`/feed/{key}`, under the settings region): the job's
+  stage, percentage and Cancel while it runs, the last attempt's failure or "interrupted"
+  under it, and a link to Generated videos once the film has a video. A device with no
+  video model shows that sentence instead of the button.
 - **`/feed/{key}`** — the fullscreen **memory film**: one memory played as a directed
   short with camera moves, cuts, a colour grade, a generated soundtrack and optional
   narration (§11.1). A **Film language** selector (English / Русский, ✓ on each
@@ -4433,6 +4663,12 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    **The memory feed (`/feed/{key}`, §11.1) is a leaf too**: one level under the
    memory grid, it never opens a photo leaf from inside itself (that would be
    leaf-inside-leaf), and every shot change is player state — never a history entry.
+   **Generated videos (`/library/videos`) is a top-level grid**, and
+   `/video/{id}?ctx=videos` is its one leaf: a tile is a plain link (the one push);
+   prev/next use `location.replace` and move only inside the grid's order (newest
+   first); Close is `history.back()` with `/library/videos` as the deep-link fallback. A
+   playing video is a level of the leaf: Esc pauses it first, then closes. The film page
+   links to the grid itself, never to a video leaf.
    **Voices (`/voices`) is a top-level grid**, and `/voices/{id}` is its one leaf: a
    card is a plain link (the one push; Create opens the new voice the same way, with
    `location.assign`). Tabs (`replaceState`) and every action on the leaf (rename,

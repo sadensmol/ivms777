@@ -376,7 +376,8 @@
 .feed-body.is-playing.is-idle .feed-lang,
 .feed-body.is-playing.is-idle .feed-close,
 .feed-body.is-playing.is-idle .feed-busy,
-.feed-body.is-playing.is-idle:not(.is-exporting) .feed-download {
+.feed-body.is-playing.is-idle:not(.is-exporting) .feed-download,
+.feed-body.is-playing.is-idle .feed-pause {
   opacity: 0;
   pointer-events: none;
 }
@@ -558,6 +559,24 @@
   transition: opacity 0.4s ease;
 }
 .feed-download:hover { opacity: 1; }
+/* PAUSE, for a mouse or a touch screen (design §11.1). Only while the film plays: before
+   the first play and while paused the overlay itself is the play control, and a recording
+   must not be paused into a frozen frame. */
+.feed-pause {
+  display: none;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid #444;
+  border-radius: 1rem;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.4s ease;
+}
+.feed-pause:hover, .feed-pause:focus-visible { opacity: 1; }
+.feed-body.is-playing:not(.is-exporting) .feed-pause { display: inline-block; }
 /* WHILE RECORDING it must stay readable and stay clickable — it is also the stop
    button, and a control that fades out mid-export is a control that looks broken. */
 .feed-body.is-exporting .feed-download {
@@ -876,3 +895,10 @@
 .feed-body.is-building .feed-notes,
 .feed-body.is-building .feed-bubbles { display: none; }
 
+
+/* Make video on a ready film (§11.2): one row under the settings region. */
+.feed-video { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.feed-video form { margin: 0; }
+.feed-video-note { margin: 0; font-size: 13px; opacity: 0.85; }
+.feed-video-note a { color: inherit; }
+.feed-video .feed-progress { min-width: 240px; }

@@ -20,6 +20,7 @@ from dataclasses import dataclass, replace
 
 from feed.director import Edit
 from feed.language import DEFAULT
+from feed.signals import UNKNOWN_DATES
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +256,9 @@ class Story:
     # What the film's idea asks of the music, as one English sentence; "" when nothing.
     music_asked: str = ""
 
+    # Per story check round, the problems found; empty when the story was not checked.
+    review: tuple[tuple[str, ...], ...] = ()
+
     # The 0-based passages whose photograph the time guard changed (§11.1, TECH-82).
     held: tuple[int, ...] = ()
 
@@ -283,6 +287,7 @@ def write_story(
     idea: str = "",
     tribute: str = "",
     times: Sequence[str] = (),
+    span: str = "",
 ) -> Story:
     """The film's words, in TWO STAGES (design §11.1).
 
@@ -307,8 +312,13 @@ def write_story(
     `idea` is the film's idea from the person (`memory_ideas`): it leads both calls and
     decides the plot, the angle and the tone. "" leaves both prompts as they were.
 
+    `span` is the time the photographs cover (`signals.span`): "" for one calendar day,
+    else the prompts tell the real span and a one-day claim is a problem (§11.1).
+
     Between the two, the story is checked and repaired against what was asked for — the
-    film's language, its length, and every one of the viewer's notes.
+    film's language, its length, and every one of the viewer's notes. Before any of that
+    it is CHECKED for sense (`story_problems` and one review call) and written again with
+    its problems, at most `MAX_REWRITES` times; `Story.review` records each round.
 
     NEVER raises: a film with no words still plays.
     """
@@ -318,8 +328,12 @@ def write_story(
     known = "\n".join([f"{i}. {text} · {when}" if when else f"{i}. {text}"
                        for i, (text, when) in enumerate(dated, 1)]
                       + ([facts] if facts else []))
-    prose = _tell(client, model, title, description, dated, facts, notes, language,
-                  low, high, teller, idea, tribute, context_tokens=context_tokens)
+    def retell(revise: str) -> str:
+        return _tell(client, model, title, description, dated, facts, notes, language,
+                     low, high, teller, idea, tribute, context_tokens=context_tokens,
+                     span=span, revise=revise)
+
+    prose = retell("")
     if prose and not _is_in_language(prose, language):
         # Composing in a second language is hard for a small model; TRANSLATING text it
         # can already see is much easier, so the fallback is a translation pass rather
@@ -331,6 +345,9 @@ def write_story(
         logger.error("no story could be written in %s; the film plays without a voice",
                      language)
         return Story(narration="", cards=(), music_prompt=_fallback_music(title))
+    prose, review = _checked(client, model, prose, title,
+                             [f"{text} · {when}" if when else text for text, when in dated],
+                             facts, language, span, context_tokens, retell)
     # A [bracket] is an INSTRUCTION and is never narrated (§11.3). The story pass is
     # told that and still copies one into its first sentence, which the voice then reads
     # aloud — "суровый мужской голос" spoken over the opening shot. Stripped here, where
@@ -339,13 +356,155 @@ def write_story(
     told = [text for text in
             (_BRACKET.sub(" ", part).strip()
              for part in sentences(prose, at_least=count)) if text]
-    told = _long_enough(client, model, told, title, known, language, low, teller)
-    told = _enough_passages(client, model, told, title, known, language, count, teller)
+    told = _long_enough(client, model, told, title, known, language, low, teller, span)
+    told = _enough_passages(client, model, told, title, known, language, count, teller, span)
     told = _with_uncovered(client, model, told, notes, language)
     told = _in_place(told, notes)
-    return _dress(client, model, told, title, description, edit, shots, language,
-                  digest, notes, directions, speakers, context_tokens, photos, cancelled,
-                  idea=idea)
+    story = _dress(client, model, told, title, description, edit, shots, language,
+                   digest, notes, directions, speakers, context_tokens, photos, cancelled,
+                   idea=idea)
+    return replace(story, review=review)
+
+
+MAX_REWRITES = 2
+# A sentence that says the same three words twice says nothing: "рядом с кем-то, а рядом с
+# кем-то" is what a 2B model writes when it has run out of people (TECH-86).
+REPEATED_RUN_WORDS = 3
+_WORD = re.compile(r"\w+(?:-\w+)*")
+# Words that make the film ONE DAY. Only a problem when the photographs are not (§11.1).
+_ONE_DAY = {
+    "ru": re.compile(r"(?<!\w)(?:один день|одного дня|этот день|этого дня|этом дне|тот день|"
+                     r"того дня|том дне|весь день|сегодня)(?!\w)", re.IGNORECASE),
+    "en": re.compile(r"\b(?:one day|this day|that day|the same day|all day|today)\b",
+                     re.IGNORECASE),
+}
+_REPEAT_PROBLEM = {
+    "ru": "В одном предложении дважды сказано «{run}»: {sentence}",
+    "en": 'One sentence says "{run}" twice: {sentence}',
+}
+_ONE_DAY_PROBLEM = {
+    "ru": "Фотографии сняты в разные дни ({span}), а здесь это один день: {sentence}",
+    "en": "The photographs were taken on different days ({span}), but this makes it one "
+          "day: {sentence}",
+}
+
+
+def story_problems(text: str, language: str, *, span: str = "") -> list[str]:
+    """The deterministic story check: a sentence repeating a run of three or more words,
+    and, when `span` is not "", a claim that the film is one day. One line per problem,
+    quoting its sentence, so a rewrite knows what to fix."""
+    problems: list[str] = []
+    one_day = _ONE_DAY.get(language, _ONE_DAY[DEFAULT])
+    for sentence in (part.strip() for part in _SENTENCE.findall(text)):
+        if not sentence:
+            continue
+        words = _WORD.findall(sentence.casefold())
+        runs = [tuple(words[at:at + REPEATED_RUN_WORDS])
+                for at in range(len(words) - REPEATED_RUN_WORDS + 1)]
+        repeated = next((run for at, run in enumerate(runs) if run in runs[:at]), None)
+        if repeated is not None:
+            problems.append(_REPEAT_PROBLEM.get(language, _REPEAT_PROBLEM[DEFAULT]).format(
+                run=" ".join(repeated), sentence=sentence))
+        if span and one_day.search(sentence):
+            problems.append(_ONE_DAY_PROBLEM.get(language, _ONE_DAY_PROBLEM[DEFAULT]).format(
+                span=span, sentence=sentence))
+    return problems
+
+
+_REVIEW_SCHEMA: dict = {
+    "type": "object",
+    "properties": {"ok": {"type": "boolean"},
+                   "problems": {"type": "array", "items": {"type": "string"}}},
+    "required": ["ok", "problems"],
+}
+REVIEW_OUTPUT_TOKENS = 400
+_REVIEW_PROMPT = {
+    "ru": ("ПРОВЕРЬ РАССКАЗ. Его прочитают вслух в фильме из фотографий ({title}).{when}\n\n"
+           "ФАКТЫ, из которых он написан:\n{listing}\n\n"
+           "РАССКАЗ:\n{story}\n\n"
+           "Найди всё, что заметит слушатель: фразу без смысла или ни о чём («рядом с "
+           "кем-то, а рядом с кем-то»), повтор без причины, то, что противоречит фактам"
+           "{time}. Вкус и стиль не трогай. "
+           'Верни JSON: {{"ok": true, если ошибок нет, "problems": [по строке на ошибку, '
+           "с цитатой]}}"),
+    "en": ("REVIEW THE STORY. It will be read aloud over a film of photographs "
+           "({title}).{when}\n\n"
+           "THE FACTS it was written from:\n{listing}\n\n"
+           "THE STORY:\n{story}\n\n"
+           "Find everything a listener would notice: a phrase that makes no sense or says "
+           "nothing ('next to someone, and next to someone'), a repeat for no reason, a "
+           "claim the facts contradict{time}. Leave taste and style alone. "
+           'Return JSON: {{"ok": true when there is no problem, "problems": [one line per '
+           "problem, quoting it]}}"),
+}
+_REVIEW_TIME = {
+    "ru": ", а также слова о том, что всё было в один день или за один вечер, хотя "
+          "фотографии сняты в разные дни",
+    "en": ", and any claim that it all happened on one day or one evening, when the "
+          "photographs were taken on different days",
+}
+_REVISE = {
+    "ru": ("\n\nТВОЙ ЧЕРНОВИК:\n{draft}\n\nЧТО ИСПРАВИТЬ — напиши весь рассказ заново, "
+           "сохрани удачное и исправь каждое из этого:\n{problems}\n"
+           'Верни JSON: {{"story": "..."}}'),
+    "en": ("\n\nYOUR DRAFT:\n{draft}\n\nPROBLEMS TO FIX — write the whole story again, "
+           "keep what works and fix every one of these:\n{problems}\n"
+           'Return JSON: {{"story": "..."}}'),
+}
+
+
+def _review(client, model: str, prose: str, title: str, photos: Sequence[str], facts: str,
+            language: str, span: str, context_tokens: int | None) -> list[str]:
+    """One model call that reads the story against its facts. Its problems, or [] when
+    the call fails or its answer is unusable: a broken check never breaks a film."""
+    template = _REVIEW_PROMPT.get(language, _REVIEW_PROMPT[DEFAULT])
+    when = f" {_when(span, language)}" if span else ""
+    time = _REVIEW_TIME.get(language, _REVIEW_TIME[DEFAULT]) if span else ""
+    fixed = len(template.format(title=title, when=when, listing=facts, story=prose, time=time))
+    listing = _listing(list(photos), len(photos),
+                       brief_chars(len(photos), fixed, context_tokens))
+    prompt = template.format(title=title, when=when, time=time, story=prose,
+                             listing="\n".join(part for part in (listing, facts) if part) or "-")
+    try:
+        payload = _loads(client.text_complete(
+            model, [{"role": "user", "content": prompt}],
+            json_schema=_REVIEW_SCHEMA, temperature=0, max_tokens=REVIEW_OUTPUT_TOKENS,
+        ))
+    except Exception:
+        logger.warning("the story review failed; the story is kept unchecked", exc_info=True)
+        return []
+    ok, problems = payload.get("ok"), payload.get("problems")
+    if type(ok) is not bool or not isinstance(problems, list):
+        logger.warning("the story review answered no verdict; the story is kept unchecked")
+        return []
+    if ok:
+        return []
+    return [str(problem).strip() for problem in problems if str(problem).strip()]
+
+
+def _checked(client, model: str, prose: str, title: str, photos: Sequence[str], facts: str,
+             language: str, span: str, context_tokens: int | None,
+             retell: Callable[[str], str]) -> tuple[str, tuple[tuple[str, ...], ...]]:
+    """The story, CHECKED and rewritten until it passes, at most `MAX_REWRITES` times
+    (§11.1). Each round's problems are returned with it. A rewrite that fails, comes back
+    empty or in another language is dropped, and the story before it stands."""
+    rounds: list[tuple[str, ...]] = []
+    for rewrites in range(MAX_REWRITES + 1):
+        problems = (story_problems(prose, language, span=span)
+                    + _review(client, model, prose, title, photos, facts, language, span,
+                              context_tokens))
+        rounds.append(tuple(problems))
+        if not problems or rewrites == MAX_REWRITES:
+            break
+        logger.info("the story has %d problems; writing it again: %s", len(problems), problems)
+        revise = _REVISE.get(language, _REVISE[DEFAULT]).format(
+            draft=prose, problems="\n".join(f"- {problem}" for problem in problems))
+        rewritten = retell(revise)
+        if not rewritten or not _is_in_language(rewritten, language):
+            logger.warning("the story could not be written again; the draft stands")
+            break
+        prose = rewritten
+    return prose, tuple(rounds)
 
 
 def introduces_in_order(photos: Sequence[int]) -> bool:
@@ -389,6 +548,56 @@ def in_time_order(photos: Sequence[int]) -> list[int]:
         else:
             final.append(final[-1] if final else photos[kept_at[0]])
     return final
+
+
+def moved_on(photos: Sequence[int], shot_count: int) -> list[int]:
+    """The guarded photographs (`in_time_order`), with every repeat that time order allows
+    replaced by a photograph not shown yet (§11.1, TECH-86, the owner's rule "Both").
+
+    The film still never goes back in time, and it shows as many different photographs as
+    it can: every passage a different one when there are no more passages than
+    photographs, else every photograph, with a repeat only where the passages outnumber
+    them. Among those films it keeps the one closest to the guarded matches (the smallest
+    sum of how far each passage's photograph moved; on a tie, the one that moves on
+    sooner, so a repeat that cannot be avoided comes late), so
+    a run of passages matched to one photograph takes the unshown photographs around it,
+    earlier ones too: over 4 photographs, `[3,3,3,3]` and `[2,2,2,2]` play `[0,1,2,3]`.
+    """
+    count = len(photos)
+    if not count or shot_count <= 0:
+        return list(photos)
+    # Every passage a different photograph, else every photograph shown (steps of 0 or 1).
+    distinct = count <= shot_count
+    infinite = float("inf")
+    # cost[at][photo]: the least total move of passages 0..at with passage `at` on `photo`.
+    cost = [[infinite] * shot_count for _ in range(count)]
+    came_from = [[-1] * shot_count for _ in range(count)]
+    for at in range(count):
+        lowest = at if distinct else 0
+        highest = shot_count - count + at if distinct else min(at, shot_count - 1)
+        for photo in range(max(lowest, 0), highest + 1):
+            if not distinct and shot_count - 1 - photo > count - 1 - at:
+                continue  # too few passages left to reach the last photograph
+            here = abs(photo - photos[at])
+            if at == 0:
+                if distinct or photo == 0:
+                    cost[at][photo] = here
+                continue
+            before = range(photo) if distinct else (photo - 1, photo)
+            best = min(((cost[at - 1][previous], -previous) for previous in before
+                        if previous >= 0 and cost[at - 1][previous] < infinite),
+                       default=None)
+            if best is not None:
+                cost[at][photo] = best[0] + here
+                came_from[at][photo] = -best[1]
+    last = count - 1
+    ends = [shot_count - 1] if not distinct else range(shot_count)
+    photo = -min((cost[last][end], -end) for end in ends if cost[last][end] < infinite)[1]
+    final = [photo]
+    for at in range(last, 0, -1):
+        photo = came_from[at][photo]
+        final.append(photo)
+    return final[::-1]
 
 
 def _dress(client, model: str, told: list[str], title: str, description: str, edit: Edit,
@@ -459,8 +668,8 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
     asked for, which is how two cats ended up on the picture of one. A usable answer
     proposes its passage's photograph; anything else proposes the photograph the passage
     came with: stage 2's, or an edited narration's stored one. `in_time_order` then keeps
-    the film from going back in time, and `held` names the passages it changed. A
-    photograph left out stays left out. Only photographs change, so the voices, cards and
+    the film from going back in time, `moved_on` gives every repeat the time order allows
+    to an unshown photograph, and `held` names the passages whose photograph they changed. Only photographs change, so the voices, cards and
     score stay on their passages. `memory_order` is read from the proposed photographs.
     NEVER raises.
     """
@@ -490,7 +699,7 @@ def match_photographs(client, model: str, story: Story, texts: list[str], shot_c
             votes[at] = photo - 1
     proposed = [index if vote is None else vote
                 for vote, (index, _text) in zip(votes, story.script)]
-    final = in_time_order(proposed)
+    final = moved_on(in_time_order(proposed), shot_count)
     return replace(story,
                    script=tuple((photo, text) for photo, (_index, text)
                                 in zip(final, story.script)),
@@ -570,6 +779,87 @@ _TELL_PROMPT = {
            "alive. Short sentences, plain words, it is read aloud. Return JSON: "
            '{{"story": "..."}}'),
 }
+# A FILM OVER MORE THAN ONE DAY (§11.1): the same story, never told as one day. A tribute's
+# photographs are picked from the oldest to the newest, and "one day's photographs" turned
+# years of them into "в конце этого дня" (TECH-86). `{when}` gives the real span.
+_TELL_SPAN_PROMPT = {
+    "ru": ("Ты пишешь короткий рассказ, который прозвучит закадровым голосом в фильме "
+           "из фотографий одного воспоминания. {when} Ты — один из тех, кто прожил эти "
+           "моменты, и рассказываешь их от первого лица («я», «мы»): что происходило, что "
+           "ты чувствовал и почему это было важно.\n\n"
+           "{teller}"
+           "{idea}"
+           "ЧТО ЭТО ЗА ВОСПОМИНАНИЕ: {title}. {description}\n\n"
+           "ЧТО НА ФОТОГРАФИЯХ, в том порядке, в каком они сняты: от первой к "
+           "последней, с датой съёмки, если она известна. Это ФАКТЫ — рассказ строится на "
+           "них; не добавляй того, чего здесь нет (погоды, людей, событий). После описания "
+           "могут стоять имена людей на снимке — это те, кто был рядом с тобой:\n"
+           "{known}\n\n"
+           "РАССКАЗЫВАЙ В ЭТОМ ПОРЯДКЕ: что было раньше, звучит раньше. Не начинай с "
+           "поздней фотографии и не возвращайся к ранней, как будто она была потом.\n\n"
+           "{notes}"
+           "НЕ ВЫДАВАЙ ЭТО ЗА ОДИН ДЕНЬ. Никогда не говори и не намекай, что всё было в "
+           "один день или за один вечер — никаких «в тот день», «в этот день», «сегодня». "
+           "Моменты, между которыми месяцы и годы, — это разное время: рассказывай их как "
+           "время, которое идёт.\n\n"
+           "Напиши {low}-{high} слов по-русски, от первого лица. ЭТО РАССКАЗ, А НЕ "
+           "ПОДПИСИ К ФОТО: у него есть начало, середина и КОНЕЦ — последнее "
+           "предложение закрывает историю. Не описывай кадры («девушка смотрит в "
+           "камеру», «обе смотрели в объектив») и не говори «я вижу»: ты был там, а не "
+           "смотрел со стороны. Рассказывай, ЧТО ПРОИСХОДИЛО, что ты чувствовал, что "
+           "это значило и чем всё закончилось. НЕ ПЕРЕЧИСЛЯЙ МЕТКИ: «свет был "
+           "тусклым», «ветер дул снаружи», «атмосфера была хаотичной» — это не "
+           "рассказ, а опись. Пусть погода и свет чувствуются в том, что происходит с "
+           "людьми. Чувства, мысли и смысл — твои; события, люди, места и погода — "
+           "только из фактов выше. Пусть это будет живо и ярко: короткие предложения, "
+           "живой язык, это читают вслух. "
+           'Верни JSON: {{"story": "..."}}'),
+    "en": ("You are writing a short story to be read aloud over a film made of the "
+           "photographs of one memory. {when} You are one of the people who lived these "
+           "moments, and you tell them in the first person ('I', 'we'): what happened, what "
+           "you felt, and why it mattered.\n\n"
+           "{teller}"
+           "{idea}"
+           "WHAT THIS MEMORY IS: {title}. {description}\n\n"
+           "WHAT THE PHOTOGRAPHS SHOW, in the order they were taken, first to last, each "
+           "with the date it was taken when that is known. These are the FACTS the story "
+           "is built on; add nothing that is not here (no weather, people or events). A "
+           "line may name the people in that photograph — they are the ones who were "
+           "there with you:\n{known}\n\n"
+           "TELL IT IN THIS ORDER: what happened earlier comes earlier. Never open with a "
+           "later photograph, and never go back to an earlier one as if it came after.\n\n"
+           "{notes}"
+           "NEVER MAKE IT ONE DAY. Never say or suggest that it all happened on one day or "
+           "one evening — no 'that day', 'this day', 'today'. Moments months or years apart "
+           "are different times: tell them as time passing.\n\n"
+           "Write {low}-{high} words in English, in the first person. THIS IS A STORY, "
+           "NOT PHOTO CAPTIONS: it has a beginning, a middle and an END — the last "
+           "sentence closes it. Never describe the frames ('a woman looks at the "
+           "camera', 'both looked into the lens') and never say 'I see': you were "
+           "there, not watching. Tell WHAT HAPPENED, what it felt like, what it meant, "
+           "and how it ended. NEVER RECITE THE LABELS — 'the light was dim', 'the wind "
+           "was outside', 'the mood was chaotic' is an inventory, not a story. Let the "
+           "weather and the light be felt in what happens to the people. Your "
+           "feelings, thoughts and what it meant are yours to tell; events, people, "
+           "places and weather come only from the facts above. Make it vivid and "
+           "alive. Short sentences, plain words, it is read aloud. Return JSON: "
+           '{{"story": "..."}}'),
+}
+_WHEN = {
+    "ru": ("Фотографии сняты в разные дни, {span}.", "Когда сняты фотографии, неизвестно."),
+    "en": ("The photographs were taken on different days, {span}.",
+           "When the photographs were taken is not known."),
+}
+
+
+def _when(span: str, language: str) -> str:
+    """The span, said in the film's language: "" for a film of one day."""
+    if not span:
+        return ""
+    dated, unknown = _WHEN.get(language, _WHEN[DEFAULT])
+    return unknown if span == UNKNOWN_DATES else dated.format(span=span)
+
+
 # THE TELLER, when the user chose a saved voice: its person tells the story (§11.1).
 # Without it the "I" stays unnamed, so this line is absent rather than empty.
 _TELLER = {
@@ -614,19 +904,37 @@ _TELL_NOTES = {
 }
 
 
+_TELL_SPAN_NOTES = {
+    "ru": ("ЧТО РАССКАЗАЛ САМ ЧЕЛОВЕК. Это правда об этом воспоминании, важнее всех меток "
+           "выше, и КАЖДОЕ должно прозвучать в рассказе — на своём месте, в том порядке, в "
+           "каком записано. Текст в [квадратных скобках] — это указание, как это "
+           "произнести; никогда не читай его вслух, просто учти.\n{notes}\n\n"),
+    "en": ("WHAT THE PERSON THEMSELVES SAID. This is the truth about the memory, it "
+           "outranks every label above, and EVERY ONE of them must be in the story, in "
+           "its own place, in the order written. Anything in [square brackets] is an "
+           "instruction about how it should sound — never read it aloud, just obey "
+           "it.\n{notes}\n\n"),
+}
+
+
 def _tell(client, model: str, title: str, description: str,
           photos: Sequence[tuple[str, str]],
           facts: str, notes: str, language: str, low: int, high: int, teller: str,
-          idea: str = "", tribute: str = "", *, context_tokens: int | None = None) -> str:
+          idea: str = "", tribute: str = "", *, context_tokens: int | None = None,
+          span: str = "", revise: str = "") -> str:
     """The story. One call, one job, no bookkeeping. "" when it could not be written.
 
     `photos` holds `(what the photograph shows, when it was taken)`, oldest first.
+    `span` (not "") tells it over the photographs' real time span, never as one day.
+    `revise` is a draft with its problems, appended to ask for the story again (§11.1).
 
     The prompt is CUT TO FIT `context_tokens` with the answer's room kept (§11.1): the
     description, the idea, each photo line and the facts can be clipped; the title, the
-    notes and each photograph's time cannot."""
-    template = _TELL_PROMPT.get(language, _TELL_PROMPT[DEFAULT])
-    note_block = (_TELL_NOTES.get(language, _TELL_NOTES[DEFAULT]).format(notes=notes)
+    notes, each photograph's time and a draft to revise cannot."""
+    prompts, notes_blocks = ((_TELL_SPAN_PROMPT, _TELL_SPAN_NOTES) if span
+                             else (_TELL_PROMPT, _TELL_NOTES))
+    template = prompts.get(language, prompts[DEFAULT])
+    note_block = (notes_blocks.get(language, notes_blocks[DEFAULT]).format(notes=notes)
                   if notes.strip() else "")
     teller_block = (_TELLER.get(language, _TELLER[DEFAULT]).format(name=teller)
                     if teller else "")
@@ -643,7 +951,7 @@ def _tell(client, model: str, title: str, description: str,
                       if idea else "")
         return template.format(title=title, description=description, teller=teller_block,
                                idea=idea_block, known=known or "-", notes=note_block,
-                               low=low, high=high)
+                               low=low, high=high, when=_when(span, language)) + revise
 
     fit = _fitted(client, prompt_with, [description, idea, facts, *(text for text, _ in photos)],
                   context_tokens - RESERVED_TOKENS if context_tokens else None)
@@ -824,6 +1132,23 @@ _EXPAND_PROMPT = {
            "already said and do not describe photographs. {voice} Write in English. "
            'Return JSON: {{"story": "..."}}'),
 }
+# The follow-up of a film over more than one day: the same ask, never about one day (§11.1).
+_EXPAND_SPAN_PROMPT = {
+    "ru": ("Вот рассказ, который читают за кадром в фильме об этом воспоминании "
+           "({title}). {when}\n\n{story}\n\nЧТО ЕЩЁ ИЗВЕСТНО:\n{digest}\n\n"
+           "Рассказ обрывается слишком рано. Допиши ещё {count} предложения, которые "
+           "ПРОДОЛЖАЮТ и ЗАКАНЧИВАЮТ эту историю — что было дальше и чем всё "
+           "кончилось. Не повторяй уже сказанное, не описывай фотографии и не выдавай всё "
+           "за один день. {voice} "
+           'Пиши по-русски, живым языком. Верни JSON: {{"story": "..."}}'),
+    "en": ("Here is the narration of a film about this memory ({title}). {when}\n\n"
+           "{story}\n\nWHAT ELSE IS KNOWN:\n{digest}\n\n"
+           "The story stops too early. Write {count} more sentences that CARRY IT ON "
+           "and END it — what happened next and how it finished. Do not repeat what is "
+           "already said, do not describe photographs and never make it all one day. "
+           "{voice} Write in English. "
+           'Return JSON: {{"story": "..."}}'),
+}
 # The follow-up keeps the story's own voice, so its second half does not turn into an
 # outside viewer (§11.1). The second part names the teller, when there is one.
 _EXPAND_VOICE = {
@@ -839,7 +1164,7 @@ SHORT_ENOUGH_TO_EXTEND = 0.8
 
 
 def _long_enough(client, model: str, told: list[str], title: str, digest: str,
-                 language: str, low: int, teller: str) -> list[str]:
+                 language: str, low: int, teller: str, span: str = "") -> list[str]:
     """A film that stops talking twenty seconds in is a clip, not a short film.
 
     The narration decides the runtime (§11.1), so a story far short of its own word band
@@ -850,11 +1175,12 @@ def _long_enough(client, model: str, told: list[str], title: str, digest: str,
         return told
     logger.info("the story is %d words against a floor of %d; asking for more",
                 words, low)
-    return _expand(client, model, told, title, digest, language, low, teller=teller)
+    return _expand(client, model, told, title, digest, language, low, teller=teller,
+                   span=span)
 
 
 def _enough_passages(client, model: str, told: list[str], title: str, digest: str,
-                     language: str, photos: int, teller: str) -> list[str]:
+                     language: str, photos: int, teller: str, span: str = "") -> list[str]:
     """A photograph needs a passage to be shown, so a story with fewer sentences than the
     memory has photographs is asked for the missing ones (§11.1). A longer story is the
     price of giving every picture its chance, and it is paid."""
@@ -863,22 +1189,24 @@ def _enough_passages(client, model: str, told: list[str], title: str, digest: st
     logger.info("the story has %d passages for %d photographs; asking for more",
                 len(told), photos)
     return _expand(client, model, told, title, digest, language, 0,
-                   count=photos - len(told), teller=teller)
+                   count=photos - len(told), teller=teller, span=span)
 
 
 def _expand(client, model: str, told: list[str], title: str, digest: str,
             language: str, wanted: int, count: int | None = None,
-            teller: str = "") -> list[str]:
+            teller: str = "", span: str = "") -> list[str]:
     """One follow-up call for more story. Returns what it had if it cannot be had.
 
     `count` is how many sentences to ask for; without it, enough to reach `wanted`
-    words."""
-    template = _EXPAND_PROMPT.get(language, _EXPAND_PROMPT[DEFAULT])
+    words. A sentence with a problem of `story_problems` is dropped, as a repeat is."""
+    prompts = _EXPAND_SPAN_PROMPT if span else _EXPAND_PROMPT
+    template = prompts.get(language, prompts[DEFAULT])
     words = sum(len(text.split()) for text in told)
     voice, named = _EXPAND_VOICE.get(language, _EXPAND_VOICE[DEFAULT])
     prompt = template.format(story=" ".join(told), title=title, digest=digest or "-",
                              count=count or max(2, min(6, (wanted - words) // 20)),
-                             voice=voice + (named.format(name=teller) if teller else ""))
+                             voice=voice + (named.format(name=teller) if teller else ""),
+                             when=_when(span, language))
     try:
         payload = _loads(client.text_complete(
             model, [{"role": "user", "content": prompt}],
@@ -902,6 +1230,10 @@ def _expand(client, model: str, told: list[str], title: str, digest: str,
         key = _normalised(text)
         if any(key in seen or seen in key for seen in said):
             logger.info("dropped a repeated sentence from the extension: %r", text[:60])
+            continue
+        if story_problems(text, language, span=span):
+            logger.info("dropped an extension sentence that fails the story check: %r",
+                        text[:60])
             continue
         said.append(key)
         extra.append(text)

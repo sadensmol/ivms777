@@ -35,6 +35,7 @@ TRIBUTES_URL = "/organize?by=tributes"
 CREATE_URL = "/organize/tributes"
 PROGRESS_URL = "/organize/tributes/progress"
 CANCEL_URL = "/organize/tributes/cancel"
+REVIEW_URL = "/organize/tributes/new"
 BEACH = "Beach day"
 BEACH_TEXT = "A warm afternoon by the water."
 WAIT_SECONDS = 10.0
@@ -138,7 +139,7 @@ def test_the_picker_lists_people_with_two_captioned_photos_and_their_count(clien
 
     body = _page(client)
 
-    assert f'action="{CREATE_URL}"' in body
+    assert f'action="{REVIEW_URL}"' in body
     assert 'name="person_id"' in body and f'value="{anna}"' in body
     text = _text(body)
     assert _lists(text, ANNA, 3)
@@ -146,7 +147,7 @@ def test_the_picker_lists_people_with_two_captioned_photos_and_their_count(clien
     assert CARA not in text
 
 
-def test_the_picker_leaves_out_a_person_who_has_a_tribute(client):
+def test_the_picker_offers_a_person_who_has_a_tribute(client):
     conn = _conn(client)
     anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2, 4: 3, 5: 4})
     add_person_photos(conn, BEN, {11: 0, 12: 1})
@@ -156,7 +157,7 @@ def test_the_picker_leaves_out_a_person_who_has_a_tribute(client):
     text = _text(_page(client))
 
     assert _lists(text, BEN, 2)
-    assert not _lists(text, ANNA, 5)
+    assert _lists(text, ANNA, 5)
 
 
 def test_with_nobody_to_offer_the_page_points_to_naming_faces(client):

@@ -259,10 +259,12 @@ def test_votes_that_go_back_in_time_are_held_and_recorded():
 
     matched = match_photographs(Voting([3, 0, 1, 2]), "m", story, LISTING, 4, None)
 
-    assert [photo for photo, _ in matched.script] == [0, 0, 1, 2]
+    # The guard plays [0, 0, 1, 2]; four passages over four photographs then show each one
+    # once, in time order, instead of repeating photograph 0 (TECH-86).
+    assert [photo for photo, _ in matched.script] == [0, 1, 2, 3]
     assert [text for _, text in matched.script] == list(TEXTS)
     assert matched.votes == (3, 0, 1, 2)
-    assert matched.held == (0,)
+    assert matched.held == (0, 1, 2, 3)
     assert matched.memory_order == "broken"
     assert (matched.cards, matched.voices, matched.score, matched.narrator,
             matched.narration) == (story.cards, story.voices, story.score, story.narrator,
@@ -275,9 +277,11 @@ def test_stage_2s_own_photographs_are_guarded_when_no_vote_comes():
     matched = match_photographs(Voting(["{}", "{}", "{}", "{}"]), "m", story, LISTING, 4,
                                 None)
 
-    assert [photo for photo, _ in matched.script] == [0, 0, 1, 3]
+    # The guard plays [0, 0, 1, 3]; the repeat moves on, so each photograph shows once
+    # (TECH-86).
+    assert [photo for photo, _ in matched.script] == [0, 1, 2, 3]
     assert matched.votes == (None, None, None, None)
-    assert matched.held == (0,)
+    assert matched.held == (0, 1, 2)
     assert matched.memory_order == "broken"
 
 
@@ -287,7 +291,9 @@ def test_a_matcher_that_fails_part_way_still_never_goes_back():
     matched = match_photographs(Voting([2, RuntimeError("gone")]), "m", story, LISTING, 4,
                                 None)
 
-    assert [photo for photo, _ in matched.script] == [1, 1, 2, 2]
+    # The guard plays [1, 1, 2, 2]; four passages over four photographs then show each one
+    # once, in time order (TECH-86).
+    assert [photo for photo, _ in matched.script] == [0, 1, 2, 3]
     assert matched.votes == (2, None, None, None)
     assert matched.held == (0, 3)
     assert [text for _, text in matched.script] == list(TEXTS)

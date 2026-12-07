@@ -44,6 +44,8 @@ COPY search/__init__.py search/signals.py ./search/
 #   storage/wav.py     — WAV encode/measure; numpy + stdlib, the one module `audio`
 #                        and `feed` share across the one-model-process line (§5.1)
 COPY audio ./audio
+# animation/ — the video model's child (§11.2); modelsvc imports it on every profile
+COPY animation ./animation
 COPY storage/__init__.py storage/wav.py ./storage/
 
 ENV PYTHONUNBUFFERED=1 IVMS777_DATA_DIR=/data

@@ -1,4 +1,4 @@
-# PLAN 36 — TECH-90: the person page opens its photos, and one face viewer for faces
+# PLAN 37 — TECH-90: the person page opens its photos, and one face viewer for faces
 
 - **Issue:** TECH-90 — https://linear.app/sadensmol/issue/TECH-90
 - **Repo:** `ivms777` only.

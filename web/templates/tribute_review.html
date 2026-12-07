@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{{ person.name }} — {{ t("Tributes", context="organizer") }} — ivms777{% endblock %}
+{% block content %}
+{# The tribute review page (design §11, §13): a LEAF of the Tributes grid. The owner checks
+   the person's photos, takes or edits a suggested story and creates the tribute.
+   tribute-review.js goes up one level on ×, Esc and an accepted Create, pushing no
+   history (§13.1); the × href and the form's POST are the no-JS fallbacks. #}
+<div class="tribute-review" id="tribute-review-page">
+  <header class="voice-head">
+    <h1 class="voice-title"><a class="tribute-up" href="/organize?by=tributes">{{ t("Tributes", context="organizer") }}</a>
+      <span class="voice-crumb">›</span>
+      <span class="voice-name">{{ t("A tribute for") }} {{ person.name }}</span></h1>
+    <a class="voices-close tribute-close" href="/organize?by=tributes" aria-label="{{ t("Close") }}">×</a>
+  </header>
+
+  {% if photo_ids|length < min_photos %}
+    <p class="muted">{{ t("No one to make a tribute for yet: a person needs a named face in at least two processed photos.") }}</p>
+  {% else %}
+    <form id="tribute-review" method="post" action="/organize/tributes"
+          data-min="{{ min_photos }}" data-max="{{ max_photos }}">
+      <input type="hidden" name="person_id" value="{{ person.id }}">
+      {# An unchecked box posts nothing: "choice" says these photos ARE the choice, so no
+         box checked is refused instead of meaning the default 24 (§11). #}
+      <input type="hidden" name="choice" value="photos">
+      <p class="error tribute-error" role="alert" hidden></p>
+
+      <h2>{{ t("Photos") }}</h2>
+      <p class="muted">{{ t("{count} chosen, at most {limit}", html=True,
+                             count=Markup('<span class="tribute-count">' ~ checked|length ~ '</span>'),
+                             limit=max_photos) }}</p>
+      <div class="tribute-photos">
+        {% for pid in photo_ids %}
+          <label class="tribute-photo">
+            <input type="checkbox" name="photo_ids" value="{{ pid }}" {% if pid in checked %}checked{% endif %}>
+            <img src="/thumb/{{ pid }}" loading="lazy" alt="">
+          </label>
+        {% endfor %}
+      </div>
+
+      <h2>{{ t("The story") }}</h2>
+      <div id="tribute-stories" class="tribute-stories"
+           hx-post="/organize/tributes/suggest" hx-include="#tribute-review"
+           hx-trigger="load" hx-swap="outerHTML"></div>
+      <textarea name="prompt" rows="3" maxlength="{{ max_story }}"
+                placeholder="{{ t("What should the tribute tell? Pick a story above or write your own.") }}"></textarea>
+
+      <button type="submit" class="tribute-create">{{ t("Create tribute") }}</button>
+    </form>
+  {% endif %}
+</div>
+<script src="/static/tribute-review.js?v={{ static_v('tribute-review.js') }}" defer></script>
+{% endblock %}

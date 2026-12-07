@@ -27,6 +27,16 @@
                    aria-label="{{ t("Person name") }}" required>
             <button type="submit">{{ t("Rename…") }}</button>
           </form>
+          {# What a film calls the person (design §11.1): empty means the first word of the
+             name, so a film never says the surname. #}
+          <form class="person-nickname js-people-form" method="post"
+                action="/people/{{ person.id }}/nickname" data-swap="person">
+            <label>{{ t("Name in films") }}
+              <input type="text" name="nickname" value="{{ person.nickname or '' }}" maxlength="80"
+                     placeholder="{{ person.name.split()[0] if person.name.split() else '' }}">
+            </label>
+            <button type="submit">{{ t("Save") }}</button>
+          </form>
           <form class="person-delete js-people-form" method="post"
                 action="/people/{{ person.id }}/delete" data-close
                 data-confirm="{{ t("Delete «{name}»? Their faces return to Faces to name. No photo, face or voice is deleted.", name=person.name) }}">

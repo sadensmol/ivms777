@@ -266,7 +266,8 @@ and Esc/backdrop/× just closes it.
     `POST /organize/memories/{id}/delete` (the memory's stored id) through htmx, and the
     answer reloads the page in place (`HX-Refresh`), so the grid keeps its scroll and
     every card gets its new key; without JavaScript the answer is a redirect to the same
-    grid. A deleted tribute's person is offered again in the tribute picker. The button is
+    grid. A deleted tribute's person stays in the tribute picker, like every person with
+    enough photos (a person can have several tributes). The button is
     disabled while Rebuild memories or a Retell runs, and a delete sent meanwhile deletes
     nothing and returns to the grid. An id that is not one of the owner's memories
     answers 404.
@@ -295,15 +296,21 @@ and Esc/backdrop/× just closes it.
     grid→leaf push). With no such group the section is absent.
   - The routes (`web/people_api.py`): `GET /people`, `POST /people` (form `name`;
     answers the cards), `GET /people/{id}` (the person leaf),
-    `POST /people/{id}/rename` (form `name`), `POST /people/{id}/relation` (form
-    `relation`: empty for none, `me` or a relation; answers the person leaf; a value
-    outside the list is a 400 with its reason and writes nothing) and
-    `POST /people/{id}/delete` (409 with its reason while the person owns a voice). A name error answers 400 (empty or too long)
+    `POST /people/{id}/rename` (form `name`), `POST /people/{id}/nickname` (form
+    `nickname`; empty clears it, over 80 characters answers 400 with its reason and changes
+    nothing), `POST /people/{id}/relation` (form `relation`: empty for none, `me` or a
+    relation; answers the person leaf; a value outside the list is a 400 with its reason
+    and writes nothing) and `POST /people/{id}/delete` (409 with its reason while the
+    person owns a voice). A name error answers 400 (empty or too long)
     or 409 (taken) with its reason. A foreign or unknown id is a 404 on every
     `/people/{id}…` route.
 - `/people/{id}` — one person, the **leaf** of the People grid (design §13.1).
   - **Header:** "People › <name>" — "People" is a link that closes the page — a **⋯**
-    menu with **Rename…** (the New person rules) and **Delete person…**, and a **×**.
+    menu with **Rename…** (the New person rules), **Name in films** and **Delete
+    person…**, and a **×**. **Name in films** (Russian «Имя в фильмах») is the person's
+    nickname: a film calls the person by it, else by the first word of the name, never by
+    the surname (design §6, §11.1). The field shows the stored nickname, its placeholder is
+    the first word of the name, and **Save** posts it; an empty value clears it.
   - **Who is this to you?** (design §6): the person's relation label when set, then a
     native `<select>` — "Not set", "Me", Wife, Husband, Son, Daughter, Mother, Father,
     Brother, Sister, Grandmother, Grandfather, Grandson, Granddaughter, Aunt, Uncle,
@@ -627,9 +634,28 @@ and Esc/backdrop/× just closes it.
     the page carries `data-from-grid` (set at mount when `document.referrer` has the
     same origin and the path `/people`), else `location.replace("/people")`. The page
     holds no level of its own, so Esc closes at once.
+- `/library/videos` — the **Generated videos** grid (design §11.2, §13): the account's
+  ready videos, newest first. A tile is a plain link to `/video/{id}?ctx=videos` (the one
+  push) with the poster (`GET /video/{id}/poster`), a **Generated** badge, the title,
+  the film language and the length (`m:ss`). An empty grid says how to make a video.
+  `/library` links here from its toolbar.
+- `/video/{id}?ctx=videos` — one generated video, a leaf under that grid: "Generated
+  videos · N / M", ✕ (`history.back()`, fallback `/library/videos`), ‹ › and the arrow
+  keys (`location.replace`, inside the grid's order), a `<video>` over
+  `GET /video/{id}/file` (byte ranges), **↓ Download video**
+  (`/video/{id}/file?download=1`, an attachment named after the title), the badge, the
+  language, the length and the day. Esc pauses a playing video, then closes. Another
+  account's video is a 404.
+- **Make video** (`POST /feed/{key}/video`, form `lang`) — on a ready film, under the
+  settings region of the header. While the job runs or waits, the row polls
+  `GET /feed/{key}/video/progress?lang=` (stage, percentage, Cancel →
+  `POST /feed/{key}/video/cancel`). Under the button: the last attempt's failure, or
+  "interrupted" for an attempt the app restarted under; a link to Generated videos once
+  the film has a video. With no video model on the device the row says so instead, and
+  a direct POST answers 409 with that sentence; a film that is not ready answers 409.
 - `/feed/{key}` — the **memory film**: one memory played fullscreen as a directed
   short (design §11.1). Its controls sit in **one header** at the top: an **action
-  row** — the language selector, ↓ Download (ready film only) and the × close — that
+  row** — the language selector, ↓ Download and ❚❚ Pause (ready film only; Pause only while it plays) and the × close — that
   wraps on a narrow window, and below it, on a ready film, a **settings region** with
   the ↻ Regenerate form. The region folds like **Tell the story better**: a bar with
   **↻ Regenerate** and the **Film settings ▾** toggle (Russian: «Настройки фильма»), and a
@@ -851,7 +877,10 @@ and Esc/backdrop/× just closes it.
     shot's written line fades up from the bottom. The generated track loops underneath
     and **ducks automatically while the narration speaks** (WebAudio gain ramp, not a
     volume jump).
-  - **Controls:** **space** play/pause, **←** / **→** step a shot back or forward,
+  - **Controls:** **space** play/pause, **❚❚ Pause** in the action row while the film plays
+    (not before the first play, while paused, at the end or while recording; Russian
+    «❚❚ Пауза»; it hides with the action row after 2.5 s idle), **←** / **→** step a shot
+    back or forward,
     **Esc** or the **×** close. Stepping never touches history — §13.1 rule 3 — so
     close is always exactly one step back to `/organize?by=memories`, with the grid's
     scroll restored by bfcache. `prefers-reduced-motion` drops only the CAPTION's
