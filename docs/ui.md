@@ -586,9 +586,21 @@ and Esc/backdrop/× just closes it.
     the page carries `data-from-grid` (set at mount when `document.referrer` has the
     same origin and the path `/people`), else `location.replace("/people")`. The page
     holds no level of its own, so Esc closes at once.
+- **Share** (ready film only, design §11.4) — a fold-out in the film's action row. It
+  loads `GET /feed/{key}/share?lang=` when first opened: the expiry (1, 7 or 30 days, 7
+  selected), an optional login and password, **Create link**, and the film's active
+  links of this language, each with its expiry, "with a login and password" when set,
+  **Copy** and **Revoke**. Every form answers the panel only, so the page keeps its
+  place. On a quick tunnel it warns that links stop working when the tunnel restarts;
+  with no player address it names `make player` and shows no form. Russian: «Поделиться».
+- `/s/<token>` (the separate **player** app, design §11.4) — a shared film: the title
+  card, ▶ Play and the film, in the film's language; no notes, editor, Prepare or
+  Download. A password link shows a login form first; a film that is not ready says
+  "This film is not available right now"; a link that does not work says so (404).
 - `/feed/{key}` — the **memory film**: one memory played fullscreen as a directed
   short (design §11.1). Its controls sit in **one header** at the top: an **action
-  row** — the language selector, ↓ Download (ready film only) and the × close — that
+  row** — the language selector, ↓ Download and **Share** (ready film only) and the ×
+  close — that
   wraps on a narrow window, and below it, on a ready film, a **settings region** with
   the ↻ Regenerate form. The region folds like **Tell the story better**: a bar with
   **↻ Regenerate** and the **Film settings ▾** toggle (Russian: «Настройки фильма»), and a

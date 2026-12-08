@@ -40,6 +40,13 @@ how that design is verified.
   `huggingface_hub` module, `pickle` in place of `torch.save`. No test imports
   `audio/kokoro_voice.py` or `audio/musicgen.py`; those two children run only on a
   machine with the `models` extra.
+- Film sharing (design §11.4) tests offline in `tests/share_qa/`: the share store's
+  refusals and expiry, the Share panel through `TestClient` (create, list, revoke, owner
+  scope, the public address against a fake cloudflared `/quicktunnel` server), and the
+  player app on its own: dead, altered, expired, revoked and locked links, only the
+  film's own files, the privacy headers, a fresh interpreter that proves it imports no
+  `web.app` and no model library, and the real `feed-gl.js` under node with the page's
+  URLs. A real tunnel is checked by hand.
 - `ivms777_sync` tests build a real directory tree in `tmp_path` and run `apply`
   against a plan fixture, then assert the tree matches the plan exactly. Every such
   test also runs `undo` and asserts the tree is byte-identical to how it started.

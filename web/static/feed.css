@@ -540,6 +540,57 @@
   background: rgba(140, 40, 40, 0.85);
 }
 
+/* --- Share (design §11.4): a fold-out in the header, like ↓ Download it fades while
+   the film plays and comes back on hover. */
+.feed-share { position: relative; font-size: 0.85rem; opacity: 0.55; transition: opacity 0.4s ease; }
+.feed-share:hover, .feed-share[open] { opacity: 1; }
+.feed-body.is-playing .feed-share:not([open]) { opacity: 0.12; }
+.feed-share > summary {
+  list-style: none;
+  padding: 0.25rem 0.7rem;
+  border: 1px solid #444;
+  border-radius: 1rem;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  cursor: pointer;
+}
+.feed-share > summary::-webkit-details-marker { display: none; }
+.feed-share-panel {
+  margin-top: 0.4rem;
+  padding: 0.6rem 0.8rem;
+  max-width: min(32rem, 90vw);
+  border: 1px solid #444;
+  border-radius: 0.6rem;
+  background: rgba(0, 0, 0, 0.85);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.feed-share-form { display: flex; flex-wrap: wrap; gap: 0.4rem 0.8rem; align-items: end; }
+.feed-share-form label { display: flex; flex-direction: column; gap: 0.15rem; }
+.feed-share-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.feed-share-links li { display: flex; flex-wrap: wrap; gap: 0.3rem 0.5rem; align-items: center; }
+.feed-share-link { flex: 1 1 16rem; min-width: 0; font: inherit; }
+.feed-share-meta, .feed-share-note { opacity: 0.75; }
+.feed-share-refused { color: #f99; }
+.feed-body.is-building .feed-share { display: none; }
+
+/* --- the shared-film player's own pages (design §11.4): one short message or form,
+   centred on the black page. */
+.player-message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 1rem;
+  box-sizing: border-box;
+  text-align: center;
+}
+.player-lock { display: flex; flex-direction: column; gap: 0.6rem; max-width: 24rem; }
+.player-lock label { display: flex; flex-direction: column; gap: 0.2rem; text-align: left; }
+.player-refused { color: #f99; }
+
 /* --- the viewer's notes (design §11.3) --------------------------------------------
    DOM, never canvas. `canvas.captureStream()` records the canvas alone, so everything
    here is absent from a downloaded film by construction — these are working notes for

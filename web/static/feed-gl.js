@@ -19,6 +19,11 @@
   const body = document.body;
   const key = body.dataset.key;
   const lang = body.dataset.lang || 'en';
+  // The shared-film player (§11.4) names its own URLs on <body>; the app's film page
+  // names none and keeps these.
+  const timelineUrl = body.dataset.timeline || `/feed/${key}/timeline.json?lang=${lang}`;
+  const photoUrl = (photoId) => (body.dataset.photos
+    ? `${body.dataset.photos}/${photoId}` : `/thumb/${photoId}?size=detail`);
   const canvas = document.getElementById('stage');
   const caption = document.getElementById('feed-text');
   const start = document.getElementById('start');
@@ -942,7 +947,7 @@
       resolve();
     };
     img.onerror = () => { slot.photo = null; resolve(); };
-    img.src = `/thumb/${photoId}?size=detail`;
+    img.src = photoUrl(photoId);
   });
 
   // The shader samples `0.5 + (uv - 0.5) * fit / scale`.
@@ -1207,7 +1212,7 @@
     loadInto(slots[1 - front], previous);
     showLine(shots[index].line);
     const upcoming = shots[index + 1];
-    if (upcoming) { new Image().src = `/thumb/${upcoming.photo_id}?size=detail`; }
+    if (upcoming) { new Image().src = photoUrl(upcoming.photo_id); }
   };
 
   const showLine = (line) => {
@@ -1524,7 +1529,7 @@
       (resolve) => {
         const img = new Image();
         img.onload = img.onerror = () => resolve();
-        img.src = `/thumb/${id}?size=detail`;
+        img.src = photoUrl(id);
       })));
 
   let preparing = false;
@@ -1675,7 +1680,7 @@
   (async () => {
     resize();
     try {
-      edit = normalise(await (await fetch(`/feed/${key}/timeline.json?lang=${lang}`)).json());
+      edit = normalise(await (await fetch(timelineUrl)).json());
     } catch { edit = null; }
     if (!edit || !edit.shots || !edit.shots.length) {
       unplayable = true;

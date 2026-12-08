@@ -1,0 +1,12 @@
+{# The link works, but its film is not ready: failed, being made again, or never made
+   in this language (design §11.4). #}
+<!doctype html>
+<html lang="{{ language }}">
+  <head>
+    {% include "_head.html" %}
+    <title>{{ t("A shared film") }}</title>
+  </head>
+  <body class="feed-body player-message">
+    <p>{{ t("This film is not available right now. Try again later.") }}</p>
+  </body>
+</html>

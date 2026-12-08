@@ -124,6 +124,16 @@
                   title="{{ t("Record this film to a video file. Plays it through once in real time — leave the tab visible while it records.") }}">
             <span class="feed-download-text">{{ t("↓ Download") }}</span>
           </button>
+          {# A link that plays this film in the separate player app (§11.4). The panel
+             loads when it is first opened, so the page asks cloudflared nothing until
+             then. #}
+          <details class="feed-share" id="share">
+            <summary>{{ t("Share") }}</summary>
+            <div id="share-panel" hx-get="/feed/{{ key }}/share?lang={{ language }}"
+                 hx-trigger="toggle once from:#share" hx-swap="outerHTML">
+              <p class="feed-share-note">{{ t("Loading…") }}</p>
+            </div>
+          </details>
         {% endif %}
         <button class="feed-close" type="button" data-origin="{{ origin_url }}"
                 aria-label="{{ t("Close") }}">×</button>

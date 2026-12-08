@@ -138,6 +138,23 @@ server-side render.
   told so on the button instead of being handed a broken file.
 - A cancelled recording produces no file.
 
+## Share a film
+
+A ready film's **Share** button makes a link that plays it in a small, separate
+**player** app, reached from the internet through a Cloudflare tunnel (design §11.4).
+The person you send it to needs no account. A link lasts 1, 7 or 30 days, can ask for a
+login and a password, and can be revoked at any time.
+
+- **Mac:** `brew install cloudflared`, then `make player`. It starts the player and a
+  Cloudflare *quick tunnel* in the background and prints the public address. It runs
+  outside `make up`, so a shared film keeps playing while the app is stopped.
+  `make player-stop` stops both.
+- **Jetson / cloud:** `make run-jetson` starts the `player` and `cloudflared` services
+  with the stack.
+- A quick tunnel gets a **new address every time it restarts**, and links sent before
+  stop working. For links that last, use a named tunnel: set `CLOUDFLARED_TUNNEL_TOKEN`
+  (for `make player` / `make run-jetson`) and `IVMS777_PLAYER_PUBLIC_URL` (its address).
+
 ## Run on a Jetson Orin Nano (8 GB)
 
 Fully containerised — the NVIDIA container runtime hands the Orin iGPU to

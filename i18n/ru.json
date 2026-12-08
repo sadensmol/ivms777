@@ -902,5 +902,32 @@
  "↻ Retelling…": "↻ Пересказываем…",
  "▶ Play": "▶ Смотреть",
  "▶ Play {language} film": "▶ Смотреть фильм — {language}",
- "❚❚ Paused — click to resume": "❚❚ Пауза — нажмите, чтобы продолжить"
+ "❚❚ Paused — click to resume": "❚❚ Пауза — нажмите, чтобы продолжить",
+ "A link lasts 1, 7 or 30 days.": "Ссылка действует 1, 7 или 30 дней.",
+ "A link with a login needs a password too.": "Для ссылки с логином нужен и пароль.",
+ "A link with a password needs a login too.": "Для ссылки с паролем нужен и логин.",
+ "A shared film": "Фильм, которым поделились",
+ "This film is protected. Enter the login and password you were given.": "Фильм защищён. Введите логин и пароль, которые вам дали.",
+ "That login and password do not open this film.": "Этот логин и пароль не открывают фильм.",
+ "Open the film": "Открыть фильм",
+ "This film is not available right now. Try again later.": "Сейчас этот фильм недоступен. Попробуйте позже.",
+ "This link does not work. Ask the person who sent it for a new one.": "Эта ссылка не работает. Попросите у того, кто её прислал, новую.",
+ "Share": "Поделиться",
+ "The player is not reachable, so no link can be made. Start it with <code>make player</code>, or set <code>IVMS777_PLAYER_PUBLIC_URL</code>.": "Плеер недоступен, поэтому ссылку создать нельзя. Запустите его командой <code>make player</code> или задайте <code>IVMS777_PLAYER_PUBLIC_URL</code>.",
+ "This is a quick tunnel: every link stops working when the tunnel restarts.": "Это быстрый туннель: все ссылки перестают работать, когда он перезапускается.",
+ "The link works for": "Ссылка действует",
+ "{count} day": [
+  "{count} день",
+  "{count} дня",
+  "{count} дней"
+ ],
+ "Login (optional)": "Логин (необязательно)",
+ "Password (optional)": "Пароль (необязательно)",
+ "Create link": "Создать ссылку",
+ "Share link": "Ссылка на фильм",
+ "Copy": "Копировать",
+ "works until {date}": "действует до {date}",
+ "with a login and password": "с логином и паролем",
+ "Revoke": "Отозвать",
+ "This film has no links yet.": "У этого фильма пока нет ссылок."
 }

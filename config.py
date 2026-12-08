@@ -41,6 +41,8 @@ PROFILE_DEFAULTS: dict[Profile, dict[str, object]] = {
         "inference_base_url": "http://localhost:8088/v1",
         "ram_budget_mb": 24000,
         "models_base_url": "http://localhost:9100",
+        # `make player` runs cloudflared on the host with its metrics here (§11.4).
+        "tunnel_metrics_url": "http://localhost:20250",
         "gpu_concurrency": 3,
         "llm_managed": False,
         "llm_idle_ttl_s": None,
@@ -67,6 +69,7 @@ PROFILE_DEFAULTS: dict[Profile, dict[str, object]] = {
         # showed 461 MB and 1.2 GB had already gone to swap.
         "ram_budget_mb": 5000,
         "models_base_url": "http://models:9000",
+        "tunnel_metrics_url": "http://cloudflared:20250",
         "gpu_concurrency": 1,
         "llm_managed": True,
         "llm_idle_ttl_s": 120,
@@ -90,6 +93,7 @@ PROFILE_DEFAULTS: dict[Profile, dict[str, object]] = {
         "inference_base_url": "http://inference:8000/v1",
         "ram_budget_mb": 60000,
         "models_base_url": "http://models:9000",
+        "tunnel_metrics_url": "http://cloudflared:20250",
         "gpu_concurrency": 4,
         "llm_managed": False,
         "llm_idle_ttl_s": None,

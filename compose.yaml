@@ -43,6 +43,31 @@ services:
       - ivms777-data:/data
       - ivms777-models:/root/.cache/huggingface  # SigLIP/caption weights, downloaded once
 
+  # The shared-film player (design §11.4): its own process over the same data volume,
+  # read-only on the database. No models dependency, so a shared film plays while the
+  # rest of the stack is down. No published port: only cloudflared reaches it.
+  player:
+    build: .
+    command: ["uv", "run", "--no-sync", "uvicorn", "player.app:app_factory", "--factory",
+              "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      IVMS777_PROFILE: ${IVMS777_PROFILE:-mac}
+      IVMS777_DATA_DIR: /data
+    volumes:
+      - ivms777-data:/data
+    restart: unless-stopped
+
+  # The tunnel that gives the player a public HTTPS address (design §11.4). A quick
+  # tunnel by default; `make run-jetson` with CLOUDFLARED_TUNNEL_TOKEN set runs the named
+  # tunnel instead. The app reads the quick tunnel's address from the metrics port.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    command: "${CLOUDFLARED_COMMAND:-tunnel --no-autoupdate --metrics 0.0.0.0:20250 --url http://player:8001}"
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN:-}
+    depends_on: [player]
+    restart: unless-stopped
+
 volumes:
   ivms777-data:
   ivms777-models:

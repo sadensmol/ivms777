@@ -1,0 +1,12 @@
+{# A link that does not work: a bad or altered token, an unknown, expired or revoked
+   share (design §11.4). It says nothing about which. #}
+<!doctype html>
+<html lang="{{ language }}">
+  <head>
+    {% include "_head.html" %}
+    <title>{{ t("A shared film") }}</title>
+  </head>
+  <body class="feed-body player-message">
+    <p>{{ t("This link does not work. Ask the person who sent it for a new one.") }}</p>
+  </body>
+</html>

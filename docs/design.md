@@ -30,7 +30,9 @@ API.
 ## 2. Non-goals (v1)
 
 - Per-user quotas, an admin role, password change or reset, account deletion and
-  login rate limits (§3.2). HTTPS (the app stays on plain HTTP on the LAN, §3.2b).
+  login rate limits (§3.2), and a rate limit on a share link's password form
+  (§11.4). HTTPS for the app (it stays on plain HTTP on the LAN, §3.2b); only the
+  player of shared films is reached over HTTPS, through the Cloudflare tunnel (§11.4).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
 - Cloud model APIs of any kind.
@@ -235,6 +237,10 @@ pinned entry at its Hub commit. A failed download stops `make run-jetson` with e
 failed model and its reason, as `make up` does. `make run-jetson` pre-fetches nothing
 else (`docs/models.md` "Model download").
 
+**The shared-film player runs on every profile** (§11.4): on `mac` as two background host
+processes (`make player`: the player and cloudflared), on `jetson` and `cloud` as the
+`player` and `cloudflared` compose services. Neither needs a GPU or a model.
+
 ### 3.2 Multi-tenancy
 
 The app has **accounts**: a login and a password, kept in the same SQLite file
@@ -294,6 +300,9 @@ library.
   Cancel and a failed tribute's note show and act only on the account's own job.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts.
+- **A share link is the one way in without a session**, and it opens one film only.
+  It is served by the separate `player` app, never by `app`, so the login gate is
+  unchanged (§11.4).
 
 Two more things keep the multi-user bones cheap:
 
@@ -732,7 +741,11 @@ flowchart TB
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
         store[("Storage<br/>originals + thumbnails + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)")]
         bakecheck["scripts/voice_bake_check.py · manual CLI<br/>bakes one saved voice and judges it blind<br/>reads the database READ-ONLY · the adapter stays in its output folder"]
+        player["player · FastAPI, its OWN process (§11.4)<br/>plays ONE shared film from a signed link /s/TOKEN<br/>database READ-ONLY · writes nothing · runs without app/worker/models<br/>NO models, NO torch · no host port"]
+        cloudflared["cloudflared · Cloudflare tunnel (§11.4)<br/>quick tunnel by default · named tunnel by token<br/>metrics /quicktunnel names the public address"]
     end
+
+    viewer["A viewer's browser on the internet<br/>no ivms777 account"]
 
     disk -.->|user selects| browser
     browser -->|"upload: probe hashes + send new bytes"| app
@@ -743,6 +756,12 @@ flowchart TB
     browser -->|"fullscreen memory film: Edit JSON + generated audio · WebGL (NO model)"| app
     browser -->|"Organize → confirm → download ivms777-plan.json"| app
     sync -->|"verify: GET /api/plan"| app
+    browser -->|"Share panel: create · list · revoke a film link (§11.4)"| app
+    app -->|"public address: GET /quicktunnel"| cloudflared
+    viewer -->|"HTTPS: open the link /s/TOKEN"| cloudflared
+    cloudflared -->|"forward"| player
+    player -->|"read-only: film_shares · the film · its photos"| db
+    player -->|"read WAVs + detail thumbnails"| store
     disk -.->|"you save the plan into the folder"| sync
     sync -->|"apply / undo — the ONLY writer to disk"| disk
 
@@ -789,6 +808,10 @@ never the CPU (§3.1) — and captioning is the same OpenAI `/v1` call to
 `llama-server` on both (host on mac, container on jetson). The service picks these
 from config; `app`/`worker` and the whole request flow are identical across
 platforms.
+
+`player` and `cloudflared` serve shared films to the internet (§11.4). The player is
+its own process over the same database (read-only) and data folder, so a shared film
+plays while `app`, `worker` and `models` are down.
 
 `ivms777-sync` is not part of the deployment. It executes a plan document the
 browser downloaded — `apply` needs no network at all, and only `verify` calls
@@ -1256,6 +1279,12 @@ The library is one SQLite file. **The full DDL — every table and index, the
   stale presentation in every language for free — a recycled group id can never
   inherit a previous memory's film. A presentation is stale exactly when its stored
   signature no longer matches the library's.
+- **`film_shares`** — one row per share link of a film (§11.4): a random `id` (the
+  link's token names it), the `owner_id`, the memory (`group_id`, cascading from
+  `groups`, so deleting a memory deletes its links) and the film's `language`, an
+  optional `login` (case-blind) and the scrypt `password_hash` of the link's password
+  (both set or both NULL), `created_at` and `expires_at`. Revoke deletes the row. The
+  row, not the token, decides whether a link still plays.
 - **`uploads`**, **`chat_sessions` / `chat_messages`** — the folder list (§3.2c) and
   the persisted chat transcript (§10).
 - **`people`** — one owner's list of people: a name per owner, 1-80 characters,
@@ -3720,6 +3749,76 @@ pipeline ignores.
 Directions **outrank the pipeline's own judgement**: they are the one thing in the whole
 prompt that is not a guess.
 
+### 11.4 Sharing a film
+
+A film is made to be watched by the people who were there, and most of them have no
+account on this device. So **a ready film can be shared as a link** that plays it in a
+small, separate **player** app, reached from the internet through a Cloudflare tunnel.
+
+**The Share panel.** The header of a ready film (`/feed/{key}`) has a **Share** fold-out,
+loaded with htmx from `GET /feed/{key}/share?lang=…`. It creates a link
+(`POST /feed/{key}/share`: `days`, `login`, `password`), lists the active links of THIS
+film in THIS language with their expiry and whether a password is set, and offers Copy
+and Revoke (`POST /feed/{key}/share/{id}/revoke`). Every form answers the panel only, so
+the page keeps its place (CLAUDE.md). Another account gets 404 for all of it.
+
+- **Expiry**: 1, 7 or 30 days, 7 by default; any other value is refused.
+- **Login and password**, optional and set together: login 3–32 letters, digits, `.`,
+  `_` or `-`; password at least 8 characters. They belong to the link, not to an
+  account — the viewer has none. A half pair is refused with its reason.
+
+**The link.** `<public address>/s/<token>`. The token is a **JWT** (PyJWT, HS256) with
+`sub` = the share's id in `film_shares` (§6) and `exp` = its expiry. Decoding pins HS256,
+so an unsigned (`alg: none`) or re-signed token is refused. The signing key is
+`IVMS777_SHARE_SECRET`, else 32 random bytes in `data_dir/player/share.key` (mode 0600),
+written by `app` on the first share and read by the player. It is never in the
+database, like a session token (§3.2). The token only names the row; **the row decides**:
+a link plays while its row exists and has not expired, so Revoke stops it at once. A
+link names the memory and the language, not one build: a regenerated film plays through
+the same link, and a memory delete removes its links (cascade).
+
+**The player** (`player/`) is its own process — `uvicorn player.app:app_factory` — and
+needs neither `app`, `worker` nor `models`. It opens the database **read-only**, writes
+nothing, holds no model and imports no `web.app` (the one-model-process gate scans it).
+It answers only under `/s/<token>`:
+
+| Route | Answer |
+|---|---|
+| `GET /s/<token>` | the film page; the login form while a password link is locked; "This film is not available right now" while the film of that language is not ready (failed, being made, never made) |
+| `POST /s/<token>/unlock` | the right login and password → a signed unlock cookie for this link only (path `/s/<token>`, HttpOnly, Secure, 12 h) and 303 to the page; anything else → the form again with one refusal (401), the same for a wrong login and a wrong password |
+| `GET /s/<token>/timeline.json` | the film's `Edit` |
+| `GET /s/<token>/audio/{music,narration}` | the film's two WAVs |
+| `GET /s/<token>/photo/<id>` | the detail thumbnail of a photograph that a shot of THIS film names and the sharing account owns; anything else 404 |
+
+A link that does not work — a bad signature, an altered or unknown token, an expired or
+revoked share — answers "This link does not work" with **404**, and so does every media
+URL under it; a locked link's media answer **401**. Every answer carries
+`Referrer-Policy: no-referrer` (the token is in the path) and `X-Robots-Tag: noindex`;
+the page also `Cache-Control: no-store`.
+
+**The page only plays.** It is the same `feed-gl.js` over the same canvas (§11.1, no second
+renderer), with the title card, ▶ Play and the two tracks — no notes (they are for the
+person who made the film, §11.3), no editor, no Prepare, no Download. The script takes its
+URLs from the page: `data-timeline` and `data-photos` on `<body>`; without them it keeps
+`/feed/{key}/timeline.json` and `/thumb/{id}?size=detail`, so `/feed/{key}` plays as
+before. The page speaks the film's language.
+
+**The tunnel.** cloudflared forwards public HTTPS to the player. With no configuration it
+opens a **quick tunnel** — a random `*.trycloudflare.com` address, no Cloudflare account —
+and serves its metrics on port 20250; `app` reads the address from `GET /quicktunnel`
+(`IVMS777_TUNNEL_METRICS_URL`: `http://localhost:20250` on mac,
+`http://cloudflared:20250` on jetson and cloud). **A quick tunnel gets a new address when
+it restarts, and every link sent before stops working**; the panel says so. An owner with
+a named tunnel sets `CLOUDFLARED_TUNNEL_TOKEN` and `IVMS777_PLAYER_PUBLIC_URL`, which
+wins, and links then survive restarts. With neither address known the panel says the
+player is not reachable, names `make player`, and creates no link.
+
+**Running it.** mac: `make player` starts the player on `127.0.0.1:8001` and cloudflared in
+the background, outside `make up` (logs and pids in `data_dir/player/`); `make
+player-stop` stops both. jetson and cloud: the `player` and `cloudflared` compose services
+(`restart: unless-stopped`); the player publishes no host port, only cloudflared reaches
+it.
+
 ## 12. Stage 2 — reorganizing your folders on disk
 
 Stage 1 learns what the photos are. Stage 2 acts on it, on the machine that holds
@@ -4167,7 +4266,7 @@ must replace.
 
 The source uses a **flat layout**: each top-level package (`config`, `db`,
 `storage`, `inference`, `embedding`, `ingest`, `organize`, `search`, `albums`,
-`feed`, `audio`, `chat`, `i18n`, `web`) sits at the repo root — no wrapping package
+`feed`, `audio`, `chat`, `i18n`, `web`, `player`) sits at the repo root — no wrapping package
 directory. **The full annotated tree is in
 [`docs/code-layout.md`](code-layout.md).** Three boundaries the architecture leans
 on:
@@ -4186,6 +4285,9 @@ on:
   In `embedding`, `siglip.py`, `text_embedder.py` and `face_model.py` are
   models-service-only too, and exempt from the gate file by file; the import gate
   forbids `onnx` and `onnx2torch` beside torch everywhere else (§4.1).
+- **`player` is the shared-film player** (§11.4): its own process over the same
+  database (read-only) and data folder. It imports no `web.app` and no model library,
+  so it runs while `app`, `worker` and `models` are down.
 - **`ivms777_sync` is a standalone package** that imports nothing from `ivms777` —
   no database, no Pillow, no models, only the stdlib plus `httpx` — so it installs
   on a user's machine in seconds and runs anywhere Python does.
