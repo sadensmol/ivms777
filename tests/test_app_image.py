@@ -13,8 +13,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 # The modules the image runs: the app (`web.app:app_factory`), the worker
-# (`ingest.cli`) and the update notice `make run-jetson` runs in the app container.
-ENTRY_MODULES = ("web.app", "ingest.cli", "web.notice")
+# (`ingest.cli`), the update notice `make run-jetson` runs in the app container and the
+# share-link player (`player.app:app_factory`, design §11.4).
+ENTRY_MODULES = ("web.app", "ingest.cli", "web.notice", "player.app")
 IMPORT_TIMEOUT_S = 120
 
 _LOCAL_TOP_LEVEL = """

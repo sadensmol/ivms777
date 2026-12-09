@@ -28,6 +28,8 @@ COPY inference ./inference
 COPY ingest ./ingest
 COPY models ./models
 COPY organize ./organize
+# The share-link player (design §11.4): its own compose service on this image.
+COPY player ./player
 COPY search ./search
 COPY storage ./storage
 COPY web ./web
