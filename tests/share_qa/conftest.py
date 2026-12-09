@@ -16,6 +16,7 @@ from tests.share_qa.support import (
     OTHER_OWNER,
     PLAYER_BASE,
     QUICK_HOST,
+    LazyClient,
     Library,
     build_library,
     share_settings,
@@ -49,18 +50,20 @@ def player(settings, library) -> Iterator[TestClient]:
 
 
 @pytest.fixture
-def app_client(settings, library, fake_models) -> Iterator[TestClient]:
-    """The main app of owner 1."""
-    with TestClient(create_app(settings)) as client:
-        yield client
+def app_client(settings, library, fake_models) -> Iterator[LazyClient]:
+    """The main app of owner 1, built on its first use."""
+    client = LazyClient(lambda: create_app(settings))
+    yield client
+    client.close()
 
 
 @pytest.fixture
-def other_app_client(settings, library, fake_models) -> Iterator[TestClient]:
-    """The main app of owner 2, on the same database."""
+def other_app_client(settings, library, fake_models) -> Iterator[LazyClient]:
+    """The main app of owner 2, on the same database, built on its first use."""
     other = share_settings(settings.data_dir, owner_id=OTHER_OWNER)
-    with TestClient(create_app(other)) as client:
-        yield client
+    client = LazyClient(lambda: create_app(other))
+    yield client
+    client.close()
 
 
 class _QuickTunnelMetrics(BaseHTTPRequestHandler):

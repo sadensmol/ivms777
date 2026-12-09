@@ -1,6 +1,6 @@
-"""TECH-84 AC12: the one film script (`feed-gl.js`) takes its timeline and photo URLs
-from the page, so it plays in the player app, and keeps today's URLs where the page
-names none. The real script runs under node."""
+"""TECH-84 AC12: the one film script (`feed-gl.js`) plays on the player's shared page: it
+asks the player's own `/s/<JWT>/` timeline and image URLs that the page names. The real
+script runs under node."""
 
 import html
 import json
@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from tests.share_qa.support import open_share
+from tests.share_qa.support import open_link
 
 STATIC = Path(__file__).resolve().parents[2] / "web" / "static"
 FIRST_PHOTO = 7
@@ -143,20 +143,12 @@ def _body_dataset(page: str) -> dict[str, str]:
 def test_on_the_player_page_the_script_asks_the_players_own_urls(
     settings, conn, library, player,
 ):
-    _, token = open_share(conn, settings, library.film)
+    _, token = open_link(conn, settings, library.film)
     dataset = _body_dataset(player.get(f"/s/{token}").text)
 
     asked = _urls_asked(dataset)
 
     assert [urlsplit(url).path for url in asked["fetched"]] == [f"/s/{token}/timeline.json"]
     assert asked["images"], "the script loaded no photo"
-    assert urlsplit(asked["images"][0]).path == f"/s/{token}/photo/{FIRST_PHOTO}"
+    assert urlsplit(asked["images"][0]).path == f"/s/{token}/img/{FIRST_PHOTO}"
 
-
-def test_a_page_that_names_only_the_timeline_keeps_todays_photo_urls():
-    timeline = "/s/abc.def.ghi/timeline.json"
-
-    asked = _urls_asked({"key": "memory-0", "lang": "en", "timeline": timeline})
-
-    assert [urlsplit(url).path for url in asked["fetched"]] == [timeline]
-    assert asked["images"][0] == f"/thumb/{FIRST_PHOTO}?size=detail"

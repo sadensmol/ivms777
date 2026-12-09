@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import jwt
 
-from tests.share_qa.support import LOGIN, PASSWORD, media_paths, open_share
+from tests.share_qa.support import LOGIN, PASSWORD, media_paths, open_link
 
 WRONG_KEY = b"not-the-share-secret-not-the-key"
 
@@ -31,7 +31,7 @@ def _assert_still_locked(player, token: str, cookie: str) -> None:
 def test_the_links_own_token_sent_as_the_unlock_cookie_does_not_unlock(
     settings, conn, library, player,
 ):
-    _, token = open_share(conn, settings, library.film, login=LOGIN, password=PASSWORD)
+    _, token = open_link(conn, settings, library.film, login=LOGIN, password=PASSWORD)
     names = _cookie_names(player, token)
 
     _assert_still_locked(player, token, "; ".join(f"{name}={token}" for name in names))
@@ -40,10 +40,10 @@ def test_the_links_own_token_sent_as_the_unlock_cookie_does_not_unlock(
 def test_an_unlock_cookie_signed_with_another_key_does_not_unlock(
     settings, conn, library, player,
 ):
-    share, token = open_share(conn, settings, library.film, login=LOGIN, password=PASSWORD)
+    link, token = open_link(conn, settings, library.film, login=LOGIN, password=PASSWORD)
     names = _cookie_names(player, token)
     expires = int((datetime.now(UTC) + timedelta(hours=1)).timestamp())
-    forged = jwt.encode({"sub": share.id, "use": "unlock", "exp": expires}, WRONG_KEY,
+    forged = jwt.encode({"sub": str(link.id), "use": "unlock", "exp": expires}, WRONG_KEY,
                         algorithm="HS256")
 
     _assert_still_locked(player, token, "; ".join(f"{name}={forged}" for name in names))
