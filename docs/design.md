@@ -3810,7 +3810,9 @@ and serves its metrics on port 20250; `app` reads the address from `GET /quicktu
 `http://cloudflared:20250` on jetson and cloud). **A quick tunnel gets a new address when
 it restarts, and every link sent before stops working**; the panel says so. An owner with
 a named tunnel sets `CLOUDFLARED_TUNNEL_TOKEN` and `IVMS777_PLAYER_PUBLIC_URL`, which
-wins, and links then survive restarts. With neither address known the panel says the
+wins, and links then survive restarts. compose forwards `IVMS777_PLAYER_PUBLIC_URL` to
+`app`. The named tunnel's ingress (its public hostname, set in Cloudflare) points at the
+player: `http://player:8001` on jetson and cloud, `http://127.0.0.1:8001` on mac. With neither address known the panel says the
 player is not reachable, names `make player`, and creates no link.
 
 **Running it.** mac: `make player` starts the player on `127.0.0.1:8001` and cloudflared in

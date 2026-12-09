@@ -153,7 +153,10 @@ login and a password, and can be revoked at any time.
   with the stack.
 - A quick tunnel gets a **new address every time it restarts**, and links sent before
   stop working. For links that last, use a named tunnel: set `CLOUDFLARED_TUNNEL_TOKEN`
-  (for `make player` / `make run-jetson`) and `IVMS777_PLAYER_PUBLIC_URL` (its address).
+  (for `make player` / `make run-jetson`) and `IVMS777_PLAYER_PUBLIC_URL` (its address,
+  for `make up` / `make run-jetson`). In the Cloudflare dashboard, point the tunnel's
+  public hostname (ingress) at the player: `http://player:8001` on Jetson / cloud,
+  `http://127.0.0.1:8001` on a Mac.
 
 ## Run on a Jetson Orin Nano (8 GB)
 

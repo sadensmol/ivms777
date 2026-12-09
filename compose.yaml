@@ -16,6 +16,9 @@ services:
       IVMS777_INLINE_DRAIN: "false"
       # The build every page's update notice compares (§13); `make run-jetson` sets it.
       IVMS777_VERSION: ${IVMS777_VERSION:-}
+      # A named tunnel's public address, the start of every share link (§11.4). Empty:
+      # the app reads the quick tunnel's address from cloudflared's metrics.
+      IVMS777_PLAYER_PUBLIC_URL: ${IVMS777_PLAYER_PUBLIC_URL:-}
     volumes:
       - ivms777-data:/data           # uploads, db, thumbnails — Docker volume only
     ports:
