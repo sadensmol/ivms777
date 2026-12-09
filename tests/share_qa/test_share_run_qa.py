@@ -49,3 +49,11 @@ def test_make_player_starts_the_player_and_cloudflared_and_player_stop_stops_the
     assert "cloudflared" in start.stdout
     assert stop.returncode == 0, stop.stderr
     assert "cloudflared" in stop.stdout
+
+
+def test_compose_forwards_the_players_public_address_to_the_app():
+    environment = _services(REPO_ROOT / "compose.yaml")["app"].get("environment") or {}
+    if isinstance(environment, list):
+        environment = dict(item.split("=", 1) for item in environment)
+
+    assert "${IVMS777_PLAYER_PUBLIC_URL" in str(environment.get("IVMS777_PLAYER_PUBLIC_URL"))
