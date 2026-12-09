@@ -67,8 +67,8 @@ UPDATE_NOTICE_S      ?= 20
 # The models service's port, for the same reason.
 MODELS_PORT  ?= 9100
 
-# The shared-film player (docs/design.md §11.4) and cloudflared's metrics, where the app
-# reads the quick tunnel's address (config.PROFILE_DEFAULTS mac `tunnel_metrics_url`).
+# The share-link player (docs/design.md §11.4) and cloudflared's metrics, where the app
+# reads the quick tunnel's address (`make up` passes it as IVMS777_TUNNEL_METRICS_URL).
 PLAYER_PORT     ?= 8001
 TUNNEL_METRICS  ?= localhost:20250
 
@@ -98,9 +98,10 @@ up: llama-mac models ## Ensure host llama-server + weights, then run models + wo
 	 IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
 	 IVMS777_MODELS_BASE_URL="$${IVMS777_MODELS_BASE_URL:-http://localhost:$(MODELS_PORT)}" \
 	 IVMS777_LLM_CTX="$${IVMS777_LLM_CTX:-$(LLAMA_CTX)}" \
+	 IVMS777_TUNNEL_METRICS_URL="$${IVMS777_TUNNEL_METRICS_URL:-http://$(TUNNEL_METRICS)}" \
 	 bash -c 'IVMS777_INFERENCE_BASE_URL="$${IVMS777_INFERENCE_BASE_URL:-http://localhost:$(LLAMA_PORT)/v1}" \
 	   uv run --no-sync uvicorn modelsvc.asgi:app_factory --factory --host 0.0.0.0 --port $(MODELS_PORT) \
-	     --reload --reload-dir modelsvc --reload-dir audio --reload-dir models \
+	     --reload --reload-dir modelsvc --reload-dir audio --reload-dir animation --reload-dir models \
 	     --reload-dir embedding --reload-dir captioning --reload-dir inference & M=$$!; \
 	   uv run --no-sync watchfiles "python -m ingest.cli" ingest embedding search inference albums storage db models web config.py vocab.yaml & W=$$!; \
 	   ( for i in $$(seq 1 120); do \
@@ -155,12 +156,12 @@ llama-mac: ## Build (if needed) + start the host-native llama-server (Metal) on 
 	  echo "  llama-server ready (context $$STARTED)."; \
 	fi
 
-# The shared-film player and its tunnel run in the BACKGROUND, outside `make up`: a
+# The share-link player and its tunnel run in the BACKGROUND, outside `make up`: a
 # shared link must keep playing while the app is stopped (§11.4). Logs and pids live in
 # $DATA_DIR/player. The player reloads on its own packages, like every other process.
 # With CLOUDFLARED_TUNNEL_TOKEN set cloudflared runs that named tunnel (then also set
 # IVMS777_PLAYER_PUBLIC_URL for `make up`); without it, a quick tunnel.
-player: ## Start the shared-film player + cloudflared in the background (§11.4); stop with `make player-stop`
+player: ## Start the share-link player + cloudflared in the background (§11.4); stop with `make player-stop`
 	@command -v cloudflared >/dev/null || { echo "  cloudflared not found — run: brew install cloudflared"; exit 1; }
 	@dir="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}/player"; mkdir -p "$$dir"; \
 	 if [ -f "$$dir/player.pid" ] && kill -0 "$$(cat "$$dir/player.pid")" 2>/dev/null; then \
@@ -169,8 +170,8 @@ player: ## Start the shared-film player + cloudflared in the background (§11.4)
 	   IVMS777_PROFILE="$${IVMS777_PROFILE:-mac}" \
 	   IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
 	   nohup uv run --no-sync uvicorn player.app:app_factory --factory --host 127.0.0.1 --port $(PLAYER_PORT) \
-	     --reload --reload-dir player --reload-dir feed --reload-dir albums --reload-dir db \
-	     --reload-dir storage --reload-dir i18n > "$$dir/player.log" 2>&1 & echo $$! > "$$dir/player.pid"; \
+	     --reload --reload-dir player --reload-dir web --reload-dir feed --reload-dir albums \
+	     --reload-dir db --reload-dir storage --reload-dir i18n > "$$dir/player.log" 2>&1 & echo $$! > "$$dir/player.pid"; \
 	   echo "  player     : http://127.0.0.1:$(PLAYER_PORT) (log $$dir/player.log)"; \
 	 fi; \
 	 if [ -f "$$dir/cloudflared.pid" ] && kill -0 "$$(cat "$$dir/cloudflared.pid")" 2>/dev/null; then \
@@ -189,7 +190,7 @@ player: ## Start the shared-film player + cloudflared in the background (§11.4)
 	   echo "               a quick tunnel gets a NEW address when it restarts: links sent before stop working"; \
 	 fi
 
-player-stop: ## Stop the shared-film player and cloudflared started by `make player`
+player-stop: ## Stop the share-link player and cloudflared started by `make player`
 	@dir="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}/player"; \
 	 for name in player cloudflared; do \
 	   if [ -f "$$dir/$$name.pid" ] && kill "$$(cat "$$dir/$$name.pid")" 2>/dev/null; then \

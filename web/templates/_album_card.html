@@ -19,6 +19,26 @@
   <div class="album-info">
     <h2>{{ album.title }}</h2>
     <p class="album-desc">{{ album.description }}</p>
+    {% if share_by %}
+      {# Share this memory or album with a private link (design §3.2, §13). Organize only,
+         never a chat card. Answered in place, so the grid keeps its scroll. #}
+      <details class="album-share">
+        <summary>{{ t("Share…") }}</summary>
+        <form class="album-share-form" hx-post="/shares" hx-target="find .album-share-result" hx-swap="innerHTML">
+          <input type="hidden" name="by" value="{{ share_by }}">
+          <input type="hidden" name="grain" value="{{ share_grain }}">
+          <input type="hidden" name="key" value="{{ album.key }}">
+          <input type="hidden" name="fingerprint" value="{{ album.fingerprint }}">
+          <label>{{ t("Expires on (empty: never)") }} <input type="date" name="expires_on"></label>
+          <label><input type="checkbox" name="show_names" value="1"> {{ t("Show people's names") }}</label>
+          {# Optional, set together: the viewer enters them before the link opens (§11.4). #}
+          <label>{{ t("Login (optional)") }} <input name="login" autocomplete="off" maxlength="32"></label>
+          <label>{{ t("Password (optional)") }} <input name="password" type="password" autocomplete="new-password"></label>
+          <button type="submit">{{ t("Create link") }}</button>
+          <p class="album-share-result" aria-live="polite"></p>
+        </form>
+      </details>
+    {% endif %}
     {% if play_url and films %}
       {# One keyed block per memory (§11.1, D36): the film rows, Retell and its note.
          It refreshes in place — it polls while a film of this memory is being made or

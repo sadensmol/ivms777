@@ -16,6 +16,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     JSONResponse,
     RedirectResponse,
@@ -101,8 +102,22 @@ from feed.saved_voices import (
     set_narrator,
 )
 from feed.store import FilmState, film_narrator, film_states, read_presentation
+from feed.video import VideoFailed, VideoStorage, build_video
+from feed.video_store import (
+    film_video,
+    latest_attempt,
+    list_ready_videos,
+    read_video,
+)
 from feed.voice import offered, resolve
-from i18n import UserMessage, get_ui_language, job_stage_line, set_ui_language, translate
+from i18n import (
+    UserMessage,
+    get_ui_language,
+    job_stage_line,
+    set_ui_language,
+    translate,
+    translate_plural,
+)
 from inference.prompts import (
     GUARDRAIL_REFUSAL,
     agentic_answer_messages,
@@ -110,7 +125,15 @@ from inference.prompts import (
     general_chat_messages,
 )
 from inference.remote_inference_client import RemoteInferenceClient
-from ingest.folders import enqueue_folder_deletion, list_folders
+from ingest.duplicates import duplicate_group, likeness_percent
+from ingest.folders import (
+    PhotoRemovalRefused,
+    enqueue_folder_deletion,
+    list_folders,
+    removal_requested_ids,
+    request_group_removal,
+    request_photo_removal,
+)
 from ingest.jobs import (
     STAGES,
     format_speed,
@@ -119,13 +142,22 @@ from ingest.jobs import (
     reprocess,
     reprocess_one,
 )
-from ingest.people import people_in_photos
+from ingest.people import get_person, people_in_photos, person_photos
 from ingest.pipeline import drain_pass
+from ingest.stacks import (
+    StackRef,
+    Tile,
+    collapse_stacks,
+    get_stack,
+    job_status,
+    list_stacks,
+    stack_membership,
+)
 from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
 from models import catalog as model_catalog
 from models import slots as model_slots
-from models.catalog import cloning_entry_for
+from models.catalog import cloning_entry_for, video_model_for
 from models.resources import snapshot
 from search import signals
 from search.dates import date_where
@@ -152,8 +184,10 @@ from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.notice import clear_update, planned_update
+from web.people_api import newest_shot_first
 from web.people_api import register as register_people_api
-from web.shares_api import register as register_shares_api
+from web.share_api import register as register_share_api
+from web.stacks_api import register as register_stacks_api
 from web.translation import (
     StalePageLanguage,
     facet_value,
@@ -172,15 +206,14 @@ STATIC_DIR = Path(__file__).parent / "static"
 VOCAB_PATH = Path(__file__).resolve().parent.parent / "vocab.yaml"
 
 # Columns every grid row needs: identity, the caption and camera/date shown in
-# the hover popup, whether it is embedded (AI status), and the redundant-copy
-# count behind the ×N badge.
+# the hover popup, whether it is embedded (AI status), the redundant-copy count
+# behind the ×N badge, and the hidden near-duplicates behind the ⧉ N badge (§6.1).
 SELECT_COLS = (
     "SELECT p.id, p.caption, p.shot_at, p.camera, p.embedding_model,"
-    " (SELECT count(*) - 1 FROM photo_sources s WHERE s.photo_id = p.id) AS dupe_count"
+    " (SELECT count(*) - 1 FROM photo_sources s WHERE s.photo_id = p.id) AS dupe_count,"
+    " (SELECT count(*) FROM photos d WHERE d.duplicate_of = p.id) AS near_dupe_count"
     " FROM photos p"
 )
-
-BASE_SQL = SELECT_COLS + " WHERE p.owner_id = ? AND p.thumb_key IS NOT NULL"
 
 # Only photos whose bytes were found at more than one local path.
 DUPES_ONLY = (
@@ -306,11 +339,11 @@ def _context_photo_ids(messages: list[dict]) -> set[int]:
 
 
 def _has_member_collage(ctx_param: str | None) -> bool:
-    # A bounded collection — an Organize album, or a memory shown in chat — renders
+    # A bounded collection — an Organize album, a memory shown in chat, a stack — renders
     # its WHOLE set as a collage on the leaf, and its members are excluded from the
     # "similar" strip. The library/search/similar collections are unbounded, so they
     # get neither (§13).
-    return bool(ctx_param) and ctx_param.startswith(("album:", "chat-memory:"))
+    return bool(ctx_param) and ctx_param.startswith(("album:", "chat-memory:", "stack:"))
 
 
 def _order_clause(sort: str | None) -> tuple[str, list]:
@@ -329,6 +362,8 @@ def _order_clause(sort: str | None) -> tuple[str, list]:
 # How many photos the similar strip holds. Anything the STRICT gates did not
 # admit lives behind "Show more" (§9), never mixed in with the real matches.
 SIMILAR_K = 12
+# Why Make video is not offered, and why a direct request is refused (§11.2).
+NO_VIDEO_MODEL = "This device has no video model, so it cannot make a video of this film."
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -422,6 +457,9 @@ def create_app(settings: Settings) -> FastAPI:
     # memories rebuild — it is the same kind of long, model-bound background work.
     # `feed_building` holds the album key being prepared, or None.
     app.state.feed_building = None
+    # What `feed_building` makes: "film", or "video" — a ready film's video (§11.2). One
+    # slot holds both, so two GPU-heavy jobs never run at once.
+    app.state.feed_kind = "film"
     app.state.feed_build_thread = None
     # `{"stage": str, "fraction": float}` for the bar, and a flag the Cancel button
     # sets — the job checks it between stages (§11.1).
@@ -432,16 +470,20 @@ def create_app(settings: Settings) -> FastAPI:
     # A single boolean could not do that: the next build reset it to False and the
     # orphan then saved on top.
     app.state.feed_run = 0
-    # At most ONE film waits behind the running one; a second Regenerate replaces it.
+    # At most ONE job waits behind the running one; a second Regenerate replaces it.
     app.state.feed_queued = None
+    app.state.feed_queued_kind = "film"
     # The accounts of `feed_building` and `feed_queued` (§3.2). Each is read only while
     # its film is set: progress, Cancel and "being made" show only for that account.
     app.state.feed_owner = settings.owner_id
     app.state.feed_queued_owner = settings.owner_id
-    # Films of further accounts that wait behind `feed_queued`, as (owner, key,
+    # Jobs of further accounts that wait behind `feed_queued`, as (owner, key,
     # language): one per account, in the order asked. Each one gets its turn; no
     # account's request drops another account's waiting film (§3.2).
     app.state.feed_waiting = []
+    # What each account's waiting job in `feed_waiting` makes ("film" or "video"); an
+    # account has at most one waiting job, so its kind is kept by account.
+    app.state.feed_waiting_kinds = {}
     # True from a film's start until its thread hands over or ends — also while a
     # cancelled film still finishes its model call. `feed_building` goes to None at
     # once on Cancel (the page is free), but the device is not: a new film waits for
@@ -483,11 +525,13 @@ def create_app(settings: Settings) -> FastAPI:
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)
     register_people_api(app, context, templates)
-    register_tributes_api(app, context, planner_model)
-    register_shares_api(app, context, templates)
+    register_share_api(app, context, templates)
+    register_stacks_api(app, context, templates)
+    register_tributes_api(app, context, planner_model, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
-        # EXIF facets AND model tags AND date range AND people AND the optional dupes flag.
+        # Main photos only (§6.1) AND EXIF facets AND model tags AND date range AND people
+        # AND the optional dupes flag.
         facet_where, facet_params = build_where(parse_filters(params))
         tags_where, tags_params = tag_where(
             parse_tag_filters(params), ctx.settings.tag_score_min
@@ -496,7 +540,7 @@ def create_app(settings: Settings) -> FastAPI:
         person_frag, person_params = person_where(
             person_filter(ctx.conn, current_owner(), params)
         )
-        where = facet_where + tags_where + date_frag + person_frag
+        where = " AND p.duplicate_of IS NULL" + facet_where + tags_where + date_frag + person_frag
         if params.get("dupes"):
             where += DUPES_ONLY
         return where, [*facet_params, *tags_params, *date_params, *person_params]
@@ -511,41 +555,20 @@ def create_app(settings: Settings) -> FastAPI:
             (current_owner(), *page_ids),
         ))
 
-    def _search_page(ctx: AppContext, params: dict[str, str], query: str, offset: int) -> list:
-        # Candidate generation via the retriever core (§9.2); facet/tag filters narrow the survivors.
-        # SigLIP load/evict + GPU serialization are owned by the `models` service
-        # conveyor (plan 18); a search is just an HTTP embed call through it.
-        embedder, _ = ctx.settings.build_embedder()
-        fused = candidates(ctx.conn, embedder, current_owner(), Query(text=query, k=200))
-        if not fused:
-            return []
-        where, where_params = _filter_where(ctx, params)
-        if where:
-            placeholders = ", ".join("?" for _ in fused)
-            allowed = {
-                row["id"] for row in ctx.conn.execute(
-                    "SELECT p.id FROM photos p WHERE p.owner_id = ?" + where
-                    + f" AND p.id IN ({placeholders})",
-                    (current_owner(), *where_params, *fused),
-                )
-            }
-            fused = [pid for pid in fused if pid in allowed]
-        page_ids = fused[offset : offset + ctx.settings.page_size]
-        return _rows_in_order(ctx, page_ids) if page_ids else []
-
-    def fetch_page(offset: int, params: dict[str, str]) -> list:
+    def _tiles(params: dict[str, str]) -> list[Tile]:
+        # The grid as shown: the ordered ids of the search, filters and sort, with each
+        # near-duplicate stack collapsed to one tile (§6.3, §13).
         ctx = context()
-        query = params.get("q", "").strip()
-        if query:
-            return _search_page(ctx, params, query, offset)
-        where, where_params = _filter_where(ctx, params)
-        order, order_params = _order_clause(params.get("sort"))
-        sql = BASE_SQL + where + order + " LIMIT ? OFFSET ?"
-        bound = [
-            current_owner(), *where_params, *order_params,
-            ctx.settings.page_size, offset,
-        ]
-        return list(ctx.conn.execute(sql, bound))
+        return collapse_stacks(_ordered_ids(params),
+                               stack_membership(ctx.conn, current_owner()))
+
+    def fetch_page(offset: int, params: dict[str, str]) -> tuple[list, dict[int, StackRef]]:
+        ctx = context()
+        page = _tiles(params)[offset : offset + ctx.settings.page_size]
+        if not page:
+            return [], {}
+        rows = _rows_in_order(ctx, [tile.photo_id for tile in page])
+        return rows, {tile.photo_id: tile.stack for tile in page if tile.stack is not None}
 
     def _params(request: Request) -> dict[str, str]:
         # Checkboxes share a name and submit repeated params; joining them keeps
@@ -714,12 +737,15 @@ def create_app(settings: Settings) -> FastAPI:
             if person:
                 target["person"] = person
             return RedirectResponse("/library?" + urlencode(target), status_code=303)
-        rows = fetch_page(0, params)
+        rows, stacks = fetch_page(0, params)
+        ctx = context()
         return templates.TemplateResponse(
             request,
             "library.html",
             {
                 "photos": rows,
+                "stacks": stacks,
+                "stack_count": len(list_stacks(ctx.conn, current_owner())),
                 "next_offset": len(rows),
                 "page_size": context().settings.page_size,
                 "query": _query_string(params),
@@ -734,12 +760,13 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/library/page", response_class=HTMLResponse)
     def library_page(request: Request, offset: int = 0) -> HTMLResponse:
         params = _params(request)
-        rows = fetch_page(offset, params)
+        rows, stacks = fetch_page(offset, params)
         return templates.TemplateResponse(
             request,
             "_grid_page.html",
             {
                 "photos": rows,
+                "stacks": stacks,
                 "next_offset": offset + len(rows),
                 "page_size": context().settings.page_size,
                 "query": _query_string(params),
@@ -966,9 +993,9 @@ def create_app(settings: Settings) -> FastAPI:
         for code in LANGUAGES:
             name = language_label(language, code)
             state = states.get(code)
-            if _film_building_here(key, code):
+            if _building_here(key, code, "film"):
                 label, text = translate(language, "Open {language} film", language=name), translate(language, "being made…")
-            elif _film_queued_here(key, code):
+            elif _queued_here(key, code, "film"):
                 label, text = translate(language, "Open {language} film", language=name), translate(language, "waiting to be made…")
             elif state is not None and state.ready:
                 label = translate(language, "▶ Play {language} film", language=name)
@@ -1001,7 +1028,7 @@ def create_app(settings: Settings) -> FastAPI:
             "group_id": group_id,
             "rows": rows,
             "retell": retell,
-            "polling": any(_film_building_here(key, code) or _film_queued_here(key, code)
+            "polling": any(_building_here(key, code, "film") or _queued_here(key, code, "film")
                            for code in LANGUAGES),
         }
 
@@ -1237,8 +1264,8 @@ def create_app(settings: Settings) -> FastAPI:
         # this film is running or queued, the page shows progress and stops showing
         # the old film, even though the old row still exists until the new one
         # replaces it.
-        building = _film_building_here(key, language)
-        queued = _film_queued_here(key, language)
+        building = _building_here(key, language, "film")
+        queued = _queued_here(key, language, "film")
         states = film_states(ctx.conn, group_id)
         ready = (presentation is not None and presentation.status == "ready"
                  and presentation.narration_key is not None
@@ -1257,8 +1284,8 @@ def create_app(settings: Settings) -> FastAPI:
                 "languages": [
                     (code, LANGUAGE_DISPLAY[code],
                      code in states and states[code].ready
-                     and not _film_building_here(key, code)
-                     and not _film_queued_here(key, code))
+                     and not _building_here(key, code, "film")
+                     and not _queued_here(key, code, "film"))
                     for code in LANGUAGES
                 ],
                 "language_name": language_name(language),
@@ -1318,6 +1345,8 @@ def create_app(settings: Settings) -> FastAPI:
                 # explains itself instead of looking broken.
                 "missing": (presentation.error
                             if presentation and presentation.status == "ready" else None),
+                # Make video on a ready film, and what became of the last one (§11.2).
+                "video": _film_video(group_id, key, language) if ready else None,
                 # Why the last run produced no film at all. Shown on the prepare card,
                 # immediately, so a failure is never mistaken for "not prepared yet".
                 "failed": (
@@ -1596,7 +1625,7 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         group_id = _memory_group(key)
         language = _language(lang)
-        if _film_building_here(key, language) or _film_queued_here(key, language):
+        if _building_here(key, language, "film") or _queued_here(key, language, "film"):
             return JSONResponse(
                 {"error": "building",
                  "message": translate(ui_language(),
@@ -1695,35 +1724,51 @@ def create_app(settings: Settings) -> FastAPI:
         Not by its `memory-<index>` key: keys are positions, so after one delete a stale
         page's key names a different memory."""
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         if album_key_for_group(ctx.conn, owner_id, group_id) is None:
             raise HTTPException(status_code=404)
         grid_url = _grid_url(group_id)
-        # A retelling writes to its memory by id; Retell is refused the same way.
-        if app.state.memories_building:
-            return RedirectResponse(grid_url, status_code=303)
-        building, queued = app.state.feed_building, app.state.feed_queued
-        building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
-                       if building is not None else None)
-        queued_id = (group_id_for_album_key(ctx.conn, owner_id, queued[0])
-                     if queued is not None else None)
-        delete_memory(ctx.conn, owner_id, group_id)
-        logger.info("memory %s deleted", group_id)
-        # The keys after the deleted memory moved down by one: a film of another memory
-        # follows its memory to the new key. One of the deleted memory is stopped, as
-        # Cancel does, so nothing of it is saved.
-        if queued is not None:
-            app.state.feed_queued = (None if queued_id in (None, group_id) else
-                                     (album_key_for_group(ctx.conn, owner_id, queued_id),
-                                      queued[1]))
-        if building is not None:
-            if building_id in (None, group_id):
-                app.state.feed_run += 1
-                app.state.feed_building = None
-                app.state.feed_progress = {}
-            else:
-                app.state.feed_building = (album_key_for_group(ctx.conn, owner_id, building_id),
-                                           building[1])
+        with app.state.jobs_lock:
+            # A retelling writes to its memory by id; Retell is refused the same way.
+            if _memories_building_here():
+                return RedirectResponse(grid_url, status_code=303)
+            # Only this account's films carry its keys; another account's film is left
+            # as is.
+            building = app.state.feed_building if app.state.feed_owner == owner_id else None
+            queued = app.state.feed_queued if app.state.feed_queued_owner == owner_id else None
+            building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
+                           if building is not None else None)
+            queued_id = (group_id_for_album_key(ctx.conn, owner_id, queued[0])
+                         if queued is not None else None)
+            waiting_ids = [(index, group_id_for_album_key(ctx.conn, owner_id, key))
+                           for index, (waiting_owner, key, _) in
+                           enumerate(app.state.feed_waiting) if waiting_owner == owner_id]
+            delete_memory(ctx.conn, owner_id, group_id)
+            logger.info("memory %s deleted", group_id)
+            # The keys after the deleted memory moved down by one: a film of another
+            # memory follows its memory to the new key. One of the deleted memory is
+            # stopped, as Cancel does, so nothing of it is saved.
+            for index, waiting_id in reversed(waiting_ids):
+                language = app.state.feed_waiting[index][2]
+                if waiting_id in (None, group_id):
+                    del app.state.feed_waiting[index]
+                else:
+                    app.state.feed_waiting[index] = (
+                        owner_id, album_key_for_group(ctx.conn, owner_id, waiting_id), language)
+            if queued is not None:
+                if queued_id in (None, group_id):
+                    _take_queued_film()  # as Cancel: the next waiting film moves up
+                else:
+                    app.state.feed_queued = (album_key_for_group(ctx.conn, owner_id, queued_id),
+                                             queued[1])
+            if building is not None:
+                if building_id in (None, group_id):
+                    app.state.feed_run += 1
+                    app.state.feed_building = None
+                    app.state.feed_progress = {}
+                else:
+                    app.state.feed_building = (
+                        album_key_for_group(ctx.conn, owner_id, building_id), building[1])
         if request.headers.get("HX-Request") == "true":
             # The page reloads in place: it keeps its scroll, and every card gets its key.
             return Response(status_code=200, headers={"HX-Refresh": "true"})
@@ -1776,44 +1821,56 @@ def create_app(settings: Settings) -> FastAPI:
             _store_narrator(group_id, language, narrator)
         if idea is not None:
             set_idea(context().conn, group_id, idea)
-        owner_id = current_owner()
-        with app.state.jobs_lock:
-            building = app.state.feed_building
-            if building is None and not app.state.feed_slot_busy:
-                _start_film(key, language, owner_id)
-                return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
-            # One film at a time per process (§3.2). Rather than a dead end — "wait, or
-            # go cancel it somewhere else" — QUEUE this one: the finishing thread starts
-            # it. A cancelled film still finishing its model call holds the slot too.
-            _queue_film(owner_id, key, language)
-            if building is None or app.state.feed_owner != owner_id:
-                # Another account's film, or a cancelled one finishing: wait behind
-                # it and never cancel it (§3.2).
-                return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
-            app.state.feed_run += 1        # stop our own running one; ours is queued
+        building = _request_job(key, language, current_owner(), "film")
+        if building is None:
+            return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
         busy_key, busy_language = building
         return RedirectResponse(
             f"/feed/{key}?lang={language}&busy={busy_key}:{busy_language}",
             status_code=303,
         )
 
-    def _film_building_here(key: str, language: str) -> bool:
+    def _request_job(key: str, language: str, owner_id: int,
+                     kind: str) -> tuple[str, str] | None:
+        """Start a film or a video now, or queue it (§3.2). Returns the account's own job
+        this one stops first, or None."""
+        with app.state.jobs_lock:
+            building = app.state.feed_building
+            if building is None and not app.state.feed_slot_busy:
+                _start_film(key, language, owner_id, kind)
+                return None
+            # One job at a time per process, a film or a video (§3.2). Rather than a dead
+            # end — "wait, or go cancel it somewhere else" — QUEUE this one: the finishing
+            # thread starts it. A cancelled job still finishing its model call holds the
+            # slot too.
+            _queue_film(owner_id, key, language, kind)
+            if building is None or app.state.feed_owner != owner_id:
+                # Another account's job, or a cancelled one finishing: wait behind
+                # it and never cancel it (§3.2).
+                return None
+            app.state.feed_run += 1        # stop our own running one; ours is queued
+        return building
+
+    def _building_here(key: str, language: str, kind: str) -> bool:
         return app.state.feed_building == (key, language) \
-            and app.state.feed_owner == current_owner()
+            and app.state.feed_kind == kind and app.state.feed_owner == current_owner()
 
-    def _film_queued_here(key: str, language: str) -> bool:
+    def _queued_here(key: str, language: str, kind: str) -> bool:
         owner_id = current_owner()
-        return (app.state.feed_queued == (key, language)
+        return (app.state.feed_queued == (key, language) and app.state.feed_queued_kind == kind
                 and app.state.feed_queued_owner == owner_id) \
-            or (owner_id, key, language) in app.state.feed_waiting
+            or ((owner_id, key, language) in app.state.feed_waiting
+                and app.state.feed_waiting_kinds.get(owner_id, "film") == kind)
 
-    def _queue_film(owner_id: int, key: str, language: str) -> None:
-        """Hold one waiting film per account (call under `jobs_lock`). A new request
-        replaces only the account's own waiting film, in its place in the line."""
+    def _queue_film(owner_id: int, key: str, language: str, kind: str) -> None:
+        """Hold one waiting job per account (call under `jobs_lock`). A new request
+        replaces only the account's own waiting job, in its place in the line."""
         if app.state.feed_queued is None or app.state.feed_queued_owner == owner_id:
             app.state.feed_queued = (key, language)
+            app.state.feed_queued_kind = kind
             app.state.feed_queued_owner = owner_id
             return
+        app.state.feed_waiting_kinds[owner_id] = kind
         waiting = app.state.feed_waiting
         for index, (waiting_owner, _, _) in enumerate(waiting):
             if waiting_owner == owner_id:
@@ -1821,21 +1878,23 @@ def create_app(settings: Settings) -> FastAPI:
                 return
         waiting.append((owner_id, key, language))
 
-    def _take_queued_film() -> tuple[str, str, int] | None:
-        """Remove the next waiting film and move the line up (call under
-        `jobs_lock`). Returns (key, language, owner) or None."""
+    def _take_queued_film() -> tuple[str, str, int, str] | None:
+        """Remove the next waiting job and move the line up (call under
+        `jobs_lock`). Returns (key, language, owner, kind) or None."""
         queued, owner_id = app.state.feed_queued, app.state.feed_queued_owner
+        kind = app.state.feed_queued_kind
         app.state.feed_queued = None
         if app.state.feed_waiting:
             next_owner, next_key, next_language = app.state.feed_waiting.pop(0)
             app.state.feed_queued = (next_key, next_language)
+            app.state.feed_queued_kind = app.state.feed_waiting_kinds.pop(next_owner, "film")
             app.state.feed_queued_owner = next_owner
-        return None if queued is None else (*queued, owner_id)
+        return None if queued is None else (*queued, owner_id, kind)
 
-    def _start_film(key: str, language: str, owner_id: int) -> bool:
-        """Begin one film on a daemon thread, and hand off to a queued one on the way
-        out so a Regenerate pressed during a build is honoured without the request
-        ever blocking. `owner_id` is explicit: the hand-off runs on the finishing
+    def _start_film(key: str, language: str, owner_id: int, kind: str = "film") -> bool:
+        """Begin one film — or, with `kind="video"`, one film's video (§11.2) — on a daemon
+        thread, and hand off to a queued one on the way out so a Regenerate pressed during
+        a build is honoured without the request ever blocking. `owner_id` is explicit: the hand-off runs on the finishing
         thread, which has no request. Call under `jobs_lock`. False when no film
         started — the memory is gone, or a step of the start failed (logged) — and then
         the slot and the page are as they were, so the caller moves on (§3.2)."""
@@ -1852,6 +1911,7 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.feed_run += 1
         run_id = app.state.feed_run
         app.state.feed_building = (key, language)
+        app.state.feed_kind = kind
         app.state.feed_owner = owner_id
         app.state.feed_progress = {"stage": "starting", "fraction": 0.0}
 
@@ -1863,6 +1923,13 @@ def create_app(settings: Settings) -> FastAPI:
             # ctx.conn is thread-local (§5), so this daemon thread opens its own
             # connection. Generation goes through the models service conveyor.
             try:
+                if kind == "video":
+                    build_video(ctx.conn, client, VideoStorage(
+                        audio=ctx.audio, originals=ctx.originals, derived=ctx.derived,
+                        videos=ctx.videos), owner_id, group_id, language=language,
+                        planner_model=model, progress=on_progress,
+                        cancelled=lambda: app.state.feed_run != run_id)
+                    return
                 # A memory built before it had text in this language gets it now, once:
                 # the film page shows the title and description in the film's language
                 # (§11, §13.2).
@@ -1879,13 +1946,13 @@ def create_app(settings: Settings) -> FastAPI:
                                    voices=ctx.voices, voice_lock=app.state.voice_calls,
                                    profile=ctx.settings.profile)
             except Cancelled:
-                logger.info("film for %s (%s) cancelled", key, language)
-            except NarrationFailed as exc:
+                logger.info("%s for %s (%s) cancelled", kind, key, language)
+            except (NarrationFailed, VideoFailed) as exc:
                 # Already recorded as a `failed` row with this reason — the page reads
                 # it from there, so nothing more is needed than not crashing.
-                logger.error("film for %s (%s) failed: %s", key, language, exc)
-            except Exception:  # a failed film must never kill the app
-                logger.exception("preparing the film for %s (%s) failed", key, language)
+                logger.error("%s for %s (%s) failed: %s", kind, key, language, exc)
+            except Exception:  # a failed job must never kill the app
+                logger.exception("making the %s for %s (%s) failed", kind, key, language)
             finally:
                 # A stale orphan must not touch state a newer build owns...
                 if app.state.feed_run == run_id:
@@ -1931,17 +1998,27 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/feed/{key}/prepare/progress", response_class=HTMLResponse)
     def feed_progress(key: str, lang: str | None = None) -> HTMLResponse:
+        return _job_progress(key, _language(lang), "film")
+
+    def _job_progress(key: str, language: str, kind: str) -> HTMLResponse:
         # Polled by HTMX while the job runs. It reports the STAGE and a percentage,
         # because "composing the music" is minutes long and a static sentence is
         # indistinguishable from a hung process (§11.1).
-        language = _language(lang)
-        if not _film_building_here(key, language) and not _film_queued_here(key, language):
+        if not _building_here(key, language, kind) and not _queued_here(key, language, kind):
             return HTMLResponse("", headers={"HX-Refresh": "true"})
-        # Queued behind another film: say so and keep polling, rather than reloading
+        # Escaped, and `percent` is coerced to an int, because this fragment is built
+        # by hand rather than rendered through Jinja's autoescaping. `key` only gets
+        # here when it matches `feed_building` — which `_memory_group` validated — but
+        # that is a guard in another function, and this must not depend on it.
+        safe_key = html.escape(key, quote=True)
+        safe_language = html.escape(language, quote=True)
+        base = f"/feed/{safe_key}/prepare" if kind == "film" else f"/feed/{safe_key}/video"
+        cancel = f"/feed/{safe_key}/cancel" if kind == "film" else f"/feed/{safe_key}/video/cancel"
+        ui = ui_language()
+        # Queued behind another job: say so and keep polling, rather than reloading
         # the page in a loop until our turn comes.
-        if _film_queued_here(key, language):
+        if _queued_here(key, language, kind):
             other = app.state.feed_building
-            ui = ui_language()
             if other is not None and app.state.feed_owner != current_owner():
                 waiting = translate(ui, "another account's film")
             else:
@@ -1949,54 +2026,157 @@ def create_app(settings: Settings) -> FastAPI:
                            else translate(ui, "another film"))
             line = html.escape(translate(ui, "waiting for {film} to stop…", film=waiting))
             return HTMLResponse(
-                f'<div class="feed-progress" hx-get="/feed/{html.escape(key, quote=True)}'
-                f'/prepare/progress?lang={html.escape(language, quote=True)}"'
+                f'<div class="feed-progress" hx-get="{base}/progress?lang={safe_language}"'
                 f' hx-trigger="every 1s" hx-swap="outerHTML">'
                 f'<div class="feed-bar"><span style="width: 0%"></span></div>'
                 f'<p class="feed-step">{line}</p></div>'
             )
         state = app.state.feed_progress or {}
-        # Escaped, and `percent` is coerced to an int, because this fragment is built
-        # by hand rather than rendered through Jinja's autoescaping. `key` only gets
-        # here when it matches `feed_building` — which `_memory_group` validated — but
-        # that is a guard in another function, and this must not depend on it.
-        safe_key = html.escape(key, quote=True)
-        ui = ui_language()
         stage = html.escape(job_stage_line(ui, str(state.get("stage", "starting"))))
         percent = max(0, min(100, int(100 * float(state.get("fraction", 0.0)))))
         return HTMLResponse(
-            f'<div class="feed-progress" hx-get="/feed/{safe_key}/prepare/progress'
-            f'?lang={html.escape(language, quote=True)}"'
+            f'<div class="feed-progress" hx-get="{base}/progress?lang={safe_language}"'
             f' hx-trigger="every 1s" hx-swap="outerHTML">'
             f'<div class="feed-bar"><span style="width: {percent}%"></span></div>'
             f'<p class="feed-step">{stage} · {percent}%</p>'
-            f'<form method="post" action="/feed/{safe_key}/cancel">'
-            f'<input type="hidden" name="lang" value="{html.escape(language, quote=True)}">'
+            f'<form method="post" action="{cancel}">'
+            f'<input type="hidden" name="lang" value="{safe_language}">'
             f'<button class="feed-cancel" type="submit">{html.escape(translate(ui, "Cancel"))}'
             '</button></form></div>'
         )
 
     @app.post("/feed/{key}/cancel")
     def feed_cancel(key: str, lang: str = Form(default="")) -> RedirectResponse:
+        _cancel_job(current_owner(), "film")
+        return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
+
+    def _cancel_job(owner_id: int, kind: str) -> None:
         # Release the USER immediately. The worker thread cannot be interrupted inside
         # a multi-minute model call, so cancelling used to appear to do nothing until
         # that call returned. Bumping the run id both makes the thread stop at its next
         # stage AND marks it stale, so whatever it was making is discarded rather than
         # saved. The UI is free at once; the GPU finishes its current call in the
         # background and throws the result away.
-        owner_id = current_owner()
         with app.state.jobs_lock:
-            # Only this account's own film: another account's runs on (§3.2).
-            if app.state.feed_building is not None and app.state.feed_owner == owner_id:
+            # Only this account's own job of this kind: another account's runs on (§3.2).
+            if (app.state.feed_building is not None and app.state.feed_owner == owner_id
+                    and app.state.feed_kind == kind):
                 app.state.feed_run += 1
                 app.state.feed_building = None
                 app.state.feed_progress = {}
-            app.state.feed_waiting = [
-                film for film in app.state.feed_waiting if film[0] != owner_id
-            ]
-            if app.state.feed_queued is not None and app.state.feed_queued_owner == owner_id:
+            if app.state.feed_waiting_kinds.get(owner_id, "film") == kind:
+                app.state.feed_waiting = [
+                    job for job in app.state.feed_waiting if job[0] != owner_id
+                ]
+                app.state.feed_waiting_kinds.pop(owner_id, None)
+            if (app.state.feed_queued is not None and app.state.feed_queued_owner == owner_id
+                    and app.state.feed_queued_kind == kind):
                 _take_queued_film()
+
+    # --- generated videos (design §11.2, §13) -----------------------------------
+    @app.post("/feed/{key}/video")
+    def feed_video(key: str, lang: str = Form(default="")) -> RedirectResponse:
+        """Make video on a ready film: a job in the one generation slot (§3.2, §11.2)."""
+        ctx = context()
+        language = _language(lang)
+        group_id = _memory_group(key)
+        if video_model_for(ctx.settings.profile) is None:
+            raise HTTPException(status_code=409, detail=UserMessage(NO_VIDEO_MODEL))
+        presentation = read_presentation(ctx.conn, group_id, language)
+        if (presentation is None or presentation.status != "ready"
+                or presentation.narration_key is None):
+            raise HTTPException(status_code=409, detail=UserMessage(
+                "This film is not ready. Prepare it first, then make its video."))
+        _request_job(key, language, current_owner(), "video")
+        return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
+
+    @app.get("/feed/{key}/video/progress", response_class=HTMLResponse)
+    def feed_video_progress(key: str, lang: str | None = None) -> HTMLResponse:
+        return _job_progress(key, _language(lang), "video")
+
+    @app.post("/feed/{key}/video/cancel")
+    def feed_video_cancel(key: str, lang: str = Form(default="")) -> RedirectResponse:
+        _cancel_job(current_owner(), "video")
         return RedirectResponse(f"/feed/{key}?lang={_language(lang)}", status_code=303)
+
+    def _film_video(group_id: int, key: str, language: str) -> dict:
+        """The video part of a ready film's page (§11.2): whether this device has a video
+        model, the job of this film, the last attempt's failure, and its ready video."""
+        ctx = context()
+        owner_id = current_owner()
+        making = _building_here(key, language, "video") or _queued_here(key, language, "video")
+        attempt = latest_attempt(ctx.conn, owner_id, group_id, language)
+        problem = None
+        if attempt is not None and not making:
+            if attempt.status == "failed":
+                problem = attempt.error
+            elif attempt.status == "running" and not app.state.feed_slot_busy:
+                problem = translate(ui_language(), "The last video run was interrupted before "
+                                    "it finished — the app restarted. Nothing was saved. Make "
+                                    "it again.")
+        return {"offered": video_model_for(ctx.settings.profile) is not None,
+                "making": making, "problem": problem,
+                "ready": film_video(ctx.conn, owner_id, group_id, language) is not None}
+
+    def _video_row(video_id: int):
+        video = read_video(context().conn, current_owner(), video_id)
+        if video is None or video.status != "ready" or not video.storage_key:
+            raise HTTPException(status_code=404)
+        return video
+
+    def _video_card(video, ui: str) -> dict:
+        minutes, seconds = divmod(round(video.seconds), 60)
+        return {"id": video.id, "title": video.title, "generated": video.generated,
+                "language": language_label(ui, video.language),
+                "length": f"{minutes}:{seconds:02d}", "created": video.created_at[:10]}
+
+    @app.get("/library/videos", response_class=HTMLResponse)
+    def library_videos(request: Request) -> HTMLResponse:
+        # The Generated videos grid: the owner's ready videos, newest first (§13.1).
+        ui = ui_language()
+        videos = list_ready_videos(context().conn, current_owner())
+        return templates.TemplateResponse(
+            request, "library_videos.html",
+            {"videos": [_video_card(video, ui) for video in videos]})
+
+    @app.get("/video/{video_id}", response_class=HTMLResponse)
+    def video_page(request: Request, video_id: int) -> HTMLResponse:
+        # A leaf one level under the Generated videos grid (`ctx=videos`, §13.1): prev and
+        # next move only inside that grid's order.
+        video = _video_row(video_id)
+        ids = [listed.id for listed in list_ready_videos(context().conn, current_owner())]
+        index = ids.index(video.id)
+        return templates.TemplateResponse(request, "video.html", {
+            "video": _video_card(video, ui_language()),
+            "position": index + 1, "count": len(ids),
+            "prev_id": ids[index - 1] if index > 0 else None,
+            "next_id": ids[index + 1] if index + 1 < len(ids) else None,
+        })
+
+    @app.get("/video/{video_id}/file")
+    def video_file(request: Request, video_id: int, download: int = 0) -> Response:
+        # The MP4, with byte ranges for seeking; `download=1` saves it as an attachment.
+        video = _video_row(video_id)
+        path = context().videos.local_path(video.storage_key)
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404)
+        if download:
+            return FileResponse(path, media_type="video/mp4",
+                                filename=f"{_file_name(video.title)}.mp4")
+        return FileResponse(path, media_type="video/mp4")
+
+    def _file_name(title: str) -> str:
+        """A download name from the video's title: letters, digits, spaces and dashes."""
+        cleaned = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip()
+        return cleaned[:80] or "video"
+
+    @app.get("/video/{video_id}/poster")
+    def video_poster(video_id: int) -> Response:
+        video = _video_row(video_id)
+        store = context().videos
+        if not video.poster_key or not store.exists(video.poster_key):
+            raise HTTPException(status_code=404)
+        return Response(store.read(video.poster_key), media_type="image/jpeg")
 
     @app.get("/thumb/{photo_id}")
     def thumb(photo_id: int, size: str = "grid") -> Response:
@@ -2080,6 +2260,38 @@ def create_app(settings: Settings) -> FastAPI:
                             "description": album.description,
                             "notes": _memory_notes(ctx.conn, owner, key)}
             # The memory is gone (rebuilt) — fall back to the library.
+        if ctx_param and ctx_param.startswith("stack:"):
+            # A near-duplicate stack opened from its library tile (§6.3, §13.1): the leaf
+            # pages within the stack, cover first; close returns to the library.
+            stack = None
+            try:
+                stack = get_stack(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
+            except ValueError:
+                pass
+            if stack is not None:
+                return {"ids": list(stack.photo_ids),
+                        "title": translate_plural(language, "Stack of {count} photo",
+                                                  "Stack of {count} photos",
+                                                  len(stack.photo_ids)),
+                        "description": None}
+            # The stack is gone (a new stacking run renumbers them) — fall back to the library.
+        if ctx_param and ctx_param.startswith("person:"):
+            # A photo opened from a person page (§13.1): the grid IS that page, so the leaf
+            # pages within the person's photos in its order; close returns to it.
+            person = None
+            try:
+                person = get_person(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
+            except ValueError:
+                pass
+            if person is not None:
+                return {
+                    "ids": newest_shot_first(
+                        ctx.conn, person_photos(ctx.conn, owner, person.id)
+                    ),
+                    "title": person.name,
+                    "description": None,
+                }
+            # The person is gone or not the owner's — fall back to the library.
         if ctx_param and ctx_param.startswith("similar:"):
             # Drilled into a photo FROM another photo's "similar" strip: this layer
             # IS that origin photo's similar set, and it pages within it (§9, §13).
@@ -2095,12 +2307,27 @@ def create_app(settings: Settings) -> FastAPI:
                 return {
                     "ids": ids, "title": translate(language, "Similar to {label}", label=label),
                     "description": None,
+                    "compare": True,
                     "origin_id": origin["id"],  # the photo this layer is similar to
                     # The base photo's own words, so the leaf can show what it is
                     # being compared TO right above the comparison table (§13).
                     "origin_title": origin["ai_title"],
                     "origin_description": origin["ai_description"],
                     "origin_caption": origin["caption"],
+                }
+            # The origin is gone — fall back to the library.
+        if ctx_param and ctx_param.startswith("duplicates:"):
+            # Drilled into a photo FROM another photo's Duplicates section (§6.1): this
+            # layer IS that origin photo's near-duplicate group, main photo first.
+            origin = _lookup_photo(ctx.conn, owner, ctx_param.split(":", 1)[1])
+            if origin is not None:
+                label = (origin["ai_title"] or origin["caption"]
+                         or translate(language, "photo #{id}", id=origin["id"]))
+                return {
+                    "ids": duplicate_group(ctx.conn, owner, origin["id"]),
+                    "title": translate(language, "Near-duplicates of {label}", label=label),
+                    "description": None,
+                    "origin_id": origin["id"],
                 }
             # The origin is gone — fall back to the library.
         if ctx_param == "chat":
@@ -2113,7 +2340,9 @@ def create_app(settings: Settings) -> FastAPI:
             }
         query = params.get("q", "").strip()
         return {
-            "ids": _ordered_ids(params),
+            "is_library": True,
+            # Prev/next steps over the tiles, exactly as the grid shows them (§6.3).
+            "ids": [tile.photo_id for tile in _tiles(params)],
             "title": (translate(language, "Search: {query}", query=query) if query
                       else translate(language, "Library")),
             "description": None,
@@ -2134,6 +2363,11 @@ def create_app(settings: Settings) -> FastAPI:
         # which collection's members the similar strip must exclude (§13).
         collection = _photo_context(ctx_param, params)
         ids = collection["ids"]
+        if ctx_param not in (None, "library") and collection.get("is_library"):
+            # The collection the ctx names is gone (a rebuilt memory, a renumbered stack):
+            # the photo is a plain library leaf, with no collage, no dead ctx carried on
+            # its links, and close back to the library (§13.1).
+            ctx_param = None
         if photo_id not in ids:
             ids = _ordered_ids({})
             collection = {"title": translate(ui_language(), "Library"), "description": None,
@@ -2175,13 +2409,16 @@ def create_app(settings: Settings) -> FastAPI:
             if len(parts) == 4:
                 _, by, grain, _key = parts
                 return f"/organize?by={by}" + (f"&grain={grain}" if grain else "")
+        if ctx_param and ctx_param.startswith("person:"):
+            return f"/people/{ctx_param.split(':', 1)[1]}"
         library_query = _query_string(params)
         library_url = "/library" + (f"?{library_query}" if library_query else "")
-        if ctx_param and ctx_param.startswith("similar:"):
-            # The origin photo is the ONE extra level above a similar leaf: close
-            # returns to it (carrying the library's own state so ITS close still
-            # lands on the filtered grid), and closing there goes up to the grid.
-            origin_id, _ = _parse_similar_ctx(ctx_param)
+        if ctx_param and ctx_param.startswith(("similar:", "duplicates:")):
+            # The origin photo is the ONE extra level above a similar or a duplicates
+            # leaf: close returns to it (carrying the library's own state so ITS close
+            # still lands on the filtered grid), and closing there goes up to the grid.
+            origin_id = (_parse_similar_ctx(ctx_param)[0] if ctx_param.startswith("similar:")
+                         else ctx_param.split(":", 1)[1])
             sep = "&" if library_query else ""
             return f"/photo/{origin_id}?ctx=library{sep}{library_query}"
         return library_url
@@ -2273,7 +2510,8 @@ def create_app(settings: Settings) -> FastAPI:
         # Opened from another photo's "similar" strip: explain the match, base vs
         # this photo, strongest facet first (§13).
         similarity = None
-        if collection.get("origin_id") and collection["origin_id"] != photo_id:
+        steps_up = bool(collection.get("origin_id")) and collection["origin_id"] != photo_id
+        if steps_up and collection.get("compare"):
             similarity = similarity_breakdown(
                 ctx.conn, current_owner(), collection["origin_id"], photo_id,
                 dimension_weights=vocab.dimension_weights,
@@ -2285,7 +2523,7 @@ def create_app(settings: Settings) -> FastAPI:
 
         keep = {
             k: v for k, v in params.items()
-            if k == "ctx" or k.startswith(("f_", "n_", "t_"))
+            if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
             or k in KEEP_KEYS
         }
         return templates.TemplateResponse(
@@ -2307,8 +2545,78 @@ def create_app(settings: Settings) -> FastAPI:
                 "collection_grid": collection_grid,
                 "position": index + 1 if index >= 0 else None,
                 "total": len(ids),
+                "close_replaces": steps_up,
+                "duplicates": _duplicates_view(ctx, photo_id),
             },
         )
+
+    def _duplicates_view(ctx: AppContext, photo_id: int) -> list[dict]:
+        # The near-duplicate group of this photo for its Duplicates section (§6.1, §13):
+        # main photo first, each with its likeness to the main photo and whether its
+        # removal is pending. Empty when the photo is in no group.
+        owner = current_owner()
+        group = duplicate_group(ctx.conn, owner, photo_id)
+        if not group:
+            return []
+        placeholders = ", ".join("?" for _ in group)
+        hashes = {
+            row["id"]: row["phash"] for row in ctx.conn.execute(
+                f"SELECT id, phash FROM photos WHERE id IN ({placeholders})", group
+            )
+        }
+        removing = removal_requested_ids(ctx.conn, owner)
+        main_hash = hashes.get(group[0])
+        return [
+            {
+                "id": member,
+                "main": member == group[0],
+                "likeness": likeness_percent(main_hash, hashes[member])
+                if main_hash and hashes.get(member) else None,
+                "removing": member in removing,
+            }
+            for member in group
+        ]
+
+    def _duplicates_response(request: Request, photo_id: int) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request, "_duplicates.html",
+            {"photo_id": photo_id, "duplicates": _duplicates_view(context(), photo_id)},
+        )
+
+    def _owned_photo_or_404(ctx: AppContext, photo_id: int) -> None:
+        if ctx.conn.execute(
+            "SELECT 1 FROM photos WHERE id = ? AND owner_id = ?",
+            (photo_id, current_owner()),
+        ).fetchone() is None:
+            raise HTTPException(status_code=404)
+
+    @app.post("/photo/{photo_id}/duplicates/{member_id}/remove", response_class=HTMLResponse)
+    def remove_duplicate(request: Request, photo_id: int, member_id: int) -> HTMLResponse:
+        # Remove one photo of this photo's near-duplicate group from the LIBRARY, never
+        # from disk (§6.1): the request records the intent, the worker deletes it. The
+        # section is answered in place, so no history entry is pushed (§13.1).
+        ctx = context()
+        _owned_photo_or_404(ctx, photo_id)
+        owner = current_owner()
+        group = duplicate_group(ctx.conn, owner, photo_id)
+        if group and member_id not in group:
+            raise HTTPException(status_code=404)
+        try:
+            # A photo in no group is refused by the removal itself, with its reason.
+            request_photo_removal(ctx.conn, owner, member_id if group else photo_id)
+        except PhotoRemovalRefused as refusal:
+            raise HTTPException(status_code=409, detail=refusal) from refusal
+        return _duplicates_response(request, photo_id)
+
+    @app.post("/photo/{photo_id}/duplicates/remove-all", response_class=HTMLResponse)
+    def remove_all_duplicates(request: Request, photo_id: int) -> HTMLResponse:
+        ctx = context()
+        _owned_photo_or_404(ctx, photo_id)
+        try:
+            request_group_removal(ctx.conn, current_owner(), photo_id)
+        except PhotoRemovalRefused as refusal:
+            raise HTTPException(status_code=409, detail=refusal) from refusal
+        return _duplicates_response(request, photo_id)
 
     @app.get("/photo/{photo_id}/similar", response_class=HTMLResponse)
     def photo_similar(request: Request, photo_id: int) -> HTMLResponse:
@@ -2377,6 +2685,8 @@ def create_app(settings: Settings) -> FastAPI:
             "photo_count": photo_count,
             # The persistent folder list (§3.2c): every uploaded folder, deletable.
             "folders": list_folders(ctx.conn, current_owner()),
+            # The near-duplicate stacking job line (§6.3), under the stage progress.
+            "stack_job": job_status(ctx.conn, current_owner()),
         }
 
     def _memory_card_html(question: str) -> str | None:
@@ -2674,6 +2984,11 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/upload/progress", response_class=HTMLResponse)
     def progress(request: Request) -> HTMLResponse:
         return templates.TemplateResponse(request, "_progress.html", progress_payload())
+
+    @app.get("/upload/folders", response_class=HTMLResponse)
+    def upload_folders(request: Request) -> HTMLResponse:
+        folders = list_folders(context().conn, current_owner())
+        return templates.TemplateResponse(request, "_folders.html", {"folders": folders})
 
     @app.post("/upload/folder/delete")
     def delete_folder(root_label: str = Form(...)) -> RedirectResponse:

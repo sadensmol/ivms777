@@ -25,12 +25,12 @@
   <aside class="photo-panel">
     {# In a "similar" layer the photo's own words live in the Base|This pair at the
        top, so the standalone block below the table would just repeat them. #}
-    {% set comparing = collection and collection.origin_id and collection.origin_id != photo['id'] %}
+    {% set comparing = collection and collection.compare and close_replaces %}
     {% if collection and collection.title %}
       <div class="photo-collection">
         <div class="photo-collection-head">
           {% if collection.origin_id %}
-            {# The photo this "similar" layer branched from — the level close goes
+            {# The photo this "similar" or duplicates layer branched from — the level close goes
                up to, so the thumbnail is the same move: same URL, REPLACE, so
                history stays [grid, photo] (§13.1). #}
             <a class="collection-origin" href="{{ origin_url }}"
@@ -129,8 +129,8 @@
     <form method="post" action="/photo/{{ photo['id'] }}/reprocess" class="reprocess-one">
       <input type="hidden" name="back" value="{{ ctx_query }}">
       <button type="submit" name="stage" value="taxonomy" class="reprocess-btn">{{ t("Re-tag") }}</button>
-      <button type="submit" name="stage" value="caption" class="reprocess-btn danger"
-              onclick="return confirm('{{ t("Re-caption this photo with the vision model?") }}');">{{ t("Re-caption") }}</button>
+      <button type="submit" name="stage" value="caption" class="reprocess-btn danger js-confirm"
+              data-confirm="{{ t("Re-caption this photo with the vision model?") }}">{{ t("Re-caption") }}</button>
     </form>
     <p class="hint">{{ t("Re-runs the AI tags / caption for this one photo. Thumbnails and embeddings are static (the bytes never change), so they are not re-run.") }}</p>
 
@@ -164,6 +164,7 @@
   {% endfor %}
 </div>
 {% endif %}
+{% with photo_id=photo['id'] %}{% include "_duplicates.html" %}{% endwith %}
 {# The similar-photos scan is expensive (full-library), so it never blocks first
    paint — this placeholder fires as soon as the page loads and HTMX swaps in the
    finished strip from the fragment route (§9.2, §13). #}
@@ -179,10 +180,10 @@
   // fall back to the computed URL so close and Esc NEVER silently do nothing —
   // the "Esc stopped working" bug.
   var ivmsOrigin = {{ origin_url|tojson }};
-  // A "similar" leaf has one extra level above it: the origin photo. Close goes
-  // THERE first, by replacing this history entry (never pushing), so depth stays
-  // two and the next close still back()s to the grid: similar -> origin -> grid.
-  var ivmsCloseReplaces = {{ (comparing or false)|tojson }};
+  // A "similar" or duplicates leaf has one extra level above it: the origin photo.
+  // Close goes THERE first, by replacing this history entry (never pushing), so depth
+  // stays two and the next close still back()s to the grid: similar -> origin -> grid.
+  var ivmsCloseReplaces = {{ close_replaces|tojson }};
   function ivmsClose(e) {
     if (e) e.preventDefault();
     if (ivmsCloseReplaces) location.replace(ivmsOrigin);

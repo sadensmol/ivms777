@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,
   storage_key     TEXT NOT NULL,
-  phash           TEXT,
+  phash           TEXT,               -- 64-bit perceptual hash, 16 hex (§6.1 near-duplicates)
+  duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL, -- the main photo of its near-duplicate group
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
@@ -42,12 +43,22 @@ CREATE TABLE IF NOT EXISTS photos (
   caption_vec     BLOB,               -- text embedding of the caption (§9 similar)
   embedding_model TEXT,
   faces_scan      TEXT,               -- the face detection settings its faces were found with
+  stack_choice    TEXT,               -- the owner's stack choice: NULL, 'cover' or 'removed' (§6.3)
+  stack_choice_at TEXT,               -- when the owner made that choice
   exif_json       TEXT,
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL,
   UNIQUE(owner_id, content_hash)
 );
 CREATE INDEX IF NOT EXISTS photos_owner_shot ON photos(owner_id, shot_at);
+CREATE INDEX IF NOT EXISTS photos_duplicate_of ON photos(duplicate_of);
+
+CREATE TABLE IF NOT EXISTS photo_removals (
+  id           INTEGER PRIMARY KEY,
+  owner_id     INTEGER NOT NULL,
+  photo_id     INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  requested_at TEXT NOT NULL
+);
 -- A folder delete asks whether another account still has the same bytes (§3.2c).
 CREATE INDEX IF NOT EXISTS photos_content_hash_idx ON photos(content_hash);
 
@@ -179,22 +190,31 @@ CREATE TABLE IF NOT EXISTS memory_notes (
 CREATE INDEX IF NOT EXISTS memory_notes_by_memory
   ON memory_notes(group_id, at_seconds);
 
--- A link that plays one film to someone with no account (design §11.4). The link holds a
--- signed token naming `id`; this row decides whether it still plays, so a revoke (a
--- DELETE) stops it at once. Cascades with the memory. `password_hash` is scrypt, like an
--- account's; `login` and `password_hash` are both set or both NULL.
-CREATE TABLE IF NOT EXISTS film_shares (
-  id            TEXT PRIMARY KEY,
-  owner_id      INTEGER NOT NULL,
-  group_id      INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-  language      TEXT NOT NULL,
-  login         TEXT COLLATE NOCASE,
-  password_hash TEXT,
-  created_at    TEXT NOT NULL,
-  expires_at    TEXT NOT NULL
+-- A video the app MADE from a memory's film (design §6, §11.2), kept in the library.
+-- Its own table, never `photos`: no ingest stage, search, organizer or plan reads it.
+-- `group_id` is not a foreign key — a video outlives its memory and its film.
+CREATE TABLE IF NOT EXISTS videos (
+  id             INTEGER PRIMARY KEY,
+  owner_id       INTEGER NOT NULL,
+  group_id       INTEGER,
+  language       TEXT NOT NULL,
+  title          TEXT NOT NULL,
+  generated      INTEGER NOT NULL DEFAULT 1 CHECK (generated IN (0, 1)),
+  status         TEXT NOT NULL CHECK (status IN ('running', 'ready', 'failed')),
+  error          TEXT,
+  storage_key    TEXT,
+  poster_key     TEXT,
+  seconds        REAL NOT NULL DEFAULT 0,
+  width          INTEGER NOT NULL DEFAULT 0,
+  height         INTEGER NOT NULL DEFAULT 0,
+  bytes          INTEGER NOT NULL DEFAULT 0,
+  model          TEXT,
+  decisions_json TEXT,
+  created_at     TEXT NOT NULL,
+  updated_at     TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS film_shares_group_id_language_idx
-  ON film_shares(group_id, language);
+CREATE INDEX IF NOT EXISTS videos_by_owner ON videos(owner_id, status, created_at);
+CREATE INDEX IF NOT EXISTS videos_by_film ON videos(owner_id, group_id, language);
 
 CREATE TABLE IF NOT EXISTS chat_sessions (
   id         INTEGER PRIMARY KEY,
@@ -248,8 +268,11 @@ CREATE TABLE IF NOT EXISTS people (
   name       TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT,
+  nickname   TEXT,                                -- what a film calls the person; NULL: the first word of name (§11.1)
+  relation   TEXT,                                -- who the person is to the owner: 'me' or a relation (ingest/people.py Relation); NULL = none
   UNIQUE(owner_id, name)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS people_one_me ON people(owner_id) WHERE relation = 'me';
 -- A SAVED VOICE (design §6, §11.1): the name the user gave a person's voice. User data — never a catalog Speaker.
 CREATE TABLE IF NOT EXISTS saved_voices (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: a delete intent, a stale tab or a narrator id never hits a new voice
@@ -482,10 +505,70 @@ CREATE TABLE IF NOT EXISTS faces (
   vector     BLOB NOT NULL,
   model      TEXT NOT NULL,                       -- '<face model key>@<revision>'
   pinned     INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  dismissed  INTEGER NOT NULL DEFAULT 0          -- the owner deleted the face: hidden for good, in no group
 );
 CREATE INDEX IF NOT EXISTS faces_photo_id_idx ON faces(photo_id);
 CREATE INDEX IF NOT EXISTS faces_group_id_idx ON faces(group_id);
+-- A private share link (design §3.2, §6): one memory (live) or one album (a snapshot).
+CREATE TABLE IF NOT EXISTS share_links (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- never reused: a stale revoke never hits a new link
+  owner_id    INTEGER NOT NULL,
+  token       TEXT NOT NULL UNIQUE,
+  kind        TEXT NOT NULL CHECK (kind IN ('memory', 'album')),
+  group_id    INTEGER REFERENCES groups(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL,
+  show_names  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT,                                -- UTC; the first instant the link no longer works
+  -- An optional login and the scrypt hash of its password (design §11.4): both or neither.
+  login         TEXT COLLATE NOCASE,
+  password_hash TEXT,
+  CHECK ((kind = 'memory') = (group_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS share_links_owner ON share_links(owner_id, id);
+CREATE INDEX IF NOT EXISTS share_links_group ON share_links(group_id);
+-- An album link's photos, in the album's order.
+CREATE TABLE IF NOT EXISTS share_link_photos (
+  link_id  INTEGER NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  rank     INTEGER NOT NULL,
+  PRIMARY KEY (link_id, photo_id)
+);
+CREATE INDEX IF NOT EXISTS share_link_photos_photo ON share_link_photos(photo_id);
+
+-- Near-duplicate stacks (§6.3): derived by the stacking job, replaced on every run. A
+-- photo is in at most one stack. The owner's choices live on the photo row
+-- (`photos.stack_choice`), so a run never loses them.
+CREATE TABLE IF NOT EXISTS stacks (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id       INTEGER NOT NULL,
+  cover_photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS stacks_by_owner ON stacks(owner_id);
+CREATE TABLE IF NOT EXISTS stack_photos (
+  stack_id INTEGER NOT NULL REFERENCES stacks(id) ON DELETE CASCADE,
+  photo_id INTEGER NOT NULL UNIQUE REFERENCES photos(id) ON DELETE CASCADE,
+  PRIMARY KEY (stack_id, photo_id)
+);
+-- One stacking job state per owner, shared by the worker that runs it and the app that
+-- shows it and asks it to stop.
+CREATE TABLE IF NOT EXISTS stack_runs (
+  owner_id            INTEGER PRIMARY KEY,
+  state               TEXT NOT NULL,
+  stage               TEXT,
+  done                INTEGER NOT NULL DEFAULT 0,
+  total               INTEGER NOT NULL DEFAULT 0,
+  signature           TEXT,
+  cancelled_signature TEXT,
+  requested_at        TEXT,
+  cancel_requested_at TEXT,
+  started_at          TEXT,
+  finished_at         TEXT,
+  updated_at          TEXT NOT NULL
+);
 
 -- An ACCOUNT (§3.2): one person who logs in. Its id is the owner_id of every row it
 -- owns, so the first account (id 1) owns the library that existed before accounts.

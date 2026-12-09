@@ -1,6 +1,7 @@
 {# The People grid's cards (design §13). GET /people and POST /people render this
    fragment; people.js swaps it in for #people-cards. Each card is a plain link to the
    person's leaf. #}
+{% from "_relation.html" import relation_labels with context %}
 <div id="people-cards" class="voice-cards">
   {% if not people %}
     <p class="hint">{{ t("No people yet.") }}</p>
@@ -8,6 +9,9 @@
   {% for person in people %}
     <a class="voice-card person-card" href="/people/{{ person.id }}" data-person-id="{{ person.id }}">
       <span class="voice-card-name">{{ person.name }}</span>
+      {% if person.relation %}
+        <span class="voice-card-line person-relation">{{ relation_labels[person.relation.value] }}</span>
+      {% endif %}
       {% if person.voice_names %}
         <span class="voice-card-line">{{ t("Voices: {names}", names=person.voice_names|join(', ')) }}</span>
       {% endif %}

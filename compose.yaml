@@ -46,9 +46,10 @@ services:
       - ivms777-data:/data
       - ivms777-models:/root/.cache/huggingface  # SigLIP/caption weights, downloaded once
 
-  # The shared-film player (design §11.4): its own process over the same data volume,
-  # read-only on the database. No models dependency, so a shared film plays while the
-  # rest of the stack is down. No published port: only cloudflared reaches it.
+  # The share-link player (design §11.4): its own process over the same data volume,
+  # read-only on the main app's database. No models dependency, so a link opens while
+  # the rest of the stack is down. Always live. No published port: only cloudflared
+  # reaches it.
   player:
     build: .
     command: ["uv", "run", "--no-sync", "uvicorn", "player.app:app_factory", "--factory",

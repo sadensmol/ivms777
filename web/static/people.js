@@ -8,7 +8,8 @@
 //
 // Close (×, the "People" link, Esc) goes up one level: history.back() when the leaf was
 // opened from the grid — marked `data-from-grid` at mount when the referrer is /people of
-// this origin — else location.replace("/people"). The leaf holds no level of its own.
+// this origin — else location.replace("/people"). The face viewer (face-viewer.js) is the
+// leaf's one level of its own; a swap of #person also swaps its #face-viewer-actions.
 //
 // htmx runs this script again on a boosted nav and on a history restore, so the wiring
 // happens ONCE (`window.__peopleWired`) and every listener resolves its nodes at event time.
@@ -92,6 +93,7 @@
       html = await page.text();
     }
     swapById(html, target);
+    swapById(html, 'face-viewer-actions');
     if (target === 'people-cards') { form.reset(); }
   }
 

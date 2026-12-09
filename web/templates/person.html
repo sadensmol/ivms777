@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% block title %}{{ person.name }} — {{ t("People") }} — ivms777{% endblock %}
 {% block content %}
-{# One person: a LEAF of the People grid (design §13, §13.1). Voices, face groups and
-   photos are shown in place with no link to another leaf; "Record a voice" is a plain
-   link to the Voices GRID with this person preselected, not to a leaf. ×, the "People" link and Esc
-   go up one level — history.back() when the page was opened from the grid
+{% from "_relation.html" import relation_labels with context %}
+{% from "_face_viewer.html" import face_viewer_list, face_viewer_dialog with context %}
+{# One person: a LEAF of the People grid (design §13, §13.1). Voices and face groups are
+   shown in place with no link to another leaf; "Record a voice" is a plain link to the
+   Voices GRID with this person preselected, not to a leaf. The page is also the GRID of the
+   person's photos: a thumbnail is a plain link to the photo leaf with ctx=person:<id>. The
+   face crops open the face viewer, the leaf's one level of its own. ×, the "People" link
+   and Esc go up one level — history.back() when the page was opened from the grid
    (`data-from-grid`, set by people.js at mount), else location.replace("/people"). Every
    action is a fetch POST; people.js swaps #person in place and pushes no history. #}
 <div class="voices-shell person-leaf" id="person-page" data-person-id="{{ person.id }}">
@@ -23,6 +27,16 @@
                    aria-label="{{ t("Person name") }}" required>
             <button type="submit">{{ t("Rename…") }}</button>
           </form>
+          {# What a film calls the person (design §11.1): empty means the first word of the
+             name, so a film never says the surname. #}
+          <form class="person-nickname js-people-form" method="post"
+                action="/people/{{ person.id }}/nickname" data-swap="person">
+            <label>{{ t("Name in films") }}
+              <input type="text" name="nickname" value="{{ person.nickname or '' }}" maxlength="80"
+                     placeholder="{{ person.name.split()[0] if person.name.split() else '' }}">
+            </label>
+            <button type="submit">{{ t("Save") }}</button>
+          </form>
           <form class="person-delete js-people-form" method="post"
                 action="/people/{{ person.id }}/delete" data-close
                 data-confirm="{{ t("Delete «{name}»? Their faces return to Faces to name. No photo, face or voice is deleted.", name=person.name) }}">
@@ -32,6 +46,23 @@
       </details>
       <button class="voices-close people-close" type="button" aria-label="{{ t("Close") }}">×</button>
     </header>
+
+    <section class="person-relation">
+      {% if person.relation %}
+        <p class="person-relation-label">{{ relation_labels[person.relation.value] }}</p>
+      {% endif %}
+      <form class="person-relation-form js-people-form" method="post"
+            action="/people/{{ person.id }}/relation" data-swap="person">
+        <label for="person-relation-select">{{ t("Who is this to you?") }}</label>
+        <select id="person-relation-select" name="relation">
+          <option value="">{{ t("Not set") }}</option>
+          {% for value, label in relation_labels.items() %}
+            <option value="{{ value }}"{% if person.relation and person.relation.value == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit">{{ t("Save") }}</button>
+      </form>
+    </section>
 
     <section class="person-voices">
       <h2>{{ t("Voices") }}</h2>
@@ -54,12 +85,14 @@
     <section class="person-faces">
       <h2>{{ t("Faces") }}</h2>
       {% if groups %}
+        <p><button type="button" class="face-viewer-start">{{ t("Go through faces ({count})", count=faces | length) }}</button></p>
+        {{ face_viewer_list(faces, "person") }}
         <div class="face-groups">
           {% for group in groups %}
             <div class="face-group-card face-group-owned" data-group-id="{{ group.id }}">
               <span class="face-group-crops">
                 {% for face in group.faces[:4] %}
-                  <img src="/faces/crop/{{ face.id }}" alt="" loading="lazy" width="64" height="64">
+                  <button type="button" class="face-viewer-open" data-face-id="{{ face.id }}"><img src="/faces/crop/{{ face.id }}" alt="" loading="lazy" width="64" height="64"></button>
                 {% endfor %}
               </span>
               <span class="voice-card-line">{{ tn("{count} face", "{count} faces", group.face_count) }}</span>
@@ -81,12 +114,14 @@
         <h2>{{ t("Photos") }}</h2>
         <div class="person-photo-grid">
           {% for photo_id in photo_ids %}
-            <img src="/thumb/{{ photo_id }}" alt="" loading="lazy">
+            <a class="person-photo" href="/photo/{{ photo_id }}?ctx=person:{{ person.id }}"><img src="/thumb/{{ photo_id }}" alt="" loading="lazy"></a>
           {% endfor %}
         </div>
       </section>
     {% endif %}
   </div>
+  {{ face_viewer_dialog(people, person.id, True) }}
 </div>
 <script src="/static/people.js?v={{ static_v('people.js') }}" defer></script>
+<script src="/static/face-viewer.js?v={{ static_v('face-viewer.js') }}" defer></script>
 {% endblock %}

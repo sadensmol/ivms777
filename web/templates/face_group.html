@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block title %}{{ group.person_name or t("Faces to name") }} — {{ t("People") }} — ivms777{% endblock %}
 {% block content %}
+{% from "_face_viewer.html" import face_viewer_list, face_viewer_dialog with context %}
 {# One face group: a LEAF of the People grid (design §13, §13.1). ×, the "People" link and
    Esc go up one level — history.back() when the page was opened from the grid
    (`data-from-grid`, set by faces.js at mount), else location.replace("/people"). Every
    action is a fetch POST that answers this page; faces.js swaps its #face-group in place
-   and pushes no history. #}
+   and pushes no history. Each crop opens the face viewer over the group's faces, the leaf's
+   one level of its own. #}
 <div class="voices-shell face-leaf" id="faces-page">
   <p id="faces-error" class="voices-error" role="alert" hidden></p>
 
@@ -44,10 +46,11 @@
       </form>
     {% endif %}
 
+    {{ face_viewer_list(group.faces, "face-group") }}
     <ul class="face-crops">
       {% for face in group.faces %}
         <li class="face-crop">
-          <img src="/faces/crop/{{ face.id }}" alt="" loading="lazy" width="120" height="120">
+          <button type="button" class="face-viewer-open" data-face-id="{{ face.id }}"><img src="/faces/crop/{{ face.id }}" alt="" loading="lazy" width="120" height="120"></button>
           {% if group.face_count > 1 %}
             <form class="face-release js-faces-form" method="post" action="/faces/face/{{ face.id }}/release">
               <button type="submit" class="reprocess-btn">{{ t("Not this person") }}</button>
@@ -57,6 +60,8 @@
       {% endfor %}
     </ul>
   </div>
+  {{ face_viewer_dialog(people, group.person_id, group.person_id is not none or group.face_count > 1) }}
 </div>
 <script src="/static/faces.js?v={{ static_v('faces.js') }}" defer></script>
+<script src="/static/face-viewer.js?v={{ static_v('face-viewer.js') }}" defer></script>
 {% endblock %}

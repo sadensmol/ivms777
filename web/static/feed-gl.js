@@ -19,11 +19,10 @@
   const body = document.body;
   const key = body.dataset.key;
   const lang = body.dataset.lang || 'en';
-  // The shared-film player (§11.4) names its own URLs on <body>; the app's film page
-  // names none and keeps these.
+  // Where the film's timeline and pictures come from. The owner's page uses the defaults;
+  // a shared page (design §3.2) names its own `/s/<token>/` addresses.
   const timelineUrl = body.dataset.timeline || `/feed/${key}/timeline.json?lang=${lang}`;
-  const photoUrl = (photoId) => (body.dataset.photos
-    ? `${body.dataset.photos}/${photoId}` : `/thumb/${photoId}?size=detail`);
+  const imageBase = body.dataset.img || '/thumb/';
   const canvas = document.getElementById('stage');
   const caption = document.getElementById('feed-text');
   const start = document.getElementById('start');
@@ -947,7 +946,7 @@
       resolve();
     };
     img.onerror = () => { slot.photo = null; resolve(); };
-    img.src = photoUrl(photoId);
+    img.src = `${imageBase}${photoId}?size=detail`;
   });
 
   // The shader samples `0.5 + (uv - 0.5) * fit / scale`.
@@ -1212,7 +1211,7 @@
     loadInto(slots[1 - front], previous);
     showLine(shots[index].line);
     const upcoming = shots[index + 1];
-    if (upcoming) { new Image().src = photoUrl(upcoming.photo_id); }
+    if (upcoming) { new Image().src = `${imageBase}${upcoming.photo_id}?size=detail`; }
   };
 
   const showLine = (line) => {
@@ -1252,6 +1251,29 @@
     narration.addEventListener('ended', () => duck(MUSIC_LEVEL));
   };
 
+  // THE CONTROLS LEAVE THE PICTURE while the film plays (design §11.1): once the pointer
+  // has rested this long, `is-idle` hides the action row. Any pointer activity, or Tab,
+  // brings it back; a pointer resting ON a header control keeps it. Outside playback
+  // nothing hides, so `halt()` clears both the mark and the timer.
+  const CONTROLS_IDLE_MS = 2500;
+  let idleTimer = null;
+  const wake = (event) => {
+    if (!playing) return;
+    clearTimeout(idleTimer);
+    idleTimer = null;
+    body.classList.remove('is-idle');
+    if (event && event.target instanceof Element && event.target.closest('.feed-head')) return;
+    idleTimer = setTimeout(() => { if (playing) body.classList.add('is-idle'); },
+      CONTROLS_IDLE_MS);
+  };
+  const rest = () => {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+    body.classList.remove('is-idle');
+  };
+  document.addEventListener('pointermove', wake);
+  document.addEventListener('pointerdown', wake);
+
   // Space RESUMES; it does not start over. Pausing leaves `filmTime` and both audio
   // elements exactly where they stopped, so playing again simply continues — the only
   // rewind is when the film has already reached its end, where pressing play plainly
@@ -1261,6 +1283,7 @@
     showPanel(false);
     start.classList.add('is-hidden');
     body.classList.add('is-playing');
+    wake();
     // `is-paused` is deliberately NOT cleared here. The overlay fades out over 0.6s,
     // and that class is what keeps the title and description `display: none` — drop it
     // now and they reappear for the length of the fade, so resuming flashes the title
@@ -1287,6 +1310,7 @@
   // difference between those two is `is-paused`, set by the caller.
   const halt = () => {
     playing = false;
+    rest();
     start.classList.remove('is-hidden');
     body.classList.remove('is-playing');
     if (music) music.pause();
@@ -1529,7 +1553,7 @@
       (resolve) => {
         const img = new Image();
         img.onload = img.onerror = () => resolve();
-        img.src = photoUrl(id);
+        img.src = `${imageBase}${id}?size=detail`;
       })));
 
   let preparing = false;
@@ -1636,7 +1660,17 @@
   };
 
   start.addEventListener('click', toggle);
+  // THE PAUSE BUTTON — the same pause as Space, for a pointer (§11.1). It drops focus as
+  // it hides, so a later Space press is the page's play/pause, not a click on it.
+  const pauseButton = document.getElementById('pause');
+  if (pauseButton) {
+    pauseButton.addEventListener('click', () => {
+      pauseButton.blur();
+      if (playing) { pause(); }
+    });
+  }
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') { wake(e); }
     if (!ready) return;
     // Space is play/pause EXCEPT while writing a note, where it is a space.
     const typing = e.target instanceof HTMLElement

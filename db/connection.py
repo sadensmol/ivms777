@@ -62,10 +62,16 @@ def _has_photos_table(conn: sqlite3.Connection) -> bool:
 # getting stuck. `CREATE TABLE IF NOT EXISTS` never adds a column to an existing
 # table, so column drift has to be repaired explicitly.
 _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("share_links", "login", "TEXT COLLATE NOCASE"),
+    ("share_links", "password_hash", "TEXT"),
     ("photos", "ai_title", "TEXT"),
+    ("people", "nickname", "TEXT"),
     ("photos", "ai_description", "TEXT"),
     ("photos", "caption_vec", "BLOB"),
     ("photos", "faces_scan", "TEXT"),
+    ("photos", "stack_choice", "TEXT"),
+    ("photos", "stack_choice_at", "TEXT"),
+    ("photos", "duplicate_of", "INTEGER REFERENCES photos(id) ON DELETE SET NULL"),
     ("groups", "description", "TEXT"),
     ("chat_messages", "elapsed_ms", "INTEGER"),
     ("memory_presentations", "decisions_json", "TEXT"),
@@ -78,6 +84,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("voice_tests", "likeness_error", "TEXT"),
     ("voice_tests", "prompt_example_id", "INTEGER REFERENCES voice_examples(id) ON DELETE SET NULL"),
     ("saved_voices", "person_id", "INTEGER REFERENCES people(id) ON DELETE RESTRICT"),
+    ("people", "relation", "TEXT"),
+    ("faces", "dismissed", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 

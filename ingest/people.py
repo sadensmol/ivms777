@@ -9,6 +9,7 @@ import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from i18n import UserMessage
@@ -36,12 +37,41 @@ class PersonNotFound(PersonError):
     """No such person for this owner; the route answers 404."""
 
 
+class Relation(StrEnum):
+    """Who a person is to the owner (design §6): the owner themselves, or one relation to them."""
+
+    ME = "me"
+    WIFE = "wife"
+    HUSBAND = "husband"
+    SON = "son"
+    DAUGHTER = "daughter"
+    MOTHER = "mother"
+    FATHER = "father"
+    BROTHER = "brother"
+    SISTER = "sister"
+    GRANDMOTHER = "grandmother"
+    GRANDFATHER = "grandfather"
+    GRANDSON = "grandson"
+    GRANDDAUGHTER = "granddaughter"
+    AUNT = "aunt"
+    UNCLE = "uncle"
+    NIECE = "niece"
+    NEPHEW = "nephew"
+    FRIEND = "friend"
+
+
+# A stored value outside the list (written by a newer or a hand-edited database) reads as none.
+_RELATIONS = {relation.value: relation for relation in Relation}
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Person:
     id: int
     name: str
     voice_names: tuple[str, ...]
     face_count: int
+    nickname: str | None = None
+    relation: Relation | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -87,7 +117,7 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
     if person_id is not None:
         where, args = f"{where} AND pe.id = ?", [owner_id, person_id]
     rows = conn.execute(
-        "SELECT pe.id, pe.name,"
+        "SELECT pe.id, pe.name, pe.nickname, pe.relation,"
         " (SELECT COUNT(*) FROM faces f JOIN face_groups g ON g.id = f.group_id"
         "  WHERE g.person_id = pe.id AND g.owner_id = pe.owner_id) AS face_count"
         f" FROM people pe WHERE {where}",
@@ -106,6 +136,8 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
             name=row["name"],
             voice_names=tuple(sorted(voices.get(row["id"], []), key=str.casefold)),
             face_count=row["face_count"],
+            nickname=row["nickname"],
+            relation=_RELATIONS.get(row["relation"]),
         )
         for row in rows
     ]
@@ -116,6 +148,41 @@ def _people(conn: sqlite3.Connection, owner_id: int, person_id: int | None = Non
 def list_people(conn: sqlite3.Connection, owner_id: int) -> list[Person]:
     """Every person of the owner, by name."""
     return _people(conn, owner_id)
+
+
+def me_person(conn: sqlite3.Connection, owner_id: int) -> Person | None:
+    """The owner's person marked "me", if any."""
+    row = conn.execute(
+        "SELECT id FROM people WHERE owner_id = ? AND relation = ?", (owner_id, Relation.ME.value)
+    ).fetchone()
+    return get_person(conn, owner_id, row["id"]) if row is not None else None
+
+
+def relations_by_name(conn: sqlite3.Connection, owner_id: int) -> dict[str, Relation]:
+    """Each person of the owner who is "me" or has a relation to me, by name."""
+    found: dict[str, Relation] = {}
+    for row in conn.execute(
+        "SELECT name, relation FROM people WHERE owner_id = ? AND relation IS NOT NULL",
+        (owner_id,),
+    ):
+        relation = _RELATIONS.get(row["relation"])
+        if relation is not None:
+            found[row["name"]] = relation
+    return found
+
+
+def relations_by_person(conn: sqlite3.Connection, owner_id: int) -> dict[int, Relation]:
+    """Each person of the owner who is "me" or has a relation to me, by person id: a film
+    name is not unique, a person id is (§11.1)."""
+    found: dict[int, Relation] = {}
+    for row in conn.execute(
+        "SELECT id, relation FROM people WHERE owner_id = ? AND relation IS NOT NULL",
+        (owner_id,),
+    ):
+        relation = _RELATIONS.get(row["relation"])
+        if relation is not None:
+            found[row["id"]] = relation
+    return found
 
 
 def get_person(conn: sqlite3.Connection, owner_id: int, person_id: int) -> Person | None:
@@ -181,6 +248,37 @@ def create_person(conn: sqlite3.Connection, owner_id: int, name: str) -> Person:
     return Person(id=person_id, name=name.strip(), voice_names=(), face_count=0)
 
 
+def film_name(name: str, nickname: str | None) -> str:
+    """What a film calls the person: the nickname, else the first word of the name. A film
+    never calls anyone by the surname (design §11.1)."""
+    if nickname and nickname.strip():
+        return nickname.strip()
+    words = name.split()
+    return words[0] if words else ""
+
+
+def set_nickname(conn: sqlite3.Connection, owner_id: int, person_id: int, nickname: str) -> Person:
+    """An empty nickname clears it. A missing person raises `PersonNotFound`; a too long
+    nickname `PersonError`."""
+    clean = nickname.strip()
+    if len(clean) > NAME_MAX:
+        raise PersonError("A nickname can have at most {limit} characters.", limit=NAME_MAX)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        check_person(conn, owner_id, person_id)
+        conn.execute(
+            "UPDATE people SET nickname = ?, updated_at = ? WHERE id = ?",
+            (clean or None, _now(), person_id),
+        )
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    person = get_person(conn, owner_id, person_id)
+    assert person is not None  # checked under the lock a moment ago; only delete_person deletes
+    return person
+
+
 def rename_person(conn: sqlite3.Connection, owner_id: int, person_id: int, name: str) -> Person:
     """A missing person raises `PersonNotFound`; an empty, too long or taken name `PersonError`."""
     clean = _clean_name(name)
@@ -197,6 +295,34 @@ def rename_person(conn: sqlite3.Connection, owner_id: int, person_id: int, name:
     conn.execute("COMMIT")
     person = get_person(conn, owner_id, person_id)
     assert person is not None  # renamed under the lock a moment ago; only delete_person deletes
+    return person
+
+
+def set_relation(
+    conn: sqlite3.Connection, owner_id: int, person_id: int, relation: Relation | None
+) -> Person:
+    """Set who the person is to the owner, None for nothing. `Relation.ME` moves "me" from
+    the owner's other person, who is left with no relation. A missing person raises
+    `PersonNotFound`, and nothing is written."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        check_person(conn, owner_id, person_id)
+        if relation is Relation.ME:
+            conn.execute(
+                "UPDATE people SET relation = NULL, updated_at = ?"
+                " WHERE owner_id = ? AND relation = ? AND id != ?",
+                (_now(), owner_id, Relation.ME.value, person_id),
+            )
+        conn.execute(
+            "UPDATE people SET relation = ?, updated_at = ? WHERE id = ?",
+            (relation.value if relation is not None else None, _now(), person_id),
+        )
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    person = get_person(conn, owner_id, person_id)
+    assert person is not None  # set under the lock a moment ago; only delete_person deletes
     return person
 
 
@@ -361,11 +487,7 @@ def release_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> FaceG
     group; None when the face is missing. The old group is deleted when it is left empty."""
     conn.execute("BEGIN IMMEDIATE")
     try:
-        face = conn.execute(
-            "SELECT f.group_id FROM faces f JOIN photos p ON p.id = f.photo_id"
-            " WHERE f.id = ? AND p.owner_id = ?",
-            (face_id, owner_id),
-        ).fetchone()
+        face = _shown_face(conn, owner_id, face_id)
         if face is None:
             conn.execute("ROLLBACK")
             return None
@@ -374,17 +496,99 @@ def release_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> FaceG
             (owner_id, _now()),
         ).lastrowid
         conn.execute("UPDATE faces SET group_id = ?, pinned = 1 WHERE id = ?", (new_group, face_id))
-        if face["group_id"] is not None:
-            conn.execute(
-                "DELETE FROM face_groups WHERE id = ?"
-                " AND NOT EXISTS (SELECT 1 FROM faces WHERE group_id = face_groups.id)",
-                (face["group_id"],),
-            )
+        _delete_if_empty(conn, face["group_id"])
     except BaseException:
         _rollback(conn)
         raise
     conn.execute("COMMIT")
     return group_detail(conn, owner_id, int(new_group))
+
+
+def _shown_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> sqlite3.Row | None:
+    """The owner's face that is not hidden (`group_id`, `group_size`), else None."""
+    row: sqlite3.Row | None = conn.execute(
+        "SELECT f.group_id, (SELECT COUNT(*) FROM faces x WHERE x.group_id = f.group_id)"
+        " AS group_size FROM faces f JOIN photos p ON p.id = f.photo_id"
+        " WHERE f.id = ? AND p.owner_id = ? AND f.dismissed = 0",
+        (face_id, owner_id),
+    ).fetchone()
+    return row
+
+
+def _delete_if_empty(conn: sqlite3.Connection, group_id: int | None) -> None:
+    if group_id is None:
+        return
+    conn.execute(
+        "DELETE FROM face_groups WHERE id = ?"
+        " AND NOT EXISTS (SELECT 1 FROM faces WHERE group_id = face_groups.id)",
+        (group_id,),
+    )
+
+
+def _largest_group(conn: sqlite3.Connection, owner_id: int, person_id: int) -> int | None:
+    row = conn.execute(
+        "SELECT g.id FROM face_groups g LEFT JOIN faces f ON f.group_id = g.id"
+        " WHERE g.owner_id = ? AND g.person_id = ?"
+        " GROUP BY g.id ORDER BY COUNT(f.id) DESC, g.id LIMIT 1",
+        (owner_id, person_id),
+    ).fetchone()
+    return None if row is None else int(row["id"])
+
+
+def link_face(
+    conn: sqlite3.Connection, owner_id: int, face_id: int, person_id: int
+) -> FaceGroup | None:
+    """Move this one face to the owner's person: pinned, into the person's largest group, or
+    a new group of that person when they have none; a face alone in its group attaches its
+    group instead. An emptied group is deleted. Returns the face's group now; None when the
+    face (or a hidden one) or the person is missing."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        face = _shown_face(conn, owner_id, face_id)
+        if face is None or not _person_exists(conn, owner_id, person_id):
+            conn.execute("ROLLBACK")
+            return None
+        if face["group_id"] is not None and face["group_size"] == 1:
+            group_id = int(face["group_id"])
+            _set_person(conn, owner_id, group_id, person_id)
+        else:
+            target = _largest_group(conn, owner_id, person_id)
+            if target is None:
+                target = int(
+                    conn.execute(
+                        "INSERT INTO face_groups(owner_id, person_id, created_at) VALUES (?, ?, ?)",
+                        (owner_id, person_id, _now()),
+                    ).lastrowid
+                    or 0
+                )
+            group_id = target
+            conn.execute(
+                "UPDATE faces SET group_id = ?, pinned = 1 WHERE id = ?", (group_id, face_id)
+            )
+            _delete_if_empty(conn, face["group_id"])
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    return group_detail(conn, owner_id, group_id)
+
+
+def dismiss_face(conn: sqlite3.Connection, owner_id: int, face_id: int) -> bool:
+    """Delete face: hide the face for good, out of its group; an emptied group is deleted.
+    The photo stays. False when the face is missing or hidden already."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        face = _shown_face(conn, owner_id, face_id)
+        if face is None:
+            conn.execute("ROLLBACK")
+            return False
+        conn.execute("UPDATE faces SET dismissed = 1, group_id = NULL WHERE id = ?", (face_id,))
+        _delete_if_empty(conn, face["group_id"])
+    except BaseException:
+        _rollback(conn)
+        raise
+    conn.execute("COMMIT")
+    return True
 
 
 def photo_faces(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> list[PhotoFace]:
@@ -405,7 +609,7 @@ def photo_faces(conn: sqlite3.Connection, owner_id: int, photo_id: int) -> list[
             " FROM faces f JOIN photos p ON p.id = f.photo_id"
             " LEFT JOIN face_groups g ON g.id = f.group_id AND g.owner_id = p.owner_id"
             " LEFT JOIN people pe ON pe.id = g.person_id"
-            " WHERE p.id = ? AND p.owner_id = ? ORDER BY f.box_x, f.id",
+            " WHERE p.id = ? AND p.owner_id = ? AND f.dismissed = 0 ORDER BY f.box_x, f.id",
             (photo_id, owner_id),
         )
     ]
@@ -417,7 +621,7 @@ def _face_group_on_photo(
     """The face's row (`group_id`) when the face is on the owner's photo, else None."""
     row: sqlite3.Row | None = conn.execute(
         "SELECT f.group_id FROM faces f JOIN photos p ON p.id = f.photo_id"
-        " WHERE f.id = ? AND f.photo_id = ? AND p.owner_id = ?",
+        " WHERE f.id = ? AND f.photo_id = ? AND p.owner_id = ? AND f.dismissed = 0",
         (face_id, photo_id, owner_id),
     ).fetchone()
     return row
@@ -511,6 +715,27 @@ def people_in_photos(
         (owner_id, json.dumps(list(photo_ids))),
     ):
         found.setdefault(row["photo_id"], []).append(row["name"])
+    return found
+
+
+def film_names_in_photos(
+    conn: sqlite3.Connection, owner_id: int, photo_ids: Sequence[int]
+) -> dict[int, list[tuple[int, str]]]:
+    """Per photo, `(person id, film name)` of each person recognised in it, each person
+    once, by name. Two people can share a film name ("Анна Иванова" and "Анна Смирнова"
+    are both "Анна"), so the id says which one is which (§11.1). A photo with no named face
+    is not a key."""
+    found: dict[int, list[tuple[int, str]]] = {}
+    for row in conn.execute(
+        "SELECT DISTINCT f.photo_id, pe.id, pe.name, pe.nickname FROM faces f"
+        " JOIN face_groups g ON g.id = f.group_id"
+        " JOIN people pe ON pe.id = g.person_id"
+        " WHERE g.owner_id = ? AND f.photo_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY f.photo_id, pe.name COLLATE NOCASE",
+        (owner_id, json.dumps(list(photo_ids))),
+    ):
+        found.setdefault(row["photo_id"], []).append(
+            (row["id"], film_name(row["name"], row["nickname"])))
     return found
 
 

@@ -6,7 +6,8 @@ request filters on that account. A request with no session gets the login page (
 page), or a 401 (an HTMX call, `/api/*`).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlencode, urlsplit
 
@@ -33,7 +34,7 @@ from web.deps import AppContext
 
 SESSION_COOKIE = "ivms777_session"
 _PUBLIC_PATHS = frozenset({"/login", "/signup", "/api/status"})
-_PUBLIC_PREFIXES = ("/static/",)
+_PUBLIC_PREFIXES = ("/static/", "/s/")
 
 _owner: ContextVar[int] = ContextVar("ivms777_owner")
 _login: ContextVar[str | None] = ContextVar("ivms777_login", default=None)
@@ -43,6 +44,17 @@ def current_owner() -> int:
     """The account the request works for. Raises `LookupError` outside a request: a
     background thread takes its owner when it is started, never from here."""
     return _owner.get()
+
+
+@contextmanager
+def working_for(owner_id: int) -> Iterator[None]:
+    """Run the block as `owner_id`: a shared page (/s/) works for the account that made
+    the link, not for whoever opens it (design §3.2)."""
+    token = _owner.set(owner_id)
+    try:
+        yield
+    finally:
+        _owner.reset(token)
 
 
 def current_login() -> str | None:

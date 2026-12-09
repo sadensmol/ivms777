@@ -141,14 +141,16 @@ nothing appeared" is answerable after the fact.
 > step-1 pooling that bounds context — never as the decider.
 
 **Tributes are not part of a build.** A tribute (design §11) is a memory of kind
-`tribute` about one person, written on its own from that person's captioned photos by
-`albums/tribute.py`. The atomic swap, the stale signature and the stored count all leave
-tributes out, so Rebuild memories keeps every tribute with its id, notes and films.
-Retell of a tribute picks the person's photos again and writes it again as a funny
-tribute, in place.
+`tribute` about one person, written on its own by `albums/tribute.py` from the photos the
+owner chose on the review page and the story the owner chose or wrote (`params.prompt`).
+A person can have several tributes, each with its own photos and story. The atomic swap,
+the stale signature and the stored count all leave tributes out, so Rebuild memories keeps
+every tribute with its id, notes and films. Retell of a tribute keeps its own photos and
+its story and writes it again, in place. A tribute about the owner's "me" person is
+written, and retold, in the first person by me (design §11).
 
 **A deleted memory is not remembered.** The owner can delete one memory or tribute from
-its card (design §11). A deleted tribute stays deleted, and its person can have a new one.
+its card (design §11). A deleted tribute stays deleted; its person can still have others.
 A deleted event or theme memory may come back on the next Rebuild memories: the build
 composes every event and theme again from the library and knows nothing of the delete.
 

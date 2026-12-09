@@ -123,8 +123,9 @@ On a Mac or the cloud, a film can speak in the voice of a person you know.
 
 **↓ Download** records the film to a video file. It records *this* canvas and
 *this* audio bus — the same renderer and mix you just watched — so the file
-cannot drift from the player (design §11.2). There is no ffmpeg and no
-server-side render.
+cannot drift from the player (design §11.2). ↓ Download renders nothing on the
+server: it is the browser recording what it plays. For a video made on the server, use
+**Make video** (below).
 
 - It records in **real time**: a 50-second film takes 50 seconds to write. The
   button shows a percentage and is its own Stop. Leave the tab visible while it
@@ -138,19 +139,39 @@ server-side render.
   told so on the button instead of being handed a broken file.
 - A cancelled recording produces no file.
 
-## Share a film
+### Make video — a real video, made on the server
 
-A ready film's **Share** button makes a link that plays it in a small, separate
-**player** app, reached from the internet through a Cloudflare tunnel (design §11.4).
-The person you send it to needs no account. A link lasts 1, 7 or 30 days, can ask for a
-login and a password, and can be revoked at any time.
+On a Mac or the cloud, a ready film also offers **Make video** (design §11.2). It
+needs no browser: you can close the page while it runs.
 
-- **Mac:** `brew install cloudflared`, then `make player`. It starts the player and a
-  Cloudflare *quick tunnel* in the background and prints the public address. It runs
-  outside `make up`, so a shared film keeps playing while the app is stopped.
-  `make player-stop` stops both.
-- **Jetson / cloud:** `make run-jetson` starts the `player` and `cloudflared` services
-  with the stack.
+- A local video model (LTX-Video 2B distilled, in the `models` service) animates each
+  photograph of the film into a short clip, steered by the story line, the photo's
+  description and its tags. A long shot is a chain of clips, each starting on the last
+  frame of the one before.
+- ffmpeg joins the clips at the film's times and transitions, with the narration and
+  the music under it, into one 1280×720 MP4.
+- The video is saved to **Library → Generated videos** automatically. Open it to play
+  it or download the MP4. It is marked **Generated** and is kept out of search, chat,
+  Organize and the stage-2 plan.
+- It is one job at a time with the films: it shows a stage, a percentage and Cancel.
+  Making it again replaces the old video once the new one is finished.
+- The Jetson has no video model (it does not fit the 8 GB board), so its film page
+  says so instead of offering the button.
+
+## Share a link on the internet
+
+A share link (Organize → **Share…**, design §3.2) opens on this device's own address,
+so it works only on your network. The **player** (design §11.4) is a small, separate app
+that serves the same shared pages to the internet through a Cloudflare tunnel, while
+the app, the worker and the models may be stopped. When the player runs, **Share…** and
+**Shared links** give a link that starts with the player's public address. A link can
+also ask for a login and a password, which you set in **Share…**.
+
+- **Mac (testing):** `brew install cloudflared`, then `make player`. It starts the player
+  and a Cloudflare *quick tunnel* in the background and prints the public address. The
+  links work while it runs; `make player-stop` stops both, and the links stop working.
+- **Jetson / cloud (always live):** `make run-jetson` starts the `player` and
+  `cloudflared` services with the stack; they restart unless you stop them.
 - A quick tunnel gets a **new address every time it restarts**, and links sent before
   stop working. For links that last, use a named tunnel: set `CLOUDFLARED_TUNNEL_TOKEN`
   (for `make player` / `make run-jetson`) and `IVMS777_PLAYER_PUBLIC_URL` (its address,

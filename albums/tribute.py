@@ -10,12 +10,13 @@ import logging
 import sqlite3
 from collections.abc import Callable, Sequence
 
-from albums.compose import _complete, _ordered, _summarise, write_memory_text
+from albums.compose import _LANGUAGE_NAMES, _complete, _ordered, _summarise, write_memory_text
 from albums.memory_store import TRIBUTE_KIND, Memory
+from feed.ideas import MAX_IDEA_CHARS, normalised
 from feed.language import DEFAULT as DEFAULT_LANGUAGE
 from feed.language import LANGUAGES as FILM_LANGUAGES
 from inference.client import ChatMessage, InferenceClient
-from ingest.people import Person, person_photos
+from ingest.people import Person, Relation, film_name, person_photos
 from search.people import PersonPhotos
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,9 @@ MIN_TRIBUTE_PHOTOS = 2
 CHOOSING = "Choosing the photos"
 WRITING = "Writing the tribute"
 TRANSLATING = "Writing it in Russian"
+SUGGESTING = "Suggesting stories"
+# How many tribute stories the review page is offered (§11).
+SUGGESTED_PROMPTS = 3
 
 # Short, with the tone FIRST: a small model obeys the opening lines and drops the rest
 # (albums/compose.py).
@@ -47,18 +51,66 @@ _PROMPT = (
 )
 
 
+# A tribute about "me" (§11): the same funny story and the same rules, told by the person
+# themselves. Its film is told by me too (feed/build.py).
+_PROMPT_ME = (
+    "You are {name}, writing a TRIBUTE to yourself from your own photos — the funny story "
+    "you would tell about yourself at your own birthday party. Tell it in the first person "
+    "('I', 'me', 'my'), as {name}. Never speak of {name} in the third person. Make it FUNNY: "
+    "playful self-teasing, a little mischief, a big smile at the end. You are the hero of "
+    "every line.\n"
+    "You get one line per photo: id · date · place · what is in it · tags. ONLY WHAT IS "
+    "REALLY THERE: invent no events, no other names and no birthday date. Never say "
+    '"image", "photo", "picture" or "shows".\n'
+    "Reply with ONLY one JSON object:\n"
+    '{{"action":"answer","keep":true,"title":"short, funny, names {name}",'
+    '"description":"2-4 short, funny sentences in the first person","drop_photo_ids":[],'
+    '"order":[<photo ids>]}}\n'
+    "order is the order the tribute is told in: list every photo id you keep, exactly "
+    "once. drop_photo_ids holds only a photo that does not belong, usually none."
+)
+
+
+# The owner's story leads the writing call (§11): its plot and its tone win over the funny
+# default, but the facts still come from the photos only.
+_STORY_RULE = (
+    "\nThe owner tells you the STORY TO TELL. Tell THAT story, in the tone it asks for; "
+    "when it asks for no tone, keep it funny. Use only what the photos really show. Write "
+    "the title and description in English, whatever language the story is in."
+)
+
+# The review page's suggestions (§11): a few different stories the owner can start from.
+_SUGGEST_PROMPT = (
+    "You suggest TRIBUTE stories about {name} from photos of them: different stories the "
+    "owner could tell at {name}'s birthday party or any celebration. {name} is the hero.\n"
+    "You get one line per photo: id · date · place · what is in it · tags. ONLY WHAT IS "
+    "REALLY THERE: invent no events, no other names and no birthday date. Never say "
+    '"image", "photo", "picture" or "shows".\n'
+    "Write {count} different stories, each one or two short sentences, each with its own "
+    "angle and tone. Write them in {language}.\n"
+    "Reply with ONLY one JSON object:\n"
+    '{{"action":"answer","prompts":["story one","story two","story three"]}}'
+)
+
+_SUGGEST_PROMPT_ME = (
+    "You are {name}, suggesting TRIBUTE stories about yourself from your own photos: "
+    "different stories you could tell about yourself at your own birthday party. Write "
+    "them in the first person ('I', 'me', 'my'), as {name}.\n"
+    "You get one line per photo: id · date · place · what is in it · tags. ONLY WHAT IS "
+    "REALLY THERE: invent no events, no other names and no birthday date. Never say "
+    '"image", "photo", "picture" or "shows".\n'
+    "Write {count} different stories, each one or two short sentences, each with its own "
+    "angle and tone. Write them in {language}.\n"
+    "Reply with ONLY one JSON object:\n"
+    '{{"action":"answer","prompts":["story one","story two","story three"]}}'
+)
+
+
 def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> list[int]:
     """The person's captioned photos for a tribute, oldest first: at most
-    MAX_TRIBUTE_PHOTOS, spread evenly over all of them, the oldest and newest always in."""
-    photo_ids = person_photos(conn, owner_id, person_id)
-    captioned = {
-        int(row["id"]) for row in conn.execute(
-            "SELECT id FROM photos WHERE caption IS NOT NULL"
-            " AND id IN (SELECT value FROM json_each(?))",
-            (json.dumps(photo_ids),),
-        )
-    }
-    ordered = [photo_id for photo_id in photo_ids if photo_id in captioned]
+    MAX_TRIBUTE_PHOTOS, spread evenly over all of them, the oldest and newest always in.
+    The review page checks these first (§11)."""
+    ordered = person_tribute_photos(conn, owner_id, person_id)
     if len(ordered) <= MAX_TRIBUTE_PHOTOS:
         return ordered
     last = len(ordered) - 1
@@ -66,8 +118,62 @@ def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> l
             for index in range(MAX_TRIBUTE_PHOTOS)]
 
 
+def person_tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> list[int]:
+    """Every captioned main photo of the person, oldest first: what the review page
+    offers to choose from."""
+    photo_ids = person_photos(conn, owner_id, person_id)
+    captioned = {
+        int(row["id"]) for row in conn.execute(
+            "SELECT id FROM photos WHERE caption IS NOT NULL AND duplicate_of IS NULL"
+            " AND id IN (SELECT value FROM json_each(?))",
+            (json.dumps(photo_ids),),
+        )
+    }
+    return [photo_id for photo_id in photo_ids if photo_id in captioned]
+
+
+def suggest_tribute_prompts(
+    conn: sqlite3.Connection,
+    client: InferenceClient,
+    model: str,
+    owner_id: int,
+    person: Person,
+    photo_ids: Sequence[int],
+    *,
+    language: str,
+    cancelled: Callable[[], bool] | None = None,
+) -> list[str]:
+    """Up to SUGGESTED_PROMPTS tribute stories about `person` from `photo_ids`, written in
+    `language` by ONE model call. Empty when the call failed, was unusable or cancelled."""
+    template = _SUGGEST_PROMPT_ME if person.relation is Relation.ME else _SUGGEST_PROMPT
+    hero = film_name(person.name, person.nickname)
+    messages: list[ChatMessage] = [
+        {"role": "system",
+         "content": template.format(name=hero, count=SUGGESTED_PROMPTS,
+                                    language=_LANGUAGE_NAMES.get(language, "English"))},
+        {"role": "user", "content": f"The hero: {hero}\n"
+                                    + _summarise(conn, owner_id, list(photo_ids),
+                                                 limit=MAX_TRIBUTE_PHOTOS)},
+    ]
+    turn = _complete(client, model, messages, force_answer=False)
+    if turn is None or (cancelled is not None and cancelled()):
+        return []
+    raw = turn.get("prompts")
+    found: list[str] = []
+    for value in raw if isinstance(raw, list) else []:
+        story = normalised(value) if isinstance(value, str) else ""
+        if story and len(story) <= MAX_IDEA_CHARS and story not in found:
+            found.append(story)
+        if len(found) == SUGGESTED_PROMPTS:
+            break
+    if not found:
+        logger.warning("tribute stories for person %s: no usable story; reply=%s", person.id,
+                       json.dumps(turn, ensure_ascii=False))
+    return found
+
+
 def tribute_people(conn: sqlite3.Connection, owner_id: int) -> set[int]:
-    """The ids of the people who already have a tribute (one per person)."""
+    """The ids of the people who have at least one tribute."""
     return {
         int(row["person_id"]) for row in conn.execute(
             "SELECT json_extract(params, '$.person_id') AS person_id FROM groups"
@@ -81,20 +187,20 @@ def tribute_people(conn: sqlite3.Connection, owner_id: int) -> set[int]:
 
 def tribute_candidates(conn: sqlite3.Connection, owner_id: int) -> list[PersonPhotos]:
     """Each person a tribute can be made for: a face in at least MIN_TRIBUTE_PHOTOS
-    captioned photos and no tribute yet, with the number of those photos, by name."""
-    taken = tribute_people(conn, owner_id)
+    captioned photos, with the number of those photos, by name. A person may have several
+    tributes (§11)."""
     rows = conn.execute(
         "SELECT pe.id AS id, pe.name AS name, COUNT(DISTINCT p.id) AS photos"
         " FROM people pe"
         " JOIN face_groups g ON g.person_id = pe.id AND g.owner_id = pe.owner_id"
         " JOIN faces f ON f.group_id = g.id"
         " JOIN photos p ON p.id = f.photo_id AND p.owner_id = pe.owner_id"
-        " WHERE pe.owner_id = ? AND p.caption IS NOT NULL"
+        " WHERE pe.owner_id = ? AND p.caption IS NOT NULL AND p.duplicate_of IS NULL"
         " GROUP BY pe.id, pe.name HAVING COUNT(DISTINCT p.id) >= ?",
         (owner_id, MIN_TRIBUTE_PHOTOS),
     ).fetchall()
     found = [PersonPhotos(id=row["id"], name=row["name"], photos=row["photos"])
-             for row in rows if row["id"] not in taken]
+             for row in rows]
     # Python, not COLLATE NOCASE: SQLite folds ASCII only, and names are often Cyrillic.
     return sorted(found, key=lambda person: (person.name.casefold(), person.id))
 
@@ -110,19 +216,28 @@ def compose_tribute(
     signature: str,
     progress: Callable[[str, int], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    prompt: str = "",
 ) -> Memory | None:
-    """Write the tribute about `person` from `photo_ids`.
+    """Write the tribute about `person` from `photo_ids`, led by the owner's `prompt` (the
+    story to tell) when there is one.
 
     `progress(stage, percent)` reports each step; `cancelled()` is checked between the
     model calls. None when the job was cancelled or no usable tribute came back."""
     candidates = list(photo_ids)
+    story = normalised(prompt)
     if progress is not None:
         progress(WRITING, 20)
+    # The FILM NAME, never the surname: friends at a party do not toast a surname (§11).
+    hero = film_name(person.name, person.nickname)
+    system = (_PROMPT_ME if person.relation is Relation.ME else _PROMPT).format(name=hero)
+    lead = f"The hero: {hero}\n"
+    if story:
+        system += _STORY_RULE
+        lead += f"The story to tell: {story}\n"
     messages: list[ChatMessage] = [
-        {"role": "system", "content": _PROMPT.format(name=person.name)},
-        {"role": "user", "content": f"The hero: {person.name}\n"
-                                    + _summarise(conn, owner_id, candidates,
-                                                 limit=MAX_TRIBUTE_PHOTOS)},
+        {"role": "system", "content": system},
+        {"role": "user", "content": lead + _summarise(conn, owner_id, candidates,
+                                                      limit=MAX_TRIBUTE_PHOTOS)},
     ]
     turn = _complete(client, model, messages, force_answer=True)
     if cancelled is not None and cancelled():
@@ -135,8 +250,8 @@ def compose_tribute(
         logger.warning("tribute for person %s: no usable answer; reply=%s", person.id,
                        json.dumps(turn, ensure_ascii=False))
         return None
-    if person.name.casefold() not in title.casefold():
-        title = f"{person.name}: {title}"
+    if hero.casefold() not in title.casefold():
+        title = f"{hero}: {title}"
     dropped = set(turn.get("drop_photo_ids") or [])
     kept = [pid for pid in candidates if pid not in dropped]
     if len(kept) < MIN_TRIBUTE_PHOTOS:
@@ -154,4 +269,4 @@ def compose_tribute(
             texts[language] = text
     return Memory(title, description, _ordered(turn.get("order"), kept), signature,
                   kind=TRIBUTE_KIND, texts=texts, person_id=person.id,
-                  person_name=person.name)
+                  person_name=person.name, prompt=story)

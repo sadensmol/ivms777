@@ -41,8 +41,6 @@ PROFILE_DEFAULTS: dict[Profile, dict[str, object]] = {
         "inference_base_url": "http://localhost:8088/v1",
         "ram_budget_mb": 24000,
         "models_base_url": "http://localhost:9100",
-        # `make player` runs cloudflared on the host with its metrics here (§11.4).
-        "tunnel_metrics_url": "http://localhost:20250",
         "gpu_concurrency": 3,
         "llm_managed": False,
         "llm_idle_ttl_s": None,
@@ -151,6 +149,8 @@ class Settings(BaseSettings):
     # a named Cloudflare tunnel; unset, the address is the quick tunnel's.
     player_public_url: str | None = None
     # cloudflared's local metrics address, where `/quicktunnel` names the quick tunnel.
+    # jetson/cloud: the compose service (PROFILE_DEFAULTS). mac: `make up` sets it to the
+    # `make player` tunnel, so a process started elsewhere (a test) never asks a live one.
     tunnel_metrics_url: str | None = None
     # The key that signs share links; unset, `share_secret_path` holds it.
     share_secret: str | None = None
@@ -185,6 +185,19 @@ class Settings(BaseSettings):
     # is actually worth (`scripts/caption_ablation.py`): if it earns nothing, the
     # nomic text embedder can be dropped from the resident set entirely (§8.1).
     similar_use_captions: bool = True
+
+    # Near-duplicate stacks (§6.3): the lowest image cosine and the longest capture-time gap
+    # at which two photos join one stack. 0.92 is the film's "unmistakably alike" bar.
+    stack_min_cosine: float = Field(default=0.92, ge=0.5, le=1.0)
+    stack_max_gap_seconds: float = Field(default=60.0, gt=0.0, le=3600.0)
+
+    # Near-duplicates (§6.1). Two photos are near-duplicates when their 64-bit perceptual
+    # hashes differ in at most `duplicate_phash_max` bits and, when both are embedded, their
+    # image cosine is at least `duplicate_image_min`. The burst pair of TECH-73 differs in 2
+    # bits; a mirrored frame lands at ~32, the random-pair level. The cosine bar sits well
+    # above the similar-strip gate (0.80, the top 4% of pairs) so it confirms the same scene.
+    duplicate_phash_max: int = Field(default=10, ge=0, le=64)
+    duplicate_image_min: float = Field(default=0.90, ge=0.0, le=1.0)
 
     # Face groups (§6, §8). The lowest cosine similarity at which a new face joins a
     # group; None means the face model's declared `match_threshold` (`models/catalog.py`).
@@ -337,6 +350,12 @@ class Settings(BaseSettings):
         content-addressed. Never walked by the film's audio prune: only the voice
         deletion drain removes a file here."""
         return self.data_dir / "voices"
+
+    @property
+    def videos_dir(self) -> Path:
+        """Generated videos and their posters (§6, §11.2) — library items the app made,
+        content-addressed. Never a source folder."""
+        return self.data_dir / "videos"
 
     def embed_model_key(self, conn=None) -> str:
         """The name to record against a vector this process produces — the catalog

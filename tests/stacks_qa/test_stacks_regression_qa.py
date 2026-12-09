@@ -1,0 +1,136 @@
+"""Regression tests of the stacks change (TECH-64) beyond the acceptance tests: a cancel at
+the save step keeps the stored stacks, removing a cover keeps a valid cover, and another
+owner's stack never opens or changes."""
+
+from fastapi.testclient import TestClient
+
+from db.connection import connect
+from ingest.stacks import (
+    StackOutcome,
+    StackParams,
+    get_stack,
+    list_stacks,
+    remove_from_stack,
+    request_cancel,
+    run_stacking,
+    stack_membership,
+)
+from tests.stacks_qa.support import (
+    OTHER_OWNER,
+    OWNER,
+    add_indexed_photo,
+    seed_stack,
+    shot,
+    stack_sets,
+    unit_vector,
+)
+from web.app import create_app
+
+PARAMS = StackParams(min_cosine=0.92, max_gap_seconds=60.0)
+SAVING_STAGE = "Saving stacks"
+
+
+def _tag_sharp(conn, photo_id: int, score: float) -> None:
+    conn.execute("INSERT OR IGNORE INTO tags(dimension, label) VALUES ('quality', 'sharp')")
+    tag_id = conn.execute(
+        "SELECT id FROM tags WHERE dimension = 'quality' AND label = 'sharp'"
+    ).fetchone()["id"]
+    conn.execute(
+        "INSERT INTO photo_tags(photo_id, tag_id, score, source) VALUES (?, ?, ?, 'pixel')",
+        (photo_id, tag_id, score),
+    )
+
+
+def test_a_cancel_at_the_save_step_keeps_the_stored_stacks(settings, conn):
+    for photo_id in (1, 2):
+        add_indexed_photo(conn, photo_id, vector=unit_vector(0), shot_at=shot(5 * photo_id))
+    assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+    add_indexed_photo(conn, 3, vector=unit_vector(0), shot_at=shot(15))
+    app_conn = connect(settings.db_path)
+    cancelled: list[bool] = []
+
+    def cancel_when_saving_starts(statement: str) -> None:
+        if not cancelled and SAVING_STAGE in statement:
+            cancelled.append(True)
+            request_cancel(app_conn, OWNER)
+
+    conn.set_trace_callback(cancel_when_saving_starts)
+    try:
+        outcome = run_stacking(conn, OWNER, PARAMS)
+    finally:
+        conn.set_trace_callback(None)
+        app_conn.close()
+
+    assert cancelled == [True]
+    assert outcome == StackOutcome.CANCELLED
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
+
+
+def test_removing_the_cover_makes_the_sharpest_remaining_photo_the_cover(conn):
+    for photo_id in (1, 2, 3):
+        add_indexed_photo(conn, photo_id, vector=unit_vector(0), shot_at=shot(5 * photo_id))
+    _tag_sharp(conn, 2, 0.2)
+    _tag_sharp(conn, 3, 0.8)
+    stack_id = seed_stack(conn, cover_id=1, photo_ids=(1, 2, 3))
+
+    remove_from_stack(conn, OWNER, 1)
+
+    stack = get_stack(conn, OWNER, stack_id)
+    assert stack is not None
+    assert (stack.cover_id, stack.photo_ids) == (3, (3, 2))
+    assert 1 not in stack_membership(conn, OWNER)
+
+
+def _two_owners(settings):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(settings)
+    conn = app.state.context.conn
+    add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+    for photo_id in (7, 8):
+        add_indexed_photo(conn, photo_id, vector=unit_vector(0), shot_at=shot(photo_id),
+                          owner_id=OTHER_OWNER)
+    other_stack = seed_stack(conn, cover_id=7, photo_ids=(7, 8), owner_id=OTHER_OWNER)
+    return app, conn, other_stack
+
+
+def test_another_owners_stack_shows_none_of_its_photos_on_the_photo_page(settings):
+    app, _, other_stack = _two_owners(settings)
+
+    with TestClient(app) as client:
+        body = client.get(f"/photo/1?ctx=stack:{other_stack}").text
+
+    for photo_id in (7, 8):
+        assert f'src="/thumb/{photo_id}"' not in body
+        assert f'href="/photo/{photo_id}' not in body
+
+
+def test_a_stale_stack_link_opens_the_photo_as_a_library_leaf_without_a_collage(settings):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for photo_id in (1, 2, 3):
+        add_indexed_photo(conn, photo_id, vector=unit_vector(0), shot_at=shot(5 * photo_id))
+    stale_stack = seed_stack(conn, cover_id=1, photo_ids=(1, 2))
+    conn.execute("DELETE FROM stacks WHERE id = ?", (stale_stack,))
+
+    with TestClient(app) as client:
+        body = client.get(f"/photo/1?ctx=stack:{stale_stack}").text
+        library_leaf = client.get("/photo/1?ctx=library").text
+
+    assert "In</span> <strong>Library</strong>" in body
+    assert 'class="collection-collage"' not in library_leaf
+    assert 'class="collection-collage"' not in body
+
+
+def test_remove_from_another_owners_stack_is_refused(settings):
+    app, conn, other_stack = _two_owners(settings)
+
+    with TestClient(app) as client:
+        response = client.post(f"/stacks/{other_stack}/remove", data={"photo_id": "8"})
+
+    assert response.status_code == 404
+    assert conn.execute(
+        "SELECT stack_choice FROM photos WHERE id = 8"
+    ).fetchone()["stack_choice"] is None
+    other = get_stack(conn, OTHER_OWNER, other_stack)
+    assert other is not None and other.photo_ids == (7, 8)
