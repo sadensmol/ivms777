@@ -158,6 +158,27 @@ needs no browser: you can close the page while it runs.
 - The Jetson has no video model (it does not fit the 8 GB board), so its film page
   says so instead of offering the button.
 
+## Share a link on the internet
+
+A share link (Organize → **Share…**, design §3.2) opens on this device's own address,
+so it works only on your network. The **player** (design §11.4) is a small, separate app
+that serves the same shared pages to the internet through a Cloudflare tunnel, while
+the app, the worker and the models may be stopped. When the player runs, **Share…** and
+**Shared links** give a link that starts with the player's public address. A link can
+also ask for a login and a password, which you set in **Share…**.
+
+- **Mac (testing):** `brew install cloudflared`, then `make player`. It starts the player
+  and a Cloudflare *quick tunnel* in the background and prints the public address. The
+  links work while it runs; `make player-stop` stops both, and the links stop working.
+- **Jetson / cloud (always live):** `make run-jetson` starts the `player` and
+  `cloudflared` services with the stack; they restart unless you stop them.
+- A quick tunnel gets a **new address every time it restarts**, and links sent before
+  stop working. For links that last, use a named tunnel: set `CLOUDFLARED_TUNNEL_TOKEN`
+  (for `make player` / `make run-jetson`) and `IVMS777_PLAYER_PUBLIC_URL` (its address,
+  for `make up` / `make run-jetson`). In the Cloudflare dashboard, point the tunnel's
+  public hostname (ingress) at the player: `http://player:8001` on Jetson / cloud,
+  `http://127.0.0.1:8001` on a Mac.
+
 ## Run on a Jetson Orin Nano (8 GB)
 
 Fully containerised — the NVIDIA container runtime hands the Orin iGPU to

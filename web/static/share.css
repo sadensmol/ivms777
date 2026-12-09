@@ -60,3 +60,10 @@
 .share-pager { display: flex; justify-content: space-between; padding: 0.5rem 1rem 1rem; }
 .share-prev, .share-next { color: #fff; font-size: 2.2rem; text-decoration: none; padding: 0 1rem; }
 .share-next { margin-left: auto; }
+
+/* The login form of a link with a password (design §11.4). */
+.share-lock { max-width: 24rem; }
+.share-lock form { display: flex; flex-direction: column; gap: 0.75rem; }
+.share-lock label { display: flex; flex-direction: column; gap: 0.25rem; }
+.share-lock input { font: inherit; padding: 0.4rem 0.5rem; }
+.share-refused { color: #f99; }

@@ -522,6 +522,9 @@ CREATE TABLE IF NOT EXISTS share_links (
   show_names  INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL,
   expires_at  TEXT,                                -- UTC; the first instant the link no longer works
+  -- An optional login and the scrypt hash of its password (design §11.4): both or neither.
+  login         TEXT COLLATE NOCASE,
+  password_hash TEXT,
   CHECK ((kind = 'memory') = (group_id IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS share_links_owner ON share_links(owner_id, id);

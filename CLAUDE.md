@@ -1,5 +1,7 @@
 # ivms777 — project instructions
 
+@AGENTS.md
+
 ## docs/design.md is the source of truth
 
 `docs/design.md` describes the **current** state of the app, not a historical

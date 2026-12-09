@@ -1037,5 +1037,13 @@
  "The story is longer than this app allows: {length} characters, at most {limit}.": "История длиннее, чем позволяет приложение: {length} символов, а можно не больше {limit}.",
  "Name in films": "Имя в фильмах",
  "A nickname can have at most {limit} characters.": "Прозвище может содержать не больше {limit} символов.",
- "❚❚ Pause": "❚❚ Пауза"
+ "❚❚ Pause": "❚❚ Пауза",
+ "A link with a login needs a password too.": "Для ссылки с логином нужен и пароль.",
+ "A link with a password needs a login too.": "Для ссылки с паролем нужен и логин.",
+ "This link is protected. Enter the login and password you were given.": "Ссылка защищена. Введите логин и пароль, которые вам дали.",
+ "That login and password do not open this link.": "Этот логин и пароль не открывают ссылку.",
+ "Open": "Открыть",
+ "Login (optional)": "Логин (необязательно)",
+ "Password (optional)": "Пароль (необязательно)",
+ "with a login and password": "с логином и паролем"
 }

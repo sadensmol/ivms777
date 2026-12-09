@@ -913,8 +913,12 @@ and Esc/backdrop/× just closes it.
   in the Organize head. One row per active link: the target title, the kind (memory or
   album), the expiry (never, or the last valid date, `YYYY-MM-DD`), the link URL in a
   read-only field, and **Revoke** (`hx-post="/shares/<id>/revoke"`, answered with the
-  rows in place). Every Organize card has a closed **Share…** block — expiry date, **Show
-  people's names** (unchecked), **Create link** — an htmx POST to `/shares` with the
+  rows in place); a row with a password says "with a login and password" beside its expiry.
+  While the player (design §11.4) is reachable, every link reads
+  `<public address>/s/<JWT>`, else this app's `/s/<token>`. Every Organize card has a
+  closed **Share…** block — expiry date, **Show people's names** (unchecked), an optional
+  **Login** and **Password** (set together, refused with the reason otherwise), **Create
+  link** — an htmx POST to `/shares` with the
   album's `fingerprint` (title + photo ids), that shows the linked title and the new URL,
   or the refusal's reason (409 when the album changed since the page loaded), under the
   form.
@@ -923,7 +927,10 @@ and Esc/backdrop/× just closes it.
   ready language) that opens the film player over the page, then the photo grid.
   `/s/<token>/photo/<id>` is the leaf: the link title and `N / M`, the detail preview,
   ‹ / › (`location.replace`) and × (`history.back()`, fallback `/s/<token>`), Esc closes
-  (`share.js`). No nav, no notes, no narration panel, no download.
+  (`share.js`). No nav, no notes, no narration panel, no download. A link with a password
+  shows a login form first (`share_locked.html`: Login, Password, **Open**; the title
+  hidden); a wrong pair shows one refusal for both. The separate **player** serves these
+  same pages to the internet, with a JWT in place of `<token>` (design §11.4).
 
 ## Nav order
 

@@ -28,6 +28,9 @@ services:
     environment:
       IVMS777_PROFILE: cloud
     depends_on: [models]
+  player:
+    environment:
+      IVMS777_PROFILE: cloud
 
   # SigLIP runs in-process with embed_device=cuda, so the `models` service
   # needs the GPU reservation — not just the vLLM inference container. Its HF

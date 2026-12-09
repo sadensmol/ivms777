@@ -1,0 +1,28 @@
+{# A share link with a login and a password (design §3.2, §11.4): the form it answers with
+   until this browser unlocks it. The link's title stays hidden until then; a wrong login
+   and a wrong password read the same. No address outside /s/<token> and /static/. #}
+<!doctype html>
+<html lang="{{ ui_language }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="referrer" content="same-origin">
+    <title>{{ t("Shared memory") if kind == "memory" else t("Shared album") }}</title>
+    <link rel="stylesheet" href="/static/share.css?v={{ static_v('share.css') }}">
+  </head>
+  <body class="share-body">
+    <main class="share share-lock">
+      <form method="post" action="/s/{{ token }}/unlock">
+        <p>{{ t("This link is protected. Enter the login and password you were given.") }}</p>
+        {% if refused %}
+          <p class="share-refused" role="alert">{{ t("That login and password do not open this link.") }}</p>
+        {% endif %}
+        <label>{{ t("Login") }} <input name="login" autocomplete="username" required></label>
+        <label>{{ t("Password") }} <input name="password" type="password"
+                                          autocomplete="current-password" required></label>
+        <button class="share-play" type="submit">{{ t("Open") }}</button>
+      </form>
+    </main>
+  </body>
+</html>

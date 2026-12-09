@@ -30,7 +30,9 @@ API.
 ## 2. Non-goals (v1)
 
 - Per-user quotas, an admin role, password change or reset, account deletion and
-  login rate limits (§3.2). HTTPS (the app stays on plain HTTP on the LAN, §3.2b).
+  login rate limits (§3.2), and a rate limit on a share link's password form
+  (§11.4). HTTPS for the app (it stays on plain HTTP on the LAN, §3.2b); only the
+  player of share links is reached over HTTPS, through the Cloudflare tunnel (§11.4).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
 - Cloud model APIs of any kind.
@@ -236,6 +238,11 @@ pinned entry at its Hub commit. A failed download stops `make run-jetson` with e
 failed model and its reason, as `make up` does. `make run-jetson` pre-fetches nothing
 else (`docs/models.md` "Model download").
 
+**The share-link player runs on every profile** (§11.4): on `mac` as two background host
+processes while you test (`make player`: the player and cloudflared; `make player-stop`
+ends them), on `jetson` and `cloud` as the always-on `player` and `cloudflared` compose
+services. Neither needs a GPU or a model.
+
 ### 3.2 Multi-tenancy
 
 The app has **accounts**: a login and a password, kept in the same SQLite file
@@ -371,8 +378,19 @@ exactly its own pages and nothing else of the app.
   `Referrer-Policy: same-origin` and `X-Robots-Tag: noindex`: the token never goes to
   another site, and the photo leaf can still tell that it was opened from its grid, so
   close runs `history.back()` (§13.1).
-- **Limits.** Anyone who has the URL can view until it expires or is revoked; there is
-  no password and no view count. A deploy behind a password **proxy** must let `/s/`
+- **A login and a password**, optional, set together on the **Share…** block: login 3–32
+  letters, digits, `.`, `_` or `-`; password at least 8 characters (scrypt hash, like an
+  account's). They belong to the link, not to an account. Until a browser unlocks it,
+  the link's pages answer a login form (`share_locked.html`, the title hidden) and its
+  images, timeline and audio **401**; `POST /s/<token>/unlock` with the right pair sets
+  an unlock cookie for this link only (a signed JWT, path `/s/<token>`, HttpOnly, 12 h)
+  and goes back to the page; a wrong login and a wrong password get one and the same
+  refusal (401). This holds on the LAN app and on the player alike (§11.4).
+- **On the internet.** The same pages are served by the separate **player** (§11.4)
+  through a Cloudflare tunnel. There a link is named by a signed JWT, not by its stored
+  token; while the player is reachable, **Share…** and `/shares` copy that address.
+- **Limits.** Anyone who has the URL (and the password, when the link has one) can view
+  until it expires or is revoked; there is no view count. A deploy behind a password **proxy** must let `/s/`
   and `/static/` through, or a viewer cannot open the link. Expiry is in UTC, not the
   owner's zone.
 - **Accounts.** A link belongs to the account that made it (`owner_id`): Share links only
@@ -838,7 +856,11 @@ flowchart TB
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
         store[("Storage<br/>originals + thumbnails + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)<br/>generated videos + their posters (data_dir/videos)")]
         bakecheck["scripts/voice_bake_check.py · manual CLI<br/>bakes one saved voice and judges it blind<br/>reads the database READ-ONLY · the adapter stays in its output folder"]
+        player["player · FastAPI, its OWN process (§11.4)<br/>the share-link pages /s/JWT on the internet: grid · photo · film · login form<br/>database READ-ONLY · writes nothing · runs without app/worker/models<br/>NO models, NO torch · no host port"]
+        cloudflared["cloudflared · Cloudflare tunnel (§11.4)<br/>quick tunnel by default · named tunnel by token<br/>metrics /quicktunnel names the public address"]
     end
+
+    viewer["A viewer's browser on the internet<br/>no ivms777 account"]
 
     disk -.->|user selects| browser
     browser -->|"upload: probe hashes + send new bytes"| app
@@ -850,6 +872,11 @@ flowchart TB
     browser -->|"Make video · Library → Generated videos: play and download the MP4 (§11.2)"| app
     browser -->|"Organize → confirm → download ivms777-plan.json"| app
     sync -->|"verify: GET /api/plan"| app
+    app -->|"the player's public address: GET /quicktunnel (§11.4)"| cloudflared
+    viewer -->|"HTTPS: open the link /s/JWT"| cloudflared
+    cloudflared -->|"forward"| player
+    player -->|"read-only: share_links · the memory · its films · its photos"| db
+    player -->|"read WAVs + detail thumbnails"| store
     disk -.->|"you save the plan into the folder"| sync
     sync -->|"apply / undo — the ONLY writer to disk"| disk
 
@@ -896,6 +923,11 @@ never the CPU (§3.1) — and captioning is the same OpenAI `/v1` call to
 `llama-server` on both (host on mac, container on jetson). The service picks these
 from config; `app`/`worker` and the whole request flow are identical across
 platforms.
+
+`player` and `cloudflared` serve the share links (§3.2) to the internet (§11.4). The
+player is its own process over the same database (read-only) and data folder, so a link
+opens while `app`, `worker` and `models` are down. `app` keeps serving the same pages on
+the LAN.
 
 `ivms777-sync` is not part of the deployment. It executes a plan document the
 browser downloaded — `apply` needs no network at all, and only `verify` calls
@@ -1590,7 +1622,9 @@ stored voice model.
   `album`), `group_id` = the memory of a memory link (`ON DELETE CASCADE`, NULL for an
   album), `title` and `description` = the album's snapshot (empty for a memory, which
   is read live), `show_names`, `created_at` and `expires_at` (UTC, the instant after
-  the last valid day; NULL = never). Revoke deletes the row. `share_link_photos` holds
+  the last valid day; NULL = never), and an optional `login` (case-blind) with the scrypt
+  `password_hash` of the link's password (both set or both NULL, §11.4; added in place to
+  an older table). Revoke deletes the row. `share_link_photos` holds
   an album link's photos in order (`rank`); both ids cascade, so a photo deleted from
   the library drops out of the link. Ids use `AUTOINCREMENT`.
 
@@ -4211,6 +4245,62 @@ pipeline ignores.
 Directions **outrank the pipeline's own judgement**: they are the one thing in the whole
 prompt that is not a guess.
 
+### 11.4 Share links on the internet — the player
+
+A share link (§3.2) is served by `app`, and `app` lives on the LAN. To open a link from
+anywhere, a small, separate **player** serves the same viewer pages to the internet
+through a Cloudflare tunnel, from the main app's own database — the same `share_links`
+rows, the same memory, films and photos. There is one store and one way to make a link
+(the Organize card's **Share…**, `/shares`); the player adds only an address.
+
+**The player** (`player/`) is its own process — `uvicorn player.app:app_factory` — and
+needs neither `app`, `worker` nor `models`: a link opens while they are all down. It
+opens the database **read-only**, writes nothing, runs no migration, holds no model and
+imports no `web.app` (the one-model-process gate scans it). It serves exactly the viewer
+routes of `web/share_viewer.py`, which `app` serves too, so both hosts answer the same
+pages with the same rules: `/s/<token>` (the grid and the film overlay),
+`/s/<token>/photo/<id>`, `/s/<token>/img/<id>`, `/s/<token>/timeline.json`,
+`/s/<token>/audio/<kind>` and `POST /s/<token>/unlock` (§3.2). The people-name rule, the
+404 for every refusal, the login form of a link with a password and the headers
+(`Cache-Control: no-store`, `Referrer-Policy: same-origin`, `X-Robots-Tag: noindex`) are
+that one module's, so nothing differs between the LAN and the internet.
+
+**The token on the internet is a JWT.** On the LAN a link is named by its stored token
+(§3.2). The player accepts only a **JWT** (PyJWT, HS256): `sub` = the link's id in
+`share_links`, `exp` = its expiry when it has one. Decoding pins HS256, so an unsigned
+(`alg: none`) or re-signed token is refused, and the stored token is a 404 there. The
+signing key is `IVMS777_SHARE_SECRET`, else 32 random bytes in
+`data_dir/player/share.key` (mode 0600), written by `app` when it first needs it and
+only read by the player. It is never in the database, so a copy of the database alone
+opens nothing on the internet. The JWT only names the row; **the row decides**: Revoke,
+expiry and a memory delete stop the link at once on both hosts. The same key signs the
+unlock cookie of a link with a password.
+
+**The address a link is copied with.** While the player is reachable, **Share…** and
+`/shares` give `<public address>/s/<JWT>`; otherwise they give the app's own
+`/s/<token>`, as before. The public address is `IVMS777_PLAYER_PUBLIC_URL` when set (a
+named tunnel; compose forwards it to `app`), else the quick tunnel's host that `app`
+reads from cloudflared's metrics, `GET /quicktunnel` (`IVMS777_TUNNEL_METRICS_URL`:
+`http://cloudflared:20250` on jetson and cloud; `make up` sets
+`http://localhost:20250` on mac). No answer within a second means no public address.
+
+**The tunnel.** cloudflared forwards public HTTPS to the player. With no configuration it
+opens a **quick tunnel** — a random `*.trycloudflare.com` address, no Cloudflare account.
+**A quick tunnel gets a new address when it restarts, and every link sent before stops
+working.** An owner with a named tunnel sets `CLOUDFLARED_TUNNEL_TOKEN` and
+`IVMS777_PLAYER_PUBLIC_URL`, and links then survive restarts. The named tunnel's ingress
+(its public hostname, set in Cloudflare) points at the player: `http://player:8001` on
+jetson and cloud, `http://127.0.0.1:8001` on mac.
+
+**Running it.**
+
+- **Testing (mac):** `make player` starts the player on `127.0.0.1:8001` and cloudflared
+  in the background, outside `make up` (logs and pids in `data_dir/player/`). Links work
+  while it runs; `make player-stop` stops both, and the links stop working.
+- **Production (jetson, cloud):** the `player` and `cloudflared` compose services run
+  always (`restart: unless-stopped`). The player publishes no host port; only
+  cloudflared reaches it.
+
 ## 12. Stage 2 — reorganizing your folders on disk
 
 Stage 1 learns what the photos are. Stage 2 acts on it, on the machine that holds
@@ -4559,7 +4649,9 @@ that the six top-level links swap without re-rendering the nav. The routes:
   (`?lang=`, the others offered as links) behind a **▶ Play film** button that opens it
   over the page, and the grid of the link's photos. **`/s/<token>/photo/<id>`** shows one
   of them. Images come from `/s/<token>/img/<id>`, the film from
-  `/s/<token>/timeline.json` and `/s/<token>/audio/<kind>`, each only for this link.
+  `/s/<token>/timeline.json` and `/s/<token>/audio/<kind>`, each only for this link. A
+  link with a password answers a login form first (`POST /s/<token>/unlock`, §3.2). The
+  player serves the same pages to the internet, the token there a JWT (§11.4).
 - **`/chat`** — the persisted conversation with streamed answers and thumbnail
   citations (§10).
 - **Settings (⚙, in the nav beside the resource bar)** — a modal `<dialog>`. It opens
@@ -4807,7 +4899,7 @@ must replace.
 
 The source uses a **flat layout**: each top-level package (`config`, `db`,
 `storage`, `inference`, `embedding`, `ingest`, `organize`, `search`, `albums`,
-`feed`, `audio`, `chat`, `i18n`, `web`) sits at the repo root — no wrapping package
+`feed`, `audio`, `chat`, `i18n`, `web`, `player`) sits at the repo root — no wrapping package
 directory. **The full annotated tree is in
 [`docs/code-layout.md`](code-layout.md).** Three boundaries the architecture leans
 on:
@@ -4826,6 +4918,10 @@ on:
   In `embedding`, `siglip.py`, `text_embedder.py` and `face_model.py` are
   models-service-only too, and exempt from the gate file by file; the import gate
   forbids `onnx` and `onnx2torch` beside torch everywhere else (§4.1).
+- **`player` is the share-link player** (§11.4): its own process over the same
+  database (read-only) and data folder. It serves the viewer routes of
+  `web/share_viewer.py`, which `app` serves on the LAN too, and imports no `web.app` and
+  no model library, so it runs while `app`, `worker` and `models` are down.
 - **`ivms777_sync` is a standalone package** that imports nothing from `ivms777` —
   no database, no Pillow, no models, only the stdlib plus `httpx` — so it installs
   on a user's machine in seconds and runs anywhere Python does.

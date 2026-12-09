@@ -40,6 +40,12 @@ how that design is verified.
   `huggingface_hub` module, `pickle` in place of `torch.save`. No test imports
   `audio/kokoro_voice.py` or `audio/musicgen.py`; those two children run only on a
   machine with the `models` extra.
+- The share-link player (design §11.4) tests offline in `tests/share_qa/`: the player
+  on its own over `share_links` rows (JWT links that do not work, the stored token
+  refused, the password form and unlock, the people-name rule, the headers), the
+  address `/shares` copies against a fake cloudflared `/quicktunnel` server, and a fresh
+  interpreter that proves the player imports no `web.app` and no model library. A real
+  tunnel is checked by hand.
 - `ivms777_sync` tests build a real directory tree in `tmp_path` and run `apply`
   against a plan fixture, then assert the tree matches the plan exactly. Every such
   test also runs `undo` and asserts the tree is byte-identical to how it started.

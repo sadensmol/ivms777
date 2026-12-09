@@ -470,6 +470,8 @@ share_links (
   show_names  INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL,
   expires_at  TEXT,                                -- UTC; the first instant the link no longer works
+  login         TEXT COLLATE NOCASE,               -- optional, with password_hash (design §11.4)
+  password_hash TEXT,                              -- scrypt; both set or both NULL
   CHECK ((kind = 'memory') = (group_id IS NOT NULL))
 );
 CREATE INDEX share_links_owner ON share_links(owner_id, id);

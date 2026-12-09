@@ -18,6 +18,7 @@ dependencies = [
     "reverse-geocoder>=1.5.1",
     "pycountry>=26.2.16",
     "psutil>=7.2.2",
+    "pyjwt>=2.10",
     # The ffmpeg binary that joins a generated video's clips (design §11.2), shipped in
     # the wheel so no image or host needs a system package. Not an AI library.
     "imageio-ffmpeg>=0.6.0",
@@ -94,7 +95,7 @@ allow-direct-references = true
 # Flat layout: the source lives at the repo root (no package folder), so ship
 # each top-level package plus the config module explicitly.
 [tool.hatch.build.targets.wheel]
-only-include = ["config.py", "accounts", "albums", "audio", "captioning", "chat", "db", "embedding", "feed", "i18n", "inference", "ingest", "models", "modelsvc", "organize", "search", "storage", "web"]
+only-include = ["config.py", "accounts", "albums", "audio", "captioning", "chat", "db", "embedding", "feed", "i18n", "inference", "ingest", "models", "modelsvc", "organize", "player", "search", "storage", "web"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

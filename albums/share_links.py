@@ -2,10 +2,12 @@
 
 A memory link follows the stored memory and goes with it; an album link is a snapshot of
 the album's title, description and photos. A link is active while it exists and its
-expiry, when set, is still ahead.
+expiry, when set, is still ahead. A link may ask for a login and a password, and the
+player (design §11.4) names a link by a signed JWT instead of its stored token.
 """
 
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -13,11 +15,20 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
+import jwt
+
+from accounts.passwords import DUMMY_HASH, hash_password, password_matches
+from accounts.store import MIN_PASSWORD_LENGTH
 from albums.base import Album
+from config import Settings
+from i18n import UserMessage
 from ingest.people import people_in_photos
 
 TOKEN_BYTES = 32
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
+_JWT_ALGORITHM = "HS256"
+_SECRET_BYTES = 32
+_LOGIN = re.compile(r"[A-Za-z0-9._-]{3,32}")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -32,6 +43,8 @@ class ShareLink:
     show_names: bool
     created_at: str
     expires_at: str | None
+    login: str | None = None
+    has_password: bool = False
 
     @property
     def last_day(self) -> date | None:
@@ -46,6 +59,8 @@ class ShareLink:
 class LinkOptions:
     expires_on: date | None
     show_names: bool
+    login: str | None = None
+    password: str | None = None
 
 
 class ShareError(Exception):
@@ -60,8 +75,13 @@ class ShareExpiryInPast(ShareError):
     pass
 
 
+class ShareRefused(UserMessage):
+    """The login or the password of a new link is refused; the text says why."""
+
+
 _SELECT = (
     "SELECT l.id, l.owner_id, l.token, l.kind, l.group_id, l.show_names, l.created_at, l.expires_at,"
+    " l.login, l.password_hash IS NOT NULL AS has_password,"
     " CASE WHEN l.kind = 'memory' THEN g.name ELSE l.title END AS title,"
     " CASE WHEN l.kind = 'memory' THEN COALESCE(g.description, '') ELSE l.description END"
     " AS description"
@@ -93,7 +113,23 @@ def _to_link(row: sqlite3.Row) -> ShareLink:
         show_names=bool(row["show_names"]),
         created_at=row["created_at"],
         expires_at=row["expires_at"],
+        login=row["login"],
+        has_password=bool(row["has_password"]),
     )
+
+
+def _check_credentials(options: LinkOptions) -> None:
+    """Refuse a login without a password or the reverse, a login outside its form and a
+    short password, before anything is written."""
+    if options.login is not None and options.password is None:
+        raise ShareRefused("A link with a login needs a password too.")
+    if options.password is not None and options.login is None:
+        raise ShareRefused("A link with a password needs a login too.")
+    if options.login is not None and not _LOGIN.fullmatch(options.login):
+        raise ShareRefused("A login is 3 to 32 letters, digits, dots, dashes or underscores.")
+    if options.password is not None and len(options.password) < MIN_PASSWORD_LENGTH:
+        raise ShareRefused(
+            "The password needs at least {count} characters.", count=MIN_PASSWORD_LENGTH)
 
 
 def _insert(
@@ -102,9 +138,12 @@ def _insert(
 ) -> int:
     cursor = conn.execute(
         "INSERT INTO share_links(owner_id, token, kind, group_id, title, description,"
-        " show_names, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " show_names, created_at, expires_at, login, password_hash)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (owner_id, secrets.token_urlsafe(TOKEN_BYTES), kind, group_id, *texts,
-         int(options.show_names), _stamp(now), _expires_at(options.expires_on, now)),
+         int(options.show_names), _stamp(now), _expires_at(options.expires_on, now),
+         options.login,
+         hash_password(options.password) if options.password is not None else None),
     )
     return int(cursor.lastrowid)
 
@@ -117,7 +156,9 @@ def create_memory_link(
     conn: sqlite3.Connection, owner_id: int, group_id: int, options: LinkOptions, now: datetime
 ) -> ShareLink:
     """A link to the owner's memory `group_id`. Raises ShareTargetNotFound when it is not
-    one, ShareExpiryInPast for an expiry before today (UTC)."""
+    one, ShareExpiryInPast for an expiry before today (UTC), ShareRefused for a bad login
+    or password."""
+    _check_credentials(options)
     found = conn.execute(
         "SELECT 1 FROM groups WHERE id = ? AND owner_id = ? AND kind = 'memory'",
         (group_id, owner_id),
@@ -130,7 +171,9 @@ def create_memory_link(
 def create_album_link(
     conn: sqlite3.Connection, owner_id: int, album: Album, options: LinkOptions, now: datetime
 ) -> ShareLink:
-    """A link to a snapshot of `album`: its title, description and photos as they are now."""
+    """A link to a snapshot of `album`: its title, description and photos as they are now.
+    Raises ShareRefused for a bad login or password, before anything is written."""
+    _check_credentials(options)
     conn.execute("BEGIN IMMEDIATE")
     try:
         link_id = _insert(conn, owner_id, "album", None, (album.title, album.description),
@@ -155,6 +198,75 @@ def active_link(conn: sqlite3.Connection, token: str, now: datetime) -> ShareLin
         (token, _stamp(now)),
     ).fetchone()
     return _to_link(row) if row is not None else None
+
+
+def active_link_by_id(conn: sqlite3.Connection, link_id: int, now: datetime) -> ShareLink | None:
+    """The link `link_id`, or None when it is unknown, revoked or expired."""
+    row = conn.execute(
+        f"{_SELECT} WHERE l.id = ? AND (l.expires_at IS NULL OR l.expires_at > ?)",
+        (link_id, _stamp(now)),
+    ).fetchone()
+    return _to_link(row) if row is not None else None
+
+
+def credentials_match(conn: sqlite3.Connection, link_id: int, login: str, password: str) -> bool:
+    """Whether `login` and `password` open the link. A wrong login costs the same hash as a
+    wrong password, so the time does not tell which one was wrong."""
+    row = conn.execute("SELECT login, password_hash FROM share_links WHERE id = ?",
+                       (link_id,)).fetchone()
+    if row is None or row["password_hash"] is None or row["login"].casefold() != login.casefold():
+        password_matches(password, DUMMY_HASH)
+        return False
+    return password_matches(password, row["password_hash"])
+
+
+def share_secret(settings: Settings, *, create: bool) -> bytes | None:
+    """The key that signs player links and unlock cookies (design §11.4):
+    `IVMS777_SHARE_SECRET`, else the key file. With `create`, a missing key file is written
+    (32 random bytes, mode 0600); without it a missing file is None — the player never
+    writes."""
+    if settings.share_secret:
+        return settings.share_secret.encode("utf-8")
+    path = settings.share_secret_path
+    if path.exists():
+        return path.read_bytes()
+    if not create:
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_name(f"{path.name}.{secrets.token_hex(8)}")
+    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(secrets.token_bytes(_SECRET_BYTES))
+    try:
+        # A link never replaces a key another process wrote first.
+        os.link(draft, path)
+    except FileExistsError:
+        pass
+    finally:
+        draft.unlink()
+    return path.read_bytes()
+
+
+def link_jwt(link: ShareLink, secret: bytes) -> str:
+    """The player's name for `link` (design §11.4): a JWT, HS256, `sub` = the link id and
+    `exp` = its expiry when it has one."""
+    claims: dict[str, object] = {"sub": str(link.id)}
+    if link.expires_at is not None:
+        claims["exp"] = int(datetime.strptime(link.expires_at, _STAMP)
+                            .replace(tzinfo=UTC).timestamp())
+    return jwt.encode(claims, secret, algorithm=_JWT_ALGORITHM)
+
+
+def link_id_from_jwt(token: str, secret: bytes) -> int | None:
+    """The link id a player token names, or None when its signature, algorithm or expiry is
+    wrong."""
+    try:
+        claims = jwt.decode(token, secret, algorithms=[_JWT_ALGORITHM],
+                            options={"require": ["sub"]})
+    except jwt.InvalidTokenError:
+        return None
+    subject = claims["sub"]
+    return int(subject) if isinstance(subject, str) and subject.isdigit() else None
 
 
 def list_active_links(conn: sqlite3.Connection, owner_id: int, now: datetime) -> list[ShareLink]:

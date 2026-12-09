@@ -31,6 +31,9 @@
           <input type="hidden" name="fingerprint" value="{{ album.fingerprint }}">
           <label>{{ t("Expires on (empty: never)") }} <input type="date" name="expires_on"></label>
           <label><input type="checkbox" name="show_names" value="1"> {{ t("Show people's names") }}</label>
+          {# Optional, set together: the viewer enters them before the link opens (§11.4). #}
+          <label>{{ t("Login (optional)") }} <input name="login" autocomplete="off" maxlength="32"></label>
+          <label>{{ t("Password (optional)") }} <input name="password" type="password" autocomplete="new-password"></label>
           <button type="submit">{{ t("Create link") }}</button>
           <p class="album-share-result" aria-live="polite"></p>
         </form>

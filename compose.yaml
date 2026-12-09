@@ -16,6 +16,9 @@ services:
       IVMS777_INLINE_DRAIN: "false"
       # The build every page's update notice compares (§13); `make run-jetson` sets it.
       IVMS777_VERSION: ${IVMS777_VERSION:-}
+      # A named tunnel's public address, the start of every share link (§11.4). Empty:
+      # the app reads the quick tunnel's address from cloudflared's metrics.
+      IVMS777_PLAYER_PUBLIC_URL: ${IVMS777_PLAYER_PUBLIC_URL:-}
     volumes:
       - ivms777-data:/data           # uploads, db, thumbnails — Docker volume only
     ports:
@@ -42,6 +45,32 @@ services:
     volumes:
       - ivms777-data:/data
       - ivms777-models:/root/.cache/huggingface  # SigLIP/caption weights, downloaded once
+
+  # The share-link player (design §11.4): its own process over the same data volume,
+  # read-only on the main app's database. No models dependency, so a link opens while
+  # the rest of the stack is down. Always live. No published port: only cloudflared
+  # reaches it.
+  player:
+    build: .
+    command: ["uv", "run", "--no-sync", "uvicorn", "player.app:app_factory", "--factory",
+              "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      IVMS777_PROFILE: ${IVMS777_PROFILE:-mac}
+      IVMS777_DATA_DIR: /data
+    volumes:
+      - ivms777-data:/data
+    restart: unless-stopped
+
+  # The tunnel that gives the player a public HTTPS address (design §11.4). A quick
+  # tunnel by default; `make run-jetson` with CLOUDFLARED_TUNNEL_TOKEN set runs the named
+  # tunnel instead. The app reads the quick tunnel's address from the metrics port.
+  cloudflared:
+    image: cloudflare/cloudflared:2026.11.2
+    command: "${CLOUDFLARED_COMMAND:-tunnel --no-autoupdate --metrics 0.0.0.0:20250 --url http://player:8001}"
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN:-}
+    depends_on: [player]
+    restart: unless-stopped
 
 volumes:
   ivms777-data:

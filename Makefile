@@ -67,8 +67,13 @@ UPDATE_NOTICE_S      ?= 20
 # The models service's port, for the same reason.
 MODELS_PORT  ?= 9100
 
+# The share-link player (docs/design.md §11.4) and cloudflared's metrics, where the app
+# reads the quick tunnel's address (`make up` passes it as IVMS777_TUNNEL_METRICS_URL).
+PLAYER_PORT     ?= 8001
+TUNNEL_METRICS  ?= localhost:20250
+
 .DEFAULT_GOAL := help
-.PHONY: up models set-maxn-jetson run-jetson stop-jetson clean-jetson test lint llama-mac llama-stop llama-rebuild clean help
+.PHONY: up models player player-stop set-maxn-jetson run-jetson stop-jetson clean-jetson test lint llama-mac llama-stop llama-rebuild clean help
 
 # The models service reloads too (--reload), scoped to the packages it actually
 # imports. Without it, every change to a backend, a slot rule or an audio child needed
@@ -93,6 +98,7 @@ up: llama-mac models ## Ensure host llama-server + weights, then run models + wo
 	 IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
 	 IVMS777_MODELS_BASE_URL="$${IVMS777_MODELS_BASE_URL:-http://localhost:$(MODELS_PORT)}" \
 	 IVMS777_LLM_CTX="$${IVMS777_LLM_CTX:-$(LLAMA_CTX)}" \
+	 IVMS777_TUNNEL_METRICS_URL="$${IVMS777_TUNNEL_METRICS_URL:-http://$(TUNNEL_METRICS)}" \
 	 bash -c 'IVMS777_INFERENCE_BASE_URL="$${IVMS777_INFERENCE_BASE_URL:-http://localhost:$(LLAMA_PORT)/v1}" \
 	   uv run --no-sync uvicorn modelsvc.asgi:app_factory --factory --host 0.0.0.0 --port $(MODELS_PORT) \
 	     --reload --reload-dir modelsvc --reload-dir audio --reload-dir animation --reload-dir models \
@@ -150,6 +156,48 @@ llama-mac: ## Build (if needed) + start the host-native llama-server (Metal) on 
 	  echo "  llama-server ready (context $$STARTED)."; \
 	fi
 
+# The share-link player and its tunnel run in the BACKGROUND, outside `make up`: a
+# shared link must keep playing while the app is stopped (§11.4). Logs and pids live in
+# $DATA_DIR/player. The player reloads on its own packages, like every other process.
+# With CLOUDFLARED_TUNNEL_TOKEN set cloudflared runs that named tunnel (then also set
+# IVMS777_PLAYER_PUBLIC_URL for `make up`); without it, a quick tunnel.
+player: ## Start the share-link player + cloudflared in the background (§11.4); stop with `make player-stop`
+	@command -v cloudflared >/dev/null || { echo "  cloudflared not found — run: brew install cloudflared"; exit 1; }
+	@dir="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}/player"; mkdir -p "$$dir"; \
+	 if [ -f "$$dir/player.pid" ] && kill -0 "$$(cat "$$dir/player.pid")" 2>/dev/null; then \
+	   echo "  player     : already running"; \
+	 else \
+	   IVMS777_PROFILE="$${IVMS777_PROFILE:-mac}" \
+	   IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
+	   nohup uv run --no-sync uvicorn player.app:app_factory --factory --host 127.0.0.1 --port $(PLAYER_PORT) \
+	     --reload --reload-dir player --reload-dir web --reload-dir feed --reload-dir albums \
+	     --reload-dir db --reload-dir storage --reload-dir i18n > "$$dir/player.log" 2>&1 & echo $$! > "$$dir/player.pid"; \
+	   echo "  player     : http://127.0.0.1:$(PLAYER_PORT) (log $$dir/player.log)"; \
+	 fi; \
+	 if [ -f "$$dir/cloudflared.pid" ] && kill -0 "$$(cat "$$dir/cloudflared.pid")" 2>/dev/null; then \
+	   echo "  cloudflared: already running"; \
+	 elif [ -n "$$CLOUDFLARED_TUNNEL_TOKEN" ]; then \
+	   TUNNEL_TOKEN="$$CLOUDFLARED_TUNNEL_TOKEN" nohup cloudflared tunnel --no-autoupdate --metrics $(TUNNEL_METRICS) run \
+	     > "$$dir/cloudflared.log" 2>&1 & echo $$! > "$$dir/cloudflared.pid"; \
+	   echo "  cloudflared: named tunnel (log $$dir/cloudflared.log)"; \
+	 else \
+	   nohup cloudflared tunnel --no-autoupdate --metrics $(TUNNEL_METRICS) --url http://127.0.0.1:$(PLAYER_PORT) \
+	     > "$$dir/cloudflared.log" 2>&1 & echo $$! > "$$dir/cloudflared.pid"; \
+	   for i in $$(seq 1 30); do \
+	     host=$$(curl -sf http://$(TUNNEL_METRICS)/quicktunnel | sed -n 's/.*"hostname":"\([^"]*\)".*/\1/p'); \
+	     [ -n "$$host" ] && break; sleep 1; done; \
+	   echo "  cloudflared: quick tunnel https://$${host:-<not up yet, see $$dir/cloudflared.log>}"; \
+	   echo "               a quick tunnel gets a NEW address when it restarts: links sent before stop working"; \
+	 fi
+
+player-stop: ## Stop the share-link player and cloudflared started by `make player`
+	@dir="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}/player"; \
+	 for name in player cloudflared; do \
+	   if [ -f "$$dir/$$name.pid" ] && kill "$$(cat "$$dir/$$name.pid")" 2>/dev/null; then \
+	     echo "  $$name stopped."; else echo "  no $$name running."; fi; \
+	   rm -f "$$dir/$$name.pid"; \
+	 done
+
 llama-stop: ## Stop the host-native llama-server started by `make llama-mac`
 	@pkill -f "llama-server .*--port $(LLAMA_PORT)" && echo "  llama-server stopped." || echo "  no llama-server running on :$(LLAMA_PORT)."
 
@@ -205,9 +253,11 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	    && sleep $(UPDATE_NOTICE_S) \
 	    || echo "  notice     : not posted (the running app is older than the notice command)"; \
 	 fi
+	@# A named tunnel when its token is set; otherwise compose's default, a quick tunnel (§11.4).
 	@IVMS777_CAPTION_MODEL="$(JETSON_CAPTION_MODEL)" \
 	 IVMS777_PLANNER_MODEL="$(JETSON_PLANNER_MODEL)" \
 	 IVMS777_VERSION="$(JETSON_VERSION)" \
+	 CLOUDFLARED_COMMAND="$$( [ -n "$$CLOUDFLARED_TUNNEL_TOKEN" ] && echo 'tunnel --no-autoupdate --metrics 0.0.0.0:20250 run' )" \
 	 docker compose $(JETSON_COMPOSE) up -d
 	@echo "  waiting for the models service (first build compiles cu132 llama.cpp — slow once, then cached)…"
 	@for i in $$(seq 1 120); do \
@@ -226,7 +276,8 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	 echo "  ivms777 (jetson) up."; \
 	 echo "    on this Jetson : http://localhost:8000"; \
 	 echo "    from your Mac  : http://$${ip:-<jetson-ip>}:8000   (or http://$$(hostname).local:8000)"; \
-	 echo "    logs           : docker compose $(JETSON_COMPOSE) logs -f worker"
+	 echo "    logs           : docker compose $(JETSON_COMPOSE) logs -f worker"; \
+	 echo "    shared films   : the player + cloudflared run as services; a film's Share panel shows the link address (§11.4)"
 
 stop-jetson: ## Run ON THE JETSON: stop the containerised stack (data + models kept)
 	docker compose $(JETSON_COMPOSE) down
