@@ -145,8 +145,8 @@ class CountingStorage:
 
 
 def test_tables_exist_after_migrate(conn):
-    assert SCHEMA_VERSION == 16
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+    assert SCHEMA_VERSION >= 16
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"saved_voices", "voice_examples", "voice_conditionings", "memory_narrators",
             "voice_deletions", "voice_file_deletions"} <= names
@@ -842,7 +842,7 @@ def seed_preview(conn, store, example_id, audio=TEST_AUDIO) -> str:
 
 
 def test_phase4_tables_exist_after_migrate(conn):
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION >= 16
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"voice_film_examples", "voice_previews"} <= names
 
@@ -1006,7 +1006,7 @@ def store_voice_test(conn, store, voice_id, prompt, audio=TEST_AUDIO, *, text_ki
 
 
 def test_slice_b_tables_and_columns_exist_after_migrate(conn):
-    assert SCHEMA_VERSION == 16
+    assert SCHEMA_VERSION >= 16
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"voice_bake_runs", "voice_models", "voice_model_takes", "voice_tests"} <= names
     assert {"language", "seconds", "fingerprint"} <= columns(conn, "voice_model_takes")

@@ -58,6 +58,16 @@ class FaceImageRefused(ValueError):
     reason."""
 
 
+class VideoNotOffered(RuntimeError):
+    """No video model runs on this profile (`catalog.video_model_for`, §11.2). The HTTP
+    layer answers 503."""
+
+
+class VideoInputRefused(ValueError):
+    """An image or a clip request the video model cannot take. The HTTP layer answers
+    422 with the reason."""
+
+
 class ModelBackend(Protocol):
     def embed_image(self, images: list[bytes]) -> list[list[float]]:
         """SigLIP image embeddings (ingest `embed`, "similar")."""
@@ -164,6 +174,11 @@ class ModelBackend(Protocol):
         backend can say."""
         ...
 
+    def text_tokens(self, text: str) -> int | None:
+        """How many tokens `text` is, counted by the text server's tokenizer (design
+        §5.1, §11.1). `None` when no text backend can say."""
+        ...
+
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         """Text embeddings over the text-generation model — caption-meaning
         vectors (§9) and any other caller of `InferenceClient.embed`."""
@@ -261,6 +276,17 @@ class ModelBackend(Protocol):
         model, revision, elapsed_s}`; every vector is L2-normalised and has the entry's
         `dim` values. Raises `FaceNotOffered` (no face model on this profile) or
         `FaceImageRefused` (an image it cannot read).
+        """
+        ...
+
+    def video_clip(self, image: bytes, prompt: str, seconds: float,
+                   seed: int | None = None) -> dict:
+        """One short clip that animates one image, steered by `prompt` (design §5.1
+        `/video/clip`, §11.2).
+
+        Returns `{video: bytes (MP4), last_frame: bytes (PNG), seconds, fps, width,
+        height, model}`. The clip keeps the image's orientation. Raises
+        `VideoNotOffered` (no video model on this profile) or `VideoInputRefused`.
         """
         ...
 

@@ -1,0 +1,23 @@
+{# The active share links of `/shares` (design §3.2, §13). Revoke answers with these rows,
+   swapped in place: no navigation, no history entry. #}
+{% if rows %}
+  <table class="share-table">
+    <thead>
+      <tr><th>{{ t("Shared item") }}</th><th>{{ t("Kind") }}</th><th>{{ t("Expires") }}</th><th>{{ t("Link") }}</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+        <tr>
+          <td>{{ row.link.title }}</td>
+          <td>{{ t("Memory") if row.link.kind == "memory" else t("Album") }}</td>
+          <td>{{ row.link.last_day.isoformat() if row.link.last_day else t("never") }}{% if row.link.has_password %} · {{ t("with a login and password") }}{% endif %}</td>
+          <td><input class="share-url" type="text" readonly value="{{ row.url }}" aria-label="{{ t("Link") }}"></td>
+          <td><button type="button" hx-post="/shares/{{ row.link.id }}/revoke" hx-target="#share-rows" hx-swap="innerHTML"
+                      hx-confirm="{{ t("Revoke this link? It stops working at once.") }}">{{ t("Revoke") }}</button></td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% else %}
+  <p class="muted">{{ t("No shared links yet. Make one with Share… on an Organize card.") }}</p>
+{% endif %}

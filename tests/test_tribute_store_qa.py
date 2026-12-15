@@ -1,5 +1,8 @@
 """TECH-67: a tribute is stored beside the memories (AC6), survives a memory rebuild
-(AC8) and is retold as a tribute (AC11) — design §6, §11."""
+(AC8) and is retold as a tribute (AC11); TECH-89 AC10: a retold tribute keeps its own photos and
+its story — design §6, §11."""
+
+import re
 
 from albums.memories_build import rebuild_memory
 from albums.memory_store import (
@@ -12,6 +15,7 @@ from albums.memory_store import (
     replace_memories,
     stored_signature,
 )
+from feed.ideas import read_idea, set_idea
 from feed.notes import add_note, read_notes
 from feed.store import Presentation, read_presentation, save_presentation
 from ingest.people import delete_person
@@ -40,6 +44,9 @@ WOODS_TEXT = "Rain all day in the woods."
 OLD_TITLE = "An old telling"
 OLD_TEXT = "Told before the new photos came."
 NOTE = "That was her first bike."
+STORY = "Her garden years: the hose, the roses and the summer she won every water fight."
+IDEA = "A garden film, warm and silly."
+_PICTURE = re.compile(r"\bpicture (\d+)\b")
 
 
 def _photos(conn, photo_ids) -> None:
@@ -121,24 +128,30 @@ def test_a_tribute_does_not_make_unbuilt_memories_look_fresh(conn):
 # --- AC11: Retell of a tribute ----------------------------------------------------------
 
 
-def test_retelling_a_tribute_picks_the_persons_photos_again_in_place(conn):
+def test_retelling_a_tribute_keeps_its_photos_and_story_in_place(conn):
     anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2, 4: 3})
     group_id = store_tribute(conn, title=OLD_TITLE, description=OLD_TEXT, photo_ids=[1, 2],
                              person_id=anna, person_name=ANNA)
+    conn.execute("UPDATE groups SET params = json_set(params, '$.prompt', ?) WHERE id = ?",
+                 (STORY, group_id))
+    set_idea(conn, group_id, IDEA)
     add_note(conn, group_id, 4.0, NOTE)
     save_presentation(conn, _film(group_id))
-    model = TributeModel({ANNA: answer(CAKE_TITLE, CAKE_TEXT, [4, 3, 2, 1])},
+    model = TributeModel({ANNA: answer(CAKE_TITLE, CAKE_TEXT, [2, 1])},
                          russian={CAKE_TITLE: CAKE_RU})
 
     retold = rebuild_memory(conn, model, MODEL, OWNER, group_id)
 
     assert retold is not None
-    assert "birthday" in model.writing_prompts[0].casefold()
-    assert photo_ids_for_group(conn, group_id) == [4, 3, 2, 1]
+    assert set(_PICTURE.findall(model.writing_prompts[0])) == {"1", "2"}
+    assert STORY in model.writing_prompts[0]
+    assert photo_ids_for_group(conn, group_id) == [2, 1]
     row = conn.execute("SELECT name FROM groups WHERE id = ?", (group_id,)).fetchone()
     assert row["name"] == CAKE_TITLE
     params = stored_tributes(conn)[group_id]
     assert (params["person_id"], params["person_name"]) == (anna, ANNA)
+    assert params.get("prompt") == STORY
+    assert read_idea(conn, group_id) == IDEA
     assert [note.text for note in read_notes(conn, group_id)] == [NOTE]
     assert read_presentation(conn, group_id, "en") is None
 

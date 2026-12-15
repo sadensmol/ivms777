@@ -8,30 +8,10 @@
 </p>
 
 <h2 class="section-title">{{ t("Folders in your library") }}</h2>
-{% if folders %}
-  <ul class="folder-list">
-    {% for f in folders %}
-      <li class="folder-row">
-        <span class="folder-name">{{ f.name }}</span>
-        <span class="muted">{{ tn("{count} photo", "{count} photos", f.photos) }}</span>
-        {% if f.deleting %}
-          <span class="folder-deleting">{{ t("deleting…") }}</span>
-        {% else %}
-          <form method="post" action="/upload/folder/delete" class="folder-delete"
-                onsubmit="return confirm('{{ t("Delete “{name}” and its {count} photo(s) from the library? Your folder on disk is NOT touched.", name=f.name, count=f.photos) }}');">
-            <input type="hidden" name="root_label" value="{{ f.name }}">
-            <button type="submit" class="danger reprocess-btn">{{ t("Delete from library") }}</button>
-          </form>
-        {% endif %}
-      </li>
-    {% endfor %}
-  </ul>
-{% else %}
-  <p class="hint">{{ t("No folders yet — add one below.") }}</p>
-{% endif %}
+{% include "_folders.html" %}
 
 <h2 class="section-title">{{ t("Add a folder") }}</h2>
-<label class="picker-btn">{{ t("Choose folder") }}<input type="file" id="picker" webkitdirectory directory multiple accept="image/*" hidden></label>
+<label class="picker-btn">{{ t("Choose folder") }}<input type="file" id="picker" webkitdirectory directory multiple hidden></label>
 <button id="start" disabled>{{ t("Upload", context="button") }}</button>
 <button id="clear" disabled>{{ t("Clear") }}</button>
 
@@ -41,6 +21,7 @@
 <ul id="upload-failures" class="failures"></ul>
 
 {% include "_progress.html" %}
+{% include "_stack_job.html" %}
 
 <p class="hint">{{ t("Reprocess the already-uploaded library — no re-upload needed. Each stage above has its own <strong>Reprocess</strong> button that re-runs just that stage: rebuild thumbnails, re-embed, re-tag (after editing <code>vocab.yaml</code>), or re-caption. Re-caption runs the slow vision model and asks first.", html=True) }}</p>
 

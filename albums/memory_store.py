@@ -8,6 +8,10 @@ NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 # leaves it alone.
 TRIBUTE_KIND = "tribute"
 _NOT_TRIBUTE_SQL = "COALESCE(json_extract(params, '$.kind'), '') != ?"
+# A memory id is never reused (§6): a stale page deletes by id, so a new memory takes an
+# id above every live one and above every deleted one (`groups_id_floor`).
+_NEW_ID_SQL = ("(SELECT max(COALESCE((SELECT max(id) FROM groups), 0),"
+               " COALESCE((SELECT last_id FROM groups_id_floor), 0)) + 1)")
 
 
 @dataclass(frozen=True)
@@ -31,6 +35,8 @@ class Memory:
     # A tribute (kind "tribute", §11) is about one person; every other memory has none.
     person_id: int | None = None
     person_name: str | None = None
+    # The owner's story a tribute was told from (§11); "" for every other memory.
+    prompt: str = ""
 
     def text(self, language: str) -> MemoryText:
         """The title and description in `language`, else the English ones (§13.2)."""
@@ -45,8 +51,8 @@ def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
     conn.execute("BEGIN")
     try:
         cursor = conn.execute(
-            "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
-            f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
+            "INSERT INTO groups(id, owner_id, kind, name, description, params, status, created_at)"
+            f" VALUES ({_NEW_ID_SQL}, ?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
             (owner_id, memory.title, memory.description,
              json.dumps(_params(memory), ensure_ascii=False)),
         )
@@ -64,6 +70,29 @@ def add_tribute(conn: sqlite3.Connection, owner_id: int, memory: Memory) -> int:
         conn.execute("ROLLBACK")
         raise
     return group_id
+
+
+def delete_memory(conn: sqlite3.Connection, owner_id: int, group_id: int) -> bool:
+    """Delete ONE of the owner's memories, a tribute included, and say whether one went (§11).
+
+    Its photo order, films, notes, narrator choices, idea and narration drafts cascade
+    from the row; only the chat search entry has no foreign key."""
+    conn.execute("BEGIN")
+    try:
+        conn.execute(
+            "DELETE FROM memory_fts WHERE rowid IN"
+            " (SELECT id FROM groups WHERE id = ? AND owner_id = ? AND kind = 'memory')",
+            (group_id, owner_id),
+        )
+        cursor = conn.execute(
+            "DELETE FROM groups WHERE id = ? AND owner_id = ? AND kind = 'memory'",
+            (group_id, owner_id),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return cursor.rowcount == 1
 
 
 def memory_text(conn: sqlite3.Connection, group_id: int, language: str) -> MemoryText:
@@ -142,6 +171,8 @@ def _params(memory: Memory) -> dict[str, object]:
     if memory.person_id is not None:
         params["person_id"] = memory.person_id
         params["person_name"] = memory.person_name
+    if memory.prompt:
+        params["prompt"] = memory.prompt
     return params
 
 
@@ -160,6 +191,17 @@ def tribute_person(conn: sqlite3.Connection, group_id: int) -> tuple[int, str] |
     if params.get("kind") != TRIBUTE_KIND or not isinstance(person_id, int) or not name:
         return None
     return person_id, str(name)
+
+
+def tribute_prompt(conn: sqlite3.Connection, group_id: int) -> str:
+    """The story a tribute was told from, or "" when it has none or is no tribute."""
+    row = conn.execute("SELECT params FROM groups WHERE id = ? AND kind = 'memory'",
+                       (group_id,)).fetchone()
+    params = json.loads(row["params"] or "{}") if row is not None else {}
+    prompt = params.get("prompt")
+    if params.get("kind") != TRIBUTE_KIND or not isinstance(prompt, str):
+        return ""
+    return prompt
 
 
 def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
@@ -210,8 +252,8 @@ def replace_memories(conn: sqlite3.Connection, owner_id: int, memories: list[Mem
         )
         for memory in memories:
             cursor = conn.execute(
-                "INSERT INTO groups(owner_id, kind, name, description, params, status, created_at)"
-                f" VALUES (?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
+                "INSERT INTO groups(id, owner_id, kind, name, description, params, status, created_at)"
+                f" VALUES ({_NEW_ID_SQL}, ?, 'memory', ?, ?, ?, 'accepted', {NOW_SQL})",
                 (owner_id, memory.title, memory.description,
                  json.dumps(_params(memory), ensure_ascii=False)),
             )
@@ -254,6 +296,8 @@ def rewrite_memory(conn: sqlite3.Connection, group_id: int, memory: Memory) -> N
     if memory.person_id is not None:
         params["person_id"] = memory.person_id
         params["person_name"] = memory.person_name
+    if memory.prompt:
+        params["prompt"] = memory.prompt
     conn.execute(
         "UPDATE groups SET name = ?, description = ?, params = ?"
         " WHERE id = ? AND kind = 'memory'",
@@ -276,6 +320,19 @@ def _reindex_memory(conn: sqlite3.Connection, group_id: int, memory: Memory) -> 
         "INSERT INTO memory_fts(rowid, name, description) VALUES (?, ?, ?)",
         (group_id, memory.title, memory.description),
     )
+
+
+def main_photo_ids_for_group(conn: sqlite3.Connection, group_id: int) -> list[int]:
+    """This memory's photographs that are no near-duplicate member (§6.1), in its stored
+    order: what a retelling is told from."""
+    return [
+        int(row["photo_id"])
+        for row in conn.execute(
+            "SELECT gp.photo_id FROM group_photos gp JOIN photos p ON p.id = gp.photo_id"
+            " WHERE gp.group_id = ? AND p.duplicate_of IS NULL ORDER BY gp.rank",
+            (group_id,),
+        )
+    ]
 
 
 def photo_ids_for_group(conn: sqlite3.Connection, group_id: int) -> list[int]:
@@ -334,7 +391,8 @@ def read_memories(conn: sqlite3.Connection, owner_id: int) -> list[Memory]:
                                params.get("kind", "event"),
                                texts=_parsed_texts(params),
                                person_id=params.get("person_id"),
-                               person_name=params.get("person_name")))
+                               person_name=params.get("person_name"),
+                               prompt=params.get("prompt") or ""))
     return memories
 
 

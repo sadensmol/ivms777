@@ -20,6 +20,7 @@
     {% endif %}
     <noscript><button type="submit">{{ t("Go") }}</button></noscript>
   </form>
+  <a class="organize-shares" href="/shares">{{ t("Shared links") }}</a>
 </div>
 
 {% if active == "memories" %}
@@ -39,22 +40,22 @@
 {% endif %}
 
 {% if active == "tributes" %}
-  {# A tribute is a funny story about ONE person (§11): pick them, and it is written in
-     the background with a stage, a percent and Cancel (§13). #}
-  <div class="tributes-bar">
+  {# A tribute is a story about ONE person (§11): pick them, review their photos and a
+     story, and it is written in the background with a stage, a percent and Cancel (§13). #}
+  <div class="tributes-bar" id="tributes-bar">
     {{ tribute_progress }}
     {% if tribute_failure %}
       <p class="error">{{ t("No tribute could be written for {name}. Try again.", name=tribute_failure) }}</p>
     {% endif %}
     {% if tribute_candidates %}
-      <form method="post" action="/organize/tributes">
+      <form method="get" action="/organize/tributes/new">
         <label for="person_id">{{ t("A tribute for") }}</label>
         <select id="person_id" name="person_id">
           {% for person in tribute_candidates %}
             <option value="{{ person.id }}">{{ person.name }} · {{ tn("{count} photo", "{count} photos", person.photos) }}</option>
           {% endfor %}
         </select>
-        <button type="submit">{{ t("Create tribute") }}</button>
+        <button type="submit">{{ t("Review photos") }}</button>
       </form>
     {% else %}
       <p class="muted">{{ t("No one to make a tribute for yet: a person needs a named face in at least two processed photos.") }}
@@ -74,21 +75,41 @@
       {% set play_url = ('/feed/' + album.key) if active in ('memories', 'tributes') else None %}
       {% set notes = (notes_by_key or {}).get(album.key) %}
       {% set films = (films_by_key or {}).get(album.key) %}
+      {% set share_by = active %}
+      {% set share_grain = active_grain or '' %}
       {% include "_album_card.html" %}
     {% endfor %}
   </div>
 {% else %}
   <p class="muted">{{ t("No albums for this organization yet — upload photos, or try another type.") }}</p>
 {% endif %}
-{# Close on /feed is history.back(), so this grid returns from bfcache with the film
-   rows as they were before the film was made. Refresh ONLY the film blocks, never the
-   page: one fetch, each #films-<key> swapped (§11.1). Registered once on window, so a
+{# Close on /feed and Create on the tribute review page are history.back(), so this grid
+   returns from bfcache with the film rows and the tributes bar as they were before. Refresh
+   ONLY those, never the page: one fetch, each #films-<key> and #tributes-bar swapped, so
+   a new tribute job shows its progress (§11, §11.1). Registered once on window, so a
    boosted return to Organize does not stack listeners. #}
 <script>
+  // A refused Share (a date in the past or not a date, an album gone) shows its reason
+  // under its form; htmx swaps only a 2xx answer (§13). Wired once on <body>, which a
+  // boosted return to Organize keeps.
+  if (!window.__shareRefusalsWired) {
+    window.__shareRefusalsWired = true;
+    document.body.addEventListener("htmx:responseError", (event) => {
+      const form = event.target.closest && event.target.closest(".album-share-form");
+      if (!form) return;
+      let detail = "";
+      try {
+        detail = JSON.parse(event.detail.xhr.responseText).detail || "";
+      } catch (_) {
+        detail = "";
+      }
+      form.querySelector(".album-share-result").textContent = detail;
+    });
+  }
   if (!window.__filmBlocksWired) {
     window.__filmBlocksWired = true;
     window.addEventListener("pageshow", async (e) => {
-      if (!e.persisted || !document.querySelector(".album-film-block")) return;
+      if (!e.persisted || !document.querySelector(".album-film-block, #tributes-bar")) return;
       let html;
       try {
         const response = await fetch(location.href, { cache: "no-store" });
@@ -98,7 +119,7 @@
         return;  // keep the old rows; the next return tries again
       }
       const fresh = new DOMParser().parseFromString(html, "text/html");
-      for (const block of document.querySelectorAll(".album-film-block")) {
+      for (const block of document.querySelectorAll(".album-film-block, #tributes-bar")) {
         const next = fresh.getElementById(block.id);
         if (!next) continue;
         block.outerHTML = next.outerHTML;

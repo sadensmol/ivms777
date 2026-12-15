@@ -1,0 +1,30 @@
+{# One near-duplicate stack on the review page (§6.3, §13): its photos, cover first.
+   Make cover and Remove from stack answer with this card, swapped in place; a 404 carries
+   the "no longer a stack" card, so it is swapped in too. #}
+{% if stack %}
+<section class="stack-card" id="stack-{{ stack.stack_id }}"
+         hx-on::before-swap="if (event.detail.xhr.status === 404) { event.detail.shouldSwap = true; event.detail.isError = false; }">
+  <h3>{{ tn("{count} photo", "{count} photos", stack.photo_ids|length) }}</h3>
+  <div class="stack-photos">
+    {% for pid in stack.photo_ids %}
+      <figure class="stack-photo{% if pid == stack.cover_id %} cover{% endif %}">
+        <a href="/photo/{{ pid }}?ctx=stack:{{ stack.stack_id }}"><img src="/thumb/{{ pid }}" loading="lazy" alt=""></a>
+        <figcaption>
+          {% if pid == stack.cover_id %}
+            <strong class="stack-cover-mark">{{ t("Cover", context="stack") }}</strong>
+          {% else %}
+            <button type="button" hx-post="/stacks/{{ stack.stack_id }}/cover" hx-vals='{"photo_id": {{ pid }}}'
+                    hx-target="#stack-{{ stack.stack_id }}" hx-swap="outerHTML">{{ t("Make cover") }}</button>
+          {% endif %}
+          <button type="button" hx-post="/stacks/{{ stack.stack_id }}/remove" hx-vals='{"photo_id": {{ pid }}}'
+                  hx-target="#stack-{{ stack.stack_id }}" hx-swap="outerHTML">{{ t("Remove from stack") }}</button>
+        </figcaption>
+      </figure>
+    {% endfor %}
+  </div>
+</section>
+{% else %}
+<section class="stack-card gone" id="stack-{{ stack_id }}">
+  <p class="muted">{{ t("This is no longer a stack.") }}</p>
+</section>
+{% endif %}

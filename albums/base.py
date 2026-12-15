@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -24,6 +25,14 @@ class Album:
     @property
     def size(self) -> int:
         return len(self.photo_ids)
+
+    @property
+    def fingerprint(self) -> str:
+        """What a card shows of this album — its title and its photos in order — as a short
+        digest. Keys are positions in a list that moves (§11), so an action from a card
+        sends this to prove the album is still the one the owner saw (§3.2)."""
+        shown = f"{self.title}\n{','.join(str(pid) for pid in self.photo_ids)}"
+        return hashlib.sha256(shown.encode("utf-8")).hexdigest()[:16]
 
 
 class Organizer(Protocol):

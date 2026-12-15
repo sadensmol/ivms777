@@ -129,11 +129,18 @@ def backfill_caption_embeds(conn: sqlite3.Connection) -> int:
 
 
 def backfill_captions(conn: sqlite3.Connection) -> int:
-    """Queue a caption job for every photo that has none yet (self-healing)."""
+    """Queue a caption for every thumbnailed photo that has no caption (self-healing),
+    with no attempts counted. Returns how many were queued.
+
+    A `done` caption job with no caption is one the handler skipped because the photo had
+    no thumbnail yet; the caption endpoint never answers without a caption. A failed,
+    running or pending job is left alone, so a broken image fails once and stays failed.
+    """
     rows = conn.execute(
         "SELECT id FROM photos WHERE thumb_key IS NOT NULL AND caption IS NULL"
-        " AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.photo_id = photos.id AND j.stage = 'caption')"
+        " AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.photo_id = photos.id"
+        "                 AND j.stage = 'caption' AND j.status != 'done')"
     ).fetchall()
     for row in rows:
-        enqueue(conn, row["id"], "caption")
+        reprocess_one(conn, row["id"], "caption")
     return len(rows)

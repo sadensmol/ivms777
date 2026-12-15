@@ -48,9 +48,11 @@ function isPhoto(name) {
 }
 
 picker.addEventListener('change', () => {
+  let photos = 0;
   let added = 0;
   for (const file of picker.files) {
     if (!isPhoto(file.name)) continue;
+    photos += 1;
     const relPath = file.webkitRelativePath || file.name;
     if (selectedByPath.has(relPath)) continue;
     selectedByPath.set(relPath, { file, relPath });
@@ -59,9 +61,15 @@ picker.addEventListener('change', () => {
   // Reset the input so picking the very same folder again still fires 'change'.
   picker.value = '';
   const total = selectedByPath.size;
-  say(t(added ? '{count} photos selected — pick more folders or start'
-    : '{count} photos selected (folder already added) — pick more folders or start',
-  { count: total }));
+  if (photos === 0) {
+    say(t('no photos found in the chosen folder or its subfolders — {count} photos selected',
+      { count: total }));
+  } else if (added === 0) {
+    say(t('{count} photos selected (folder already added) — pick more folders or start',
+      { count: total }));
+  } else {
+    say(t('{count} photos selected — pick more folders or start', { count: total }));
+  }
   startButton.disabled = total === 0;
   clearButton.disabled = total === 0;
 });
@@ -104,23 +112,82 @@ function hashAll(entries) {
   });
 }
 
+// The answers a proxy gives while the app restarts: not the file's fault.
+const AWAY_STATUSES = new Set([502, 503, 504]);
+// How often one request waits for the app to come back before it fails as it is.
+const MAX_OUTAGES = 5;
+
+// Whether the app answers its status call now: a failed request then was not an outage.
+async function appAnswers() {
+  try {
+    return (await fetch('/api/status', { cache: 'no-store' })).ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+// A request that the app could not answer — a restart or a redeploy (§13) — waits
+// until the app is back and goes again, so an upload survives an update. Only a real
+// outage waits: while the app answers its status call, the request is sent once more
+// (a restart that ended meanwhile), then fails as it is — a file the browser cannot
+// send (it changed or went away after it was picked) or an error a proxy keeps
+// answering never loops and never shows the update notice. A refusal (any other
+// status) is returned as it is.
+async function fetchThroughRestarts(url, options) {
+  let outages = 0;
+  let sentAgain = false;
+  for (;;) {
+    let response = null;
+    try {
+      response = await fetch(url, options());
+    } catch (_) {
+      response = null;
+    }
+    if (response !== null && !AWAY_STATUSES.has(response.status)) return response;
+    const fail = () => {
+      if (response !== null) return response;
+      throw new Error(`${url}: no answer`);
+    };
+    if (!window.ivmsStatus) return fail();
+    if (await appAnswers()) {
+      if (sentAgain) return fail();
+      sentAgain = true;
+      continue;
+    }
+    if (outages >= MAX_OUTAGES) return fail();
+    outages += 1;
+    say(t('the app is applying a new version — the upload continues when it is back'));
+    window.ivmsStatus.markAway();
+    await window.ivmsStatus.waitUntilBack();
+  }
+}
+
 async function postJSON(url, body) {
-  const response = await fetch(url, {
+  const response = await fetchThroughRestarts(url, () => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }));
   if (!response.ok) throw new Error(`${url} returned ${response.status}`);
   return response.json();
 }
 
 async function sendOne(uploadId, entry, hash) {
-  const form = new FormData();
-  form.append('upload_id', uploadId);
-  form.append('rel_path', entry.relPath);
-  form.append('content_hash', hash);
-  form.append('file', entry.file, entry.file.name);
-  const response = await fetch('/api/upload/file', { method: 'POST', body: form });
+  let response;
+  try {
+    response = await fetchThroughRestarts('/api/upload/file', () => {
+      const form = new FormData();
+      form.append('upload_id', uploadId);
+      form.append('rel_path', entry.relPath);
+      form.append('content_hash', hash);
+      form.append('file', entry.file, entry.file.name);
+      return { method: 'POST', body: form };
+    });
+  } catch (_) {
+    // The browser could not send this file: it fails alone, the upload goes on.
+    noteFailure(entry.relPath, t('the browser could not send this file'));
+    return;
+  }
   if (!response.ok) {
     const detail = await response.json().catch(() => ({ detail: response.status }));
     noteFailure(entry.relPath, detail.detail);
@@ -188,5 +255,10 @@ startButton.addEventListener('click', () => {
     say(t('upload failed: {reason}', { reason: error.message }));
     startButton.disabled = false;
     clearButton.disabled = selectedByPath.size === 0;
-  }).finally(() => globalThis.pageWork?.end('upload'));
+  }).finally(() => {
+    // The folder list is rendered once with the page: reload it, so the folder of
+    // this upload and its new count show without a page reload (§3.2c).
+    if (window.htmx) htmx.trigger('#folders', 'refresh');
+    globalThis.pageWork?.end('upload');
+  });
 });

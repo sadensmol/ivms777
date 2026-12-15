@@ -1,0 +1,36 @@
+{# One photo of a shared page: the one leaf of the shared grid (design §13.1). The
+   link's title and N / M first; prev/next stay within the link (location.replace);
+   close goes back to the grid (history.back(), /s/<token> as the fallback). #}
+<!doctype html>
+<html lang="{{ ui_language }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <meta name="referrer" content="same-origin">
+    {% set heading = title if title is not none else (t("Shared memory") if kind == "memory" else t("Shared album")) %}
+    <title>{{ heading }} · {{ position }} / {{ total }}</title>
+    <link rel="stylesheet" href="/static/share.css?v={{ static_v('share.css') }}">
+  </head>
+  <body class="share-body share-leaf" data-grid="/s/{{ token }}">
+    <main class="share-photo">
+      <header class="share-photo-head">
+        <h1>{{ heading }}</h1>
+        <span class="share-position">{{ position }} / {{ total }}</span>
+        <a class="share-close" href="/s/{{ token }}" aria-label="{{ t("Close") }}">×</a>
+      </header>
+      <figure class="share-figure">
+        <img src="/s/{{ token }}/img/{{ photo_id }}?size=detail" alt="">
+      </figure>
+      <nav class="share-pager">
+        {% if previous is not none %}
+          <a class="share-prev" href="/s/{{ token }}/photo/{{ previous }}" aria-label="{{ t("Previous photo") }}">‹</a>
+        {% endif %}
+        {% if next is not none %}
+          <a class="share-next" href="/s/{{ token }}/photo/{{ next }}" aria-label="{{ t("Next photo") }}">›</a>
+        {% endif %}
+      </nav>
+    </main>
+    <script src="/static/share.js?v={{ static_v('share.js') }}" defer></script>
+  </body>
+</html>

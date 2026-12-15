@@ -60,6 +60,8 @@ ASR_UNIT = "asr"
 SPEAKER_EMBED_UNIT = "speaker_embed"
 # The face model's child (§8.1). No slot and no catalog choice.
 FACES_UNIT = "faces"
+# The video model's child (§8.1, §11.2). No slot and no catalog choice.
+VIDEO_UNIT = "video"
 
 
 class SlotManager:
@@ -135,6 +137,7 @@ class SlotManager:
         self._register_asr()
         self._register_speaker_embed()
         self._register_faces()
+        self._register_video()
         self.generation += 1
 
     # --- unit registration ---------------------------------------------------
@@ -310,6 +313,16 @@ class SlotManager:
             return
         self._register_worker(FACES_UNIT, "embedding.face_model:FaceModel",
                               self._child_args(entry), self._cost(FACES_UNIT, entry))
+
+    def _register_video(self) -> None:
+        # Once only, like `faces`: a later slot switch must never end a clip call (§8.1).
+        if self.has_unit(VIDEO_UNIT):
+            return
+        entry = catalog.video_model_for(self._settings.profile)
+        if entry is None:
+            return
+        self._register_worker(VIDEO_UNIT, "animation.ltx_video:LTXVideo",
+                              self._child_args(entry), self._cost(VIDEO_UNIT, entry))
 
     def _register_music(self) -> None:
         self._register_audio_unit("music", "audio.musicgen:MusicGen")

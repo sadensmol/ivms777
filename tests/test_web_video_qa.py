@@ -1,0 +1,427 @@
+"""TECH-85 AC1, AC4, AC5, AC7, AC9, AC10, AC11, AC13, AC14: Make video on the film page,
+the Generated videos grid and the video page (design §11.2, §13, §13.1, §13.2).
+
+The models client is `FakeVideoModels` (tests/test_video_build_qa.py): a fake at the
+real `ModelsClient` contract, so the job, the stitch and the store all run for real.
+"""
+
+import re
+import time
+from collections.abc import Callable
+
+import pytest
+from fastapi.testclient import TestClient
+
+from config import Settings
+from feed.video import VideoStorage
+from storage.local import LocalStorage
+from tests.i18n_qa.support import main, store_language, visible_text
+from tests.test_video_build_qa import (
+    FakeVideoModels,
+    close_color,
+    insert_attempt,
+    insert_ready_video,
+    make_ready_film,
+    mean_color,
+)
+from web.app import create_app
+
+MEMORY = "memory-0"
+FILM_PAGE = f"/feed/{MEMORY}?lang=en"
+MAKE_VIDEO = f"/feed/{MEMORY}/video"
+JOB_WAIT_S = 45.0
+EVENT_WAIT_S = 10.0
+QUICK_SHOTS = (1.0, 1.0)
+PASSWORD = "pass8chr"
+VIDEO_TITLE = "Harbour morning, generated"
+STAGE_NAMES = re.compile(
+    r"reading the film|writing the camera directions|animating|joining the shots"
+    r"|adding the voice and music|saving the video")
+GENERATED_BADGE = re.compile(r"\bGenerated\b(?! videos)")
+VIDEO_LINK = re.compile(r'href="/video/(\d+)\?ctx=videos"')
+RED = (200, 30, 30)
+BLUE = (30, 30, 200)
+
+
+def _stores(settings: Settings) -> VideoStorage:
+    return VideoStorage(audio=LocalStorage(settings.audio_dir),
+                        originals=LocalStorage(settings.originals_dir),
+                        derived=LocalStorage(settings.thumb_dir),
+                        videos=LocalStorage(settings.videos_dir))
+
+
+def _wait_until(check: Callable[[], bool], timeout: float = JOB_WAIT_S) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return check()
+
+
+def _ready_video_ids(conn, owner_id: int) -> list[int]:
+    return [row[0] for row in conn.execute(
+        "SELECT id FROM videos WHERE owner_id = ? AND status = 'ready'", (owner_id,))]
+
+
+def _settle(app, fake: FakeVideoModels) -> None:
+    """Let a job this test started end before its data folder goes away. A video job
+    runs in the one film slot (D6), so a free slot means no job runs."""
+    fake.release.set()
+    _wait_until(lambda: not getattr(app.state, "feed_slot_busy", False), timeout=JOB_WAIT_S)
+
+
+def _app(settings: Settings, monkeypatch, fake: FakeVideoModels):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: fake)
+    return create_app(settings)
+
+
+@pytest.fixture
+def fake() -> FakeVideoModels:
+    return FakeVideoModels()
+
+
+@pytest.fixture
+def client(settings, monkeypatch, fake):
+    app = _app(settings, monkeypatch, fake)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as test_client:
+        yield test_client
+        _settle(app, fake)
+
+
+def _film_group(client) -> int:
+    return client.app.state.context.conn.execute(
+        "SELECT id FROM groups WHERE owner_id = 1 AND kind = 'memory'").fetchone()[0]
+
+
+def _video(client, settings, *, title: str = VIDEO_TITLE, created_at: str = "2026-01-01T00:00:00",
+           owner_id: int = 1) -> int:
+    return insert_ready_video(client.app.state.context.conn, LocalStorage(settings.videos_dir),
+                              owner_id=owner_id, group_id=_film_group(client), title=title,
+                              created_at=created_at)
+
+
+# --- AC1: Make video starts a server job with a stage, a percentage and Cancel --------
+
+
+def test_a_ready_film_offers_make_video(client):
+    body = client.get(FILM_PAGE).text
+
+    assert f'action="{MAKE_VIDEO}"' in body
+    assert "Make video" in visible_text(body)
+
+
+def test_make_video_runs_a_job_with_a_named_stage_a_percentage_and_cancel(
+        settings, monkeypatch):
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            assert held.entered.wait(EVENT_WAIT_S), "the job never asked for a clip"
+
+            progress = browser.get(f"{MAKE_VIDEO}/progress?lang=en").text
+        finally:
+            browser.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"}, follow_redirects=False)
+            _settle(app, held)
+
+    assert STAGE_NAMES.search(progress), progress
+    assert re.search(r"\b\d{1,3}%", progress), progress
+    assert f'action="{MAKE_VIDEO}/cancel"' in progress
+
+
+def test_make_video_on_an_unknown_memory_is_404(client):
+    response = client.post("/feed/memory-9/video", data={"lang": "en"}, follow_redirects=False)
+
+    assert response.status_code == 404
+
+
+# --- AC4: the finished video is in Generated videos, plays and downloads --------------
+
+
+def test_make_video_saves_the_video_to_generated_videos_with_no_other_step(client):
+    conn = client.app.state.context.conn
+
+    client.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+    finished = _wait_until(lambda: bool(_ready_video_ids(conn, 1)))
+
+    assert finished, "no ready video was saved"
+    (video_id,) = _ready_video_ids(conn, 1)
+    grid = client.get("/library/videos").text
+    assert f'href="/video/{video_id}?ctx=videos"' in grid
+    assert "Harbour morning" in grid
+    played = client.get(f"/video/{video_id}/file")
+    assert played.status_code == 200
+    assert played.content[4:8] == b"ftyp"
+
+
+def test_the_grid_shows_the_poster_title_language_and_length(client, settings):
+    video_id = _video(client, settings)
+
+    response = client.get("/library/videos")
+
+    assert response.status_code == 200
+    grid = main(response.text)
+    assert f'href="/video/{video_id}?ctx=videos"' in grid
+    assert "<img" in grid
+    text = visible_text(grid)
+    assert VIDEO_TITLE in text
+    assert "English" in text
+    assert "0:42" in text
+    assert 'href="/library/videos"' in client.get("/library").text
+
+
+def test_the_video_page_plays_the_file_and_offers_download(client, settings):
+    video_id = _video(client, settings)
+
+    response = client.get(f"/video/{video_id}?ctx=videos")
+
+    assert response.status_code == 200
+    page = response.text
+    assert re.search(rf'<video\b[^>]*src="/video/{video_id}/file"', page) or re.search(
+        rf'<source\b[^>]*src="/video/{video_id}/file"', page), page
+    assert f'href="/video/{video_id}/file?download=1"' in page
+
+
+def test_the_file_serves_byte_ranges_and_downloads_as_an_attachment(client, settings):
+    video_id = _video(client, settings)
+    stored = LocalStorage(settings.videos_dir).read(f"qa-video-{video_id}.mp4")
+
+    ranged = client.get(f"/video/{video_id}/file", headers={"Range": "bytes=0-9"})
+    download = client.get(f"/video/{video_id}/file?download=1")
+
+    assert ranged.status_code == 206
+    assert ranged.content == stored[:10]
+    assert ranged.headers["content-type"].startswith("video/mp4")
+    assert download.status_code == 200
+    assert download.content == stored
+    assert download.headers.get("content-disposition", "").startswith("attachment")
+
+
+def test_a_video_still_plays_after_the_app_restarts(client, settings, monkeypatch, fake):
+    video_id = _video(client, settings)
+
+    restarted = _app(settings, monkeypatch, fake)
+    with TestClient(restarted) as again:
+        page = again.get(f"/video/{video_id}?ctx=videos")
+        played = again.get(f"/video/{video_id}/file")
+
+    assert page.status_code == 200
+    assert f"/video/{video_id}/file" in page.text
+    assert played.status_code == 200
+    assert played.content[4:8] == b"ftyp"
+
+
+def test_an_unknown_video_is_404(client):
+    assert client.get("/video/999999?ctx=videos").status_code == 404
+    assert client.get("/video/999999/file").status_code == 404
+
+
+# --- AC5: the Generated badge ---------------------------------------------------------
+
+
+def test_the_tile_and_the_page_show_the_generated_badge(client, settings):
+    video_id = _video(client, settings)
+
+    grid = client.get("/library/videos").text
+    page = client.get(f"/video/{video_id}?ctx=videos").text
+
+    assert f"/video/{video_id}" in grid
+    assert GENERATED_BADGE.search(visible_text(main(grid))), visible_text(main(grid))
+    assert f"/video/{video_id}/file" in page
+    assert GENERATED_BADGE.search(visible_text(main(page))), visible_text(main(page))
+
+
+# --- AC7: a failure and an interrupted job are shown on the film page -----------------
+
+
+def test_the_film_page_shows_why_the_last_video_failed(client):
+    insert_attempt(client.app.state.context.conn, owner_id=1, group_id=_film_group(client),
+                   status="failed", error="the clip call failed: QA-REASON-7")
+
+    body = client.get(FILM_PAGE).text
+
+    assert "QA-REASON-7" in body
+
+
+def test_the_film_page_shows_a_job_stopped_by_a_restart_as_interrupted(client):
+    insert_attempt(client.app.state.context.conn, owner_id=1, group_id=_film_group(client),
+                   status="running")
+
+    body = client.get(FILM_PAGE).text
+
+    assert "interrupted" in visible_text(body).lower()
+
+
+# --- AC10: no video model on the jetson -----------------------------------------------
+
+
+@pytest.fixture
+def jetson(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path, profile="jetson", use_fake_embedder=True,
+                        use_fake_inference=True, models_base_url="http://models.invalid:9000",
+                        require_login=False)
+    app = _app(settings, monkeypatch, FakeVideoModels())
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def test_the_jetson_film_page_says_it_has_no_video_model(jetson):
+    body = jetson.get(FILM_PAGE).text
+
+    assert "no video model" in visible_text(body).lower()
+    assert f'action="{MAKE_VIDEO}"' not in body
+
+
+def test_a_direct_make_video_on_the_jetson_is_refused_with_the_reason(jetson):
+    response = jetson.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+
+    assert 400 <= response.status_code < 600, response.status_code
+    assert "no video model" in response.text.lower()
+
+
+# --- AC9, AC11: accounts ----------------------------------------------------------------
+
+
+@pytest.fixture
+def accounts_app(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+                        models_base_url="http://models.invalid:9000", require_login=True)
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    return settings, app, held
+
+
+def _signed_up(app, login: str) -> TestClient:
+    browser = TestClient(app, follow_redirects=False)
+    assert browser.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    return browser
+
+
+def test_a_second_account_waits_for_the_running_video_and_never_cancels_it(accounts_app):
+    settings, app, held = accounts_app
+    anna, ben = _signed_up(app, "video_anna"), _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    make_ready_film(conn, _stores(settings), owner_id=1, seconds=QUICK_SHOTS, colors=(RED, RED))
+    make_ready_film(conn, _stores(settings), owner_id=2, seconds=QUICK_SHOTS,
+                    colors=(BLUE, BLUE))
+    def colors() -> list[str]:
+        return ["anna" if close_color(mean_color(call.image), RED)
+                else "ben" if close_color(mean_color(call.image), BLUE) else "other"
+                for call in held.clips]
+
+    try:
+        anna.post(MAKE_VIDEO, data={"lang": "en"})
+        assert held.entered.wait(EVENT_WAIT_S), "anna's job never asked for a clip"
+        ben.post(MAKE_VIDEO, data={"lang": "en"})
+        while_anna_runs = colors()
+        held.release.set()
+        done = _wait_until(lambda: "ben" in colors() and bool(_ready_video_ids(conn, 1)))
+    finally:
+        _settle(app, held)
+
+    assert while_anna_runs == ["anna"]
+    assert done, colors()
+    seen = colors()
+    first_ben = seen.index("ben")
+    assert seen[:first_ben] and all(who == "anna" for who in seen[:first_ben])
+    assert len(_ready_video_ids(conn, 1)) == 1
+
+
+def test_cancel_from_another_account_leaves_the_running_video_alone(accounts_app):
+    settings, app, held = accounts_app
+    anna, ben = _signed_up(app, "video_anna"), _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    make_ready_film(conn, _stores(settings), owner_id=1, seconds=QUICK_SHOTS)
+    make_ready_film(conn, _stores(settings), owner_id=2, seconds=QUICK_SHOTS)
+    try:
+        anna.post(MAKE_VIDEO, data={"lang": "en"})
+        assert held.entered.wait(EVENT_WAIT_S), "anna's job never asked for a clip"
+        ben.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"})
+        held.release.set()
+        finished = _wait_until(lambda: bool(_ready_video_ids(conn, 1)))
+    finally:
+        _settle(app, held)
+
+    assert finished, "anna's video was cancelled by another account"
+    assert _ready_video_ids(conn, 2) == []
+
+
+def test_another_account_gets_404_for_a_video_and_does_not_see_it(accounts_app):
+    settings, app, _ = accounts_app
+    anna, ben = _signed_up(app, "video_anna"), _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    film = make_ready_film(conn, _stores(settings), owner_id=1, seconds=QUICK_SHOTS)
+    video_id = insert_ready_video(conn, LocalStorage(settings.videos_dir), owner_id=1,
+                                  group_id=film.group_id, title=VIDEO_TITLE)
+    assert anna.get(f"/video/{video_id}?ctx=videos").status_code == 200
+
+    assert ben.get(f"/video/{video_id}?ctx=videos").status_code == 404
+    assert ben.get(f"/video/{video_id}/file").status_code == 404
+    ben_grid = ben.get("/library/videos")
+    assert ben_grid.status_code == 200
+    assert f"/video/{video_id}" not in ben_grid.text
+
+
+# --- AC13: the video leaf under the Generated videos grid ------------------------------
+
+
+def _three_videos(client, settings) -> tuple[int, int, int]:
+    oldest = _video(client, settings, title="first", created_at="2026-01-01T00:00:00")
+    middle = _video(client, settings, title="second", created_at="2026-01-02T00:00:00")
+    newest = _video(client, settings, title="third", created_at="2026-01-03T00:00:00")
+    return oldest, middle, newest
+
+
+def test_the_grid_opens_each_video_with_ctx_videos(client, settings):
+    oldest, middle, newest = _three_videos(client, settings)
+
+    grid = client.get("/library/videos").text
+
+    linked = [int(found) for found in dict.fromkeys(VIDEO_LINK.findall(grid))]
+    assert linked == [newest, middle, oldest]
+
+
+def test_prev_and_next_replace_the_entry_and_stay_inside_the_grid(client, settings):
+    oldest, middle, newest = _three_videos(client, settings)
+
+    page = client.get(f"/video/{middle}?ctx=videos").text
+
+    assert {int(found) for found in VIDEO_LINK.findall(page)} - {middle} == {newest, oldest}
+    assert "location.replace" in page
+    assert "history.back()" in page
+    assert 'href="/library/videos"' in page
+
+
+def test_the_newest_video_has_only_a_next_neighbour(client, settings):
+    _, middle, newest = _three_videos(client, settings)
+
+    page = client.get(f"/video/{newest}?ctx=videos").text
+
+    assert f"/video/{newest}/file" in page
+    assert {int(found) for found in VIDEO_LINK.findall(page)} - {newest} == {middle}
+
+
+# --- AC14: Russian -----------------------------------------------------------------------
+
+
+def test_the_new_video_texts_are_shown_in_russian(client, settings):
+    video_id = _video(client, settings)
+    store_language(client, "ru")
+
+    film = client.get(FILM_PAGE).text
+    grid = client.get("/library/videos").text
+    page = client.get(f"/video/{video_id}?ctx=videos").text
+
+    assert f'action="{MAKE_VIDEO}"' in film
+    assert "Make video" not in visible_text(film)
+    assert f"/video/{video_id}" in grid
+    assert "Generated" not in visible_text(main(grid))
+    assert f"/video/{video_id}/file" in page
+    page_text = visible_text(main(page))
+    assert "Download" not in page_text
+    assert "Generated" not in page_text

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+{# One generated video: a LEAF one level under the Generated videos grid (§13.1). The
+   grid's identity comes first; prev/next replace this history entry and stay inside the
+   grid's order; Close goes back to the grid with its scroll. #}
+<div class="video-view">
+  <div class="video-head">
+    <a class="photo-close" href="/library/videos" title="{{ t("Back") }}"
+       onclick="return ivmsClose(event);">✕</a>
+    <p class="video-collection">{{ t("Generated videos") }} · {{ position }} / {{ count }}</p>
+  </div>
+  <div class="video-stage">
+    {% if prev_id %}<a class="photo-nav prev" href="/video/{{ prev_id }}?ctx=videos" title="{{ t("Previous (←)") }}"
+       onclick="location.replace(this.href);return false;">‹</a>{% endif %}
+    <video id="video-player" class="video-player" controls preload="metadata"
+           poster="/video/{{ video.id }}/poster" src="/video/{{ video.id }}/file"></video>
+    {% if next_id %}<a class="photo-nav next" href="/video/{{ next_id }}?ctx=videos" title="{{ t("Next (→)") }}"
+       onclick="location.replace(this.href);return false;">›</a>{% endif %}
+  </div>
+  <div class="video-panel">
+    <h2>{{ video.title }}</h2>
+    <p class="video-meta">
+      {% if video.generated %}<span class="video-badge">{{ t("Generated", context="video") }}</span>{% endif %}
+      {{ video.language }} · {{ video.length }} · {{ video.created }}
+    </p>
+    <a class="video-download" href="/video/{{ video.id }}/file?download=1" download>{{ t("↓ Download video") }}</a>
+  </div>
+</div>
+<script>
+  // Close the leaf: go UP exactly ONE level, to the grid (§13.1 rule 5). history.back()
+  // restores the grid's scroll; a deep link with nothing behind it opens the grid.
+  var ivmsOrigin = "/library/videos";
+  function ivmsClose(e) {
+    if (e) e.preventDefault();
+    if (history.length > 1) history.back();
+    else window.location.href = ivmsOrigin;
+    return false;
+  }
+  (function () {
+    var player = document.getElementById("video-player");
+    var prev = {{ prev_id or 'null' }}, next = {{ next_id or 'null' }};
+    document.addEventListener("keydown", function (e) {
+      // A playing video is a level of this leaf (§13.1 rule 7): Esc stops it first.
+      if (e.key === "Escape" && player && !player.paused) { player.pause(); return; }
+      if (e.key === "Escape") { ivmsClose(); }
+      // replace (not push), so Close still returns to the grid.
+      else if (e.key === "ArrowLeft" && prev) { location.replace("/video/" + prev + "?ctx=videos"); }
+      else if (e.key === "ArrowRight" && next) { location.replace("/video/" + next + "?ctx=videos"); }
+    });
+  })();
+</script>
+{% endblock %}

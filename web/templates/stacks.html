@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ t("Similar shots") }}</h1>
+<p class="hint">{{ t("Look-alike photos shot within a minute of each other are one tile in the library, with the cover on top. Pick the best shot of each stack, or take a photo out of its stack.") }}</p>
+{% include "_stack_job.html" %}
+{% if stacks %}
+  <div class="stack-cards">
+    {% for stack in stacks %}
+      {% include "_stack_card.html" %}
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="muted">{{ t("No stacks yet.") }}</p>
+{% endif %}
+{% endblock %}

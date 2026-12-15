@@ -3,7 +3,7 @@
 
 from config import Settings
 from db.connection import connect, migrate
-from db.settings import set_setting
+from db.settings import APP_SCOPE, set_setting
 from models import catalog, slots
 
 
@@ -36,15 +36,15 @@ def test_env_override_beats_the_default(tmp_path):
 def test_stored_choice_beats_the_env_override(tmp_path):
     conn = _conn(tmp_path)
     settings = _settings(tmp_path, profile="jetson", caption_model="qwen3-vl-4b")
-    set_setting(conn, settings.owner_id, "model_slot.caption", "gemma4-E2B")
+    set_setting(conn, APP_SCOPE, "model_slot.caption", "gemma4-E2B")
     assert slots.resolve_key(conn, settings, "caption") == "gemma4-E2B"
 
 
 def test_stored_choice_applies_to_every_slot(tmp_path):
     conn = _conn(tmp_path)
     settings = _settings(tmp_path, profile="mac")
-    set_setting(conn, settings.owner_id, "model_slot.image_embed", "siglip2-so400m-512")
-    set_setting(conn, settings.owner_id, "model_slot.text_embed", "embeddinggemma-300m")
+    set_setting(conn, APP_SCOPE, "model_slot.image_embed", "siglip2-so400m-512")
+    set_setting(conn, APP_SCOPE, "model_slot.text_embed", "embeddinggemma-300m")
     resolved = slots.resolve(conn, settings)
     assert resolved["image_embed"].preprocess.input_px == 512
     assert resolved["text_embed"].key == "embeddinggemma-300m"
@@ -56,7 +56,7 @@ def test_the_embedder_is_labelled_with_the_stored_slot_choice(tmp_path):
     # actually holds — not a config constant.
     conn = _conn(tmp_path)
     settings = _settings(tmp_path, profile="mac")
-    set_setting(conn, settings.owner_id, "model_slot.image_embed", "siglip2-so400m-512")
+    set_setting(conn, APP_SCOPE, "model_slot.image_embed", "siglip2-so400m-512")
     assert settings.build_embedder(conn)[1] == "siglip2-so400m-512"
 
 
@@ -69,7 +69,7 @@ def test_unknown_stored_key_falls_back_to_the_default(tmp_path):
     # A downgraded install (or a catalog entry that was removed) must still boot.
     conn = _conn(tmp_path)
     settings = _settings(tmp_path, profile="jetson")
-    set_setting(conn, settings.owner_id, "model_slot.caption", "no-such-model")
+    set_setting(conn, APP_SCOPE, "model_slot.caption", "no-such-model")
     assert slots.resolve_key(conn, settings, "caption") == "gemma4-E2B"
 
 
@@ -78,7 +78,7 @@ def test_key_not_offered_on_this_profile_falls_back(tmp_path):
     # could never load it (design §8.1).
     conn = _conn(tmp_path)
     settings = _settings(tmp_path, profile="jetson")
-    set_setting(conn, settings.owner_id, "model_slot.caption", "qwen3-vl-8b")
+    set_setting(conn, APP_SCOPE, "model_slot.caption", "qwen3-vl-8b")
     assert slots.resolve_key(conn, settings, "caption") == "gemma4-E2B"
 
 
@@ -119,5 +119,5 @@ def test_cloud_ignores_stored_choices(tmp_path):
     # Cloud slots are config-only: vLLM serves one model per container.
     conn = _conn(tmp_path)
     settings = _settings(tmp_path, profile="cloud")
-    set_setting(conn, settings.owner_id, "model_slot.caption", "gemma4-E2B")
+    set_setting(conn, APP_SCOPE, "model_slot.caption", "gemma4-E2B")
     assert slots.resolve_key(conn, settings, "caption") == "qwen2.5vl-7b"

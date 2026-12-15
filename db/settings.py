@@ -1,12 +1,17 @@
-"""`app_settings` — owner-level settings the UI can change (design §6).
+"""`app_settings` — settings the UI can change (design §6).
 
-Today it holds the four model-slot choices (`models/slots.py`). A MISSING row means
-"fall back to the env override, else the profile default" — a default is never
-written out, so an untouched install and a fresh library resolve identically.
+Rows of an account hold its own choices (`feed_language`). Rows of `APP_SCOPE` hold
+the app-wide ones: the model slots (`models/slots.py`) and a planned update
+(`web/notice.py`). A MISSING slot row means "fall back to the env override, else the
+profile default" — a default is never written out, so an untouched install and a
+fresh library resolve identically.
 """
 
 import sqlite3
 from datetime import UTC, datetime
+
+# Account ids start at 1, so 0 is never an account.
+APP_SCOPE = 0
 
 
 def _now() -> str:
@@ -36,3 +41,7 @@ def all_settings(conn: sqlite3.Connection, owner_id: int) -> dict[str, str]:
             "SELECT key, value FROM app_settings WHERE owner_id = ?", (owner_id,)
         )
     }
+
+
+def delete_setting(conn: sqlite3.Connection, owner_id: int, key: str) -> None:
+    conn.execute("DELETE FROM app_settings WHERE owner_id = ? AND key = ?", (owner_id, key))

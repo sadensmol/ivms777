@@ -67,6 +67,7 @@ PROFILE_DEFAULTS: dict[Profile, dict[str, object]] = {
         # showed 461 MB and 1.2 GB had already gone to swap.
         "ram_budget_mb": 5000,
         "models_base_url": "http://models:9000",
+        "tunnel_metrics_url": "http://cloudflared:20250",
         "gpu_concurrency": 1,
         "llm_managed": True,
         "llm_idle_ttl_s": 120,
@@ -76,9 +77,10 @@ PROFILE_DEFAULTS: dict[Profile, dict[str, object]] = {
         # (~0.5 GB vs ~0.94 GB F16). If it still does not fit, llama-server aborts
         # and the error is surfaced; we shrink the footprint, never spill to CPU.
         "llm_ngl": 99,
-        # Smaller KV cache to shrink gemma's resident footprint on the 8 GB box
-        # (~0.5 GB less than 4096) — chat turns are short (design §3.1/§8.1).
-        "llm_ctx": 2048,
+        # 4096, not 2048: the story pass asks for up to 2000 answer tokens, and at 2048
+        # a long idea left ~273 — the answer was cut mid-JSON and the film failed for
+        # want of narration (design §3.1, §11.1).
+        "llm_ctx": 4096,
         "llm_port": 8080,
     },
     "cloud": {
@@ -89,6 +91,7 @@ PROFILE_DEFAULTS: dict[Profile, dict[str, object]] = {
         "inference_base_url": "http://inference:8000/v1",
         "ram_budget_mb": 60000,
         "models_base_url": "http://models:9000",
+        "tunnel_metrics_url": "http://cloudflared:20250",
         "gpu_concurrency": 4,
         "llm_managed": False,
         "llm_idle_ttl_s": None,
@@ -131,9 +134,27 @@ class Settings(BaseSettings):
     # backend. `app`/`worker` reach every model/LLM through `build_models_client()`.
     models_base_url: str | None = None
 
+    # The one owner when login is off, and the owner of the library that existed
+    # before accounts (the first account gets this id, §3.2).
     owner_id: int = 1
+    # Every page and API needs a logged-in account (§3.2). False keeps the
+    # single-owner app: no login, every request is `owner_id`.
+    require_login: bool = True
+    # The running build, shown by the update notice (§13). `make run-jetson` sets the
+    # short git commit; unset, the app's start time stands in for it.
+    version: str | None = None
     thumb_grid_px: int = 320
     thumb_detail_px: int = 1600
+    # Film sharing (§11.4). The public address of the player app, for an owner who runs
+    # a named Cloudflare tunnel; unset, the address is the quick tunnel's.
+    player_public_url: str | None = None
+    # cloudflared's local metrics address, where `/quicktunnel` names the quick tunnel.
+    # jetson/cloud: the compose service (PROFILE_DEFAULTS). mac: `make up` sets it to the
+    # `make player` tunnel, so a process started elsewhere (a test) never asks a live one.
+    tunnel_metrics_url: str | None = None
+    # The key that signs share links; unset, `share_secret_path` holds it.
+    share_secret: str | None = None
+    player_port: int = 8001
     page_size: int = Field(default=100, ge=1, le=500)
     # Minimum tag score for a model tag to count in the sidebar and filters.
     tag_score_min: float = Field(default=0.2, ge=0.0, le=1.0)
@@ -164,6 +185,19 @@ class Settings(BaseSettings):
     # is actually worth (`scripts/caption_ablation.py`): if it earns nothing, the
     # nomic text embedder can be dropped from the resident set entirely (§8.1).
     similar_use_captions: bool = True
+
+    # Near-duplicate stacks (§6.3): the lowest image cosine and the longest capture-time gap
+    # at which two photos join one stack. 0.92 is the film's "unmistakably alike" bar.
+    stack_min_cosine: float = Field(default=0.92, ge=0.5, le=1.0)
+    stack_max_gap_seconds: float = Field(default=60.0, gt=0.0, le=3600.0)
+
+    # Near-duplicates (§6.1). Two photos are near-duplicates when their 64-bit perceptual
+    # hashes differ in at most `duplicate_phash_max` bits and, when both are embedded, their
+    # image cosine is at least `duplicate_image_min`. The burst pair of TECH-73 differs in 2
+    # bits; a mirrored frame lands at ~32, the random-pair level. The cosine bar sits well
+    # above the similar-strip gate (0.80, the top 4% of pairs) so it confirms the same scene.
+    duplicate_phash_max: int = Field(default=10, ge=0, le=64)
+    duplicate_image_min: float = Field(default=0.90, ge=0.0, le=1.0)
 
     # Face groups (§6, §8). The lowest cosine similarity at which a new face joins a
     # group; None means the face model's declared `match_threshold` (`models/catalog.py`).
@@ -255,8 +289,8 @@ class Settings(BaseSettings):
     # while jetson's is inside its own container network and free.
     llm_port: int | None = None
     # KV-cache context length for the supervised `llama-server` (`-c`). Smaller =
-    # less resident RAM; jetson uses 2048 (chat turns are short) to give the 8 GB
-    # box headroom, mac/cloud 4096. Per-profile default below (env: IVMS777_LLM_CTX).
+    # less resident RAM; jetson 4096 (room for the story pass's answer), mac 32768.
+    # Per-profile default below (env: IVMS777_LLM_CTX).
     llm_ctx: int | None = None
     # The mmproj (vision projector) GGUF `llama-server` loads for captioning. Only
     # used where the service SUPERVISES gemma (jetson); mac reuses an external server.
@@ -305,11 +339,23 @@ class Settings(BaseSettings):
         return self.data_dir / "audio"
 
     @property
+    def share_secret_path(self) -> Path:
+        """The share-link signing key when `share_secret` is unset (§11.4). Read by the
+        app and the player; never in the database."""
+        return self.data_dir / "player" / "share.key"
+
+    @property
     def voices_dir(self) -> Path:
         """Saved-voice example WAVs and their conditioning blobs (§6, §11.1) — USER data,
         content-addressed. Never walked by the film's audio prune: only the voice
         deletion drain removes a file here."""
         return self.data_dir / "voices"
+
+    @property
+    def videos_dir(self) -> Path:
+        """Generated videos and their posters (§6, §11.2) — library items the app made,
+        content-addressed. Never a source folder."""
+        return self.data_dir / "videos"
 
     def embed_model_key(self, conn=None) -> str:
         """The name to record against a vector this process produces — the catalog

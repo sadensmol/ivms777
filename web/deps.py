@@ -26,6 +26,7 @@ class AppContext:
         originals: LocalStorage,
         audio: LocalStorage,
         voices: LocalStorage,
+        videos: LocalStorage,
     ) -> None:
         self.settings = settings
         self._db_path = db_path
@@ -36,6 +37,8 @@ class AppContext:
         # Saved-voice clips and conditioning blobs (§6) — user data; only the voice
         # deletion drain removes a file here (feed/saved_voices.py).
         self.voices = voices
+        # Generated videos and their posters (§11.2) — library items the app made.
+        self.videos = videos
         self._local = threading.local()
 
     @property
@@ -65,6 +68,7 @@ def build_context(settings: Settings) -> AppContext:
         originals=LocalStorage(settings.originals_dir),
         audio=LocalStorage(settings.audio_dir),
         voices=LocalStorage(settings.voices_dir),
+        videos=LocalStorage(settings.videos_dir),
     )
 
 
@@ -78,9 +82,9 @@ def _heal_vector_width(conn: sqlite3.Connection, settings: Settings) -> None:
     table is rebuilt and the embed stage requeued, exactly as a switch would.
     """
     from db.vectors import ensure_vec_dim
-    from ingest.jobs import reprocess
+    from ingest.jobs import reprocess_library
     from models.slots import resolve
 
     dim = resolve(conn, settings)["image_embed"].dim
     if ensure_vec_dim(conn, dim):
-        reprocess(conn, settings.owner_id, "embed", "taxonomy")
+        reprocess_library(conn, "embed", "taxonomy")

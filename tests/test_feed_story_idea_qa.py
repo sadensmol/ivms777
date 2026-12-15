@@ -9,7 +9,10 @@ from feed.director import direct
 from feed.signals import ShotSignal
 from feed.story import write_story
 
-TELL_MARKS = ("ЧТО ЭТО ЗА ДЕНЬ", "WHAT THE DAY WAS")
+# The one-day tell, and the tell of a film whose photographs are undated or over several days.
+TELL_MARKS = ("ЧТО ЭТО ЗА ДЕНЬ", "WHAT THE DAY WAS", "ЧТО ЭТО ЗА ВОСПОМИНАНИЕ", "WHAT THIS MEMORY IS")
+# The story check reads the story before it is cut (§11.1); its answer is not asked for here.
+REVIEW_MARKS = ("REVIEW THE STORY", "ПРОВЕРЬ РАССКАЗ")
 EXPAND_MARKS = ("Допиши", "more sentences")
 WEAVE_MARKS = ("ПРЕДЛОЖЕНИЕ", "SENTENCE:")
 MATCH_MARKS = ("Which numbered photograph",)
@@ -43,6 +46,8 @@ DRESSED = {
 def stage(prompt: str) -> str:
     if prompt.startswith("Translate into"):
         return "translate"
+    if any(mark in prompt for mark in REVIEW_MARKS):
+        return "review"
     for name, marks in (("tell", TELL_MARKS), ("expand", EXPAND_MARKS),
                         ("weave", WEAVE_MARKS), ("match", MATCH_MARKS)):
         if any(mark in prompt for mark in marks):

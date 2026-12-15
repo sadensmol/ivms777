@@ -116,10 +116,10 @@ def test_build_llm_process_pins_ngl_when_set():
 
 
 def test_build_llm_process_uses_profile_ctx():
-    # jetson shrinks the KV cache to 2048 to fit the 8 GB box; mac keeps 4096.
+    # jetson serves 4096: room for the story pass's 2000-token answer (§3.1).
     assert build_llm_process(Settings(profile="jetson"))._cmd[
         build_llm_process(Settings(profile="jetson"))._cmd.index("-c") + 1
-    ] == "2048"
+    ] == "4096"
 
 
 def test_build_llm_process_mmproj_name_is_configurable():

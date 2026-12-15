@@ -168,7 +168,7 @@ def test_the_person_leaf_shows_the_name_voices_faces_and_photos_in_place(client)
     assert all(f'src="/thumb/{photo}"' in body for photo in photos)
     assert not _links_to(body, f"/faces/{group}")
     assert not _links_to(body, f"/voices/{voice.id}")
-    assert all(not _links_to(body, f"/photo/{photo}") for photo in photos)
+    assert all(_links_to(body, f"/photo/{photo}?ctx=person:{ann}") for photo in photos)
 
 
 def test_a_person_with_no_voice_says_so(client):

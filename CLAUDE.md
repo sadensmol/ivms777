@@ -1,5 +1,7 @@
 # ivms777 — project instructions
 
+@AGENTS.md
+
 ## docs/design.md is the source of truth
 
 `docs/design.md` describes the **current** state of the app, not a historical
@@ -206,7 +208,7 @@ yourself, and never work around it by loading the model locally.
 ## Everything hot-reloads — NEVER ask the user to restart
 
 `make up` runs every process with reload: `app` (`--reload`), `worker`
-(`watchfiles`), and `models` (`--reload`, scoped to `modelsvc audio models embedding
+(`watchfiles`), and `models` (`--reload`, scoped to `modelsvc audio animation models embedding
 captioning inference`). A code change is live within seconds.
 
 So **never end a task with "restart `make up`"**. If a change genuinely does not take

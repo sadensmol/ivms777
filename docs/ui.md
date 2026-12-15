@@ -15,7 +15,9 @@ model; this file is the per-route detail. Section references point into
   the menu never re-renders and the resource bar never blanks. Boost is **scoped to
   these links only**: every grid↔leaf drill-down (photo, similar, prev/next) is a
   full navigation, so §13.1's bfcache-based `history.back()` is unaffected.
-- **Resource bar** — live status at the **right of the nav row** on **every** page.
+- **Resource bar** — live status at the **right of the nav row** on **every** page
+  of the app shell, and on the film page (`/feed/{key}`) while its film is made or
+  waits, first in that page's top control row.
   It polls `GET /api/resources` (~2 s) and always renders the same shape:
 
   `RAM 7.1/7.4 GB · CPU 5% 51°C · GPU 99% 58°C · captioning · gemma4-E2B +vision`
@@ -48,6 +50,20 @@ model; this file is the per-route detail. Section references point into
   it alone knows. When it is unreachable those degrade to "no model info" and every
   other field is unaffected.
 
+## Accounts and the update notice
+
+- **`/login`, `/signup`** — a login and a password, on a page with no app nav (design
+  §3.2). A refusal shows the form again with one message and keeps the typed login; a
+  wrong login and a wrong password get the same message. After a login the person lands
+  on the page they asked for, with its query (`next`). While no account exists,
+  `/signup` says the first account takes over the library already on the device.
+- **Nav** — the logged-in login name and a **Log out** button, right of the resource
+  bar. Log out ends the session and shows `/login`.
+- **Update notice** — a bar across the top of every page, the login pages too, fed by
+  `GET /api/status` every 3 s (design §13): "A new version will be applied in about
+  N s…", "Applying a new version — reconnecting…", or "A new version is running" with
+  **Reload**. It never reloads the page by itself.
+
 ## Language switch (EN / RU)
 
 Right after ⚙ sit two small buttons, **EN** and **RU**; the current language is
@@ -78,6 +94,8 @@ and Esc/backdrop/× just closes it.
   flight, otherwise not polled at all), or **Download** for one not yet fetched. A
   failed download shows the error and offers a retry; nothing else in the dialog is
   blocked by it.
+- **The choices are app-wide** (design §3.2, §4.1): a line under the title says the
+  models serve every account and that a change re-processes every account's photos.
 - **Selecting a different entry does not switch anything.** It reveals the
   consequence line — "Switching re-runs *embed, taxonomy* for **4,812 photos**"
   (the count comes from `jobs`), plus "search results will be incomplete until it
@@ -110,7 +128,11 @@ and Esc/backdrop/× just closes it.
   command line to run next. Cancel returns to `/organize` with its state intact
   (design §13.1).
 - `/library` — infinite-scroll thumbnail grid. Hover shows caption and top tags; an
-  `×N` badge marks photos with exact duplicates. Left sidebar has two filter groups
+  `×N` badge marks photos with exact duplicates. A near-duplicate stack (design §6.3)
+  is one tile with a stack badge that counts its photos; it opens the stack on the
+  photo page (`ctx=stack:<id>`). The toolbar links to **Review stacks (N)**, the
+  `/stacks` page: every stack with its photos, **Make cover**, **Remove from stack**,
+  and the stacking job line (stage, percentage, Cancel, Find stacks again). Left sidebar has two filter groups
   with counts: model-derived tags per dimension, and EXIF facets (camera, lens, ISO
   and aperture ranges, year, time of day, orientation). A sort control offers capture
   date or any numeric facet. Filters and sort **apply on change** — no Apply button —
@@ -135,7 +157,11 @@ and Esc/backdrop/× just closes it.
   library. The collection travels in a `ctx` URL parameter, which the route resolves
   to the ordered id list. The panel leads with the **collection's identity** — its
   title, description, and `N / M` position — shown on every photo of it, and only then
-  the photo's own data. Closing returns to the collection's top-level grid (the
+  the photo's own data. A photo opened from a person page carries `ctx=person:<id>`:
+  it reads "In <name>", pages through that person's photos newest shot first, and
+  closes back to the person page (`history.back()`, `/people/<id>` as the fallback); a
+  missing or foreign person, or a photo the person is not in, is a plain library leaf.
+  Closing returns to the collection's top-level grid (the
   album/memory/filtered library) with state and scroll intact via the browser's
   history; every in-photo nav (paging, similar) uses replace, so close always lands on
   the grid, never on a prior photo. The per-photo panel carries everything known about
@@ -234,6 +260,17 @@ and Esc/backdrop/× just closes it.
     "… No film to delete." when there is none. When the memory has an edited narration
     (design §11.3), the text adds "Deletes your edited narration in: <Language>, …."
     (only the languages that have one). The narrator choices stay.
+  - **✕ Delete memory** (on a tribute card **✕ Delete tribute**) sits under the retell
+    text. It asks first: "Delete this memory? Its films, notes and edited narration are
+    deleted too. Its photos stay in the library." On yes it posts
+    `POST /organize/memories/{id}/delete` (the memory's stored id) through htmx, and the
+    answer reloads the page in place (`HX-Refresh`), so the grid keeps its scroll and
+    every card gets its new key; without JavaScript the answer is a redirect to the same
+    grid. A deleted tribute's person stays in the tribute picker, like every person with
+    enough photos (a person can have several tributes). The button is
+    disabled while Rebuild memories or a Retell runs, and a delete sent meanwhile deletes
+    nothing and returns to the grid. An id that is not one of the owner's memories
+    answers 404.
   - The film rows and the retell control **refresh in place**, never with a page
     reload: while a film of that memory is being made or waits, the card's block polls
     `/organize` every 1.5 s and swaps only itself, and stops when the work ends; on a
@@ -246,7 +283,8 @@ and Esc/backdrop/× just closes it.
   characters, unique per owner, case-insensitive) and **Create**; an empty, too long or
   taken name is refused with its reason and nothing is written.
   - Each person is a **card**, a plain `<a href="/people/{id}">` (a full navigation,
-    never boosted — the one grid→leaf push): the name, the names of their voices, and
+    never boosted — the one grid→leaf push): the name, their relation to the owner when
+    set ("Me", "Wife", …; «Это я», «Жена» in Russian), the names of their voices, and
     "N faces". With no person, the grid reads "No people yet."
   - **Faces to name** follows the cards: every face group of the owner with no person
     and at least the minimum number of faces (2 by default, env-overridable in
@@ -258,13 +296,27 @@ and Esc/backdrop/× just closes it.
     grid→leaf push). With no such group the section is absent.
   - The routes (`web/people_api.py`): `GET /people`, `POST /people` (form `name`;
     answers the cards), `GET /people/{id}` (the person leaf),
-    `POST /people/{id}/rename` (form `name`) and `POST /people/{id}/delete` (409 with its
-    reason while the person owns a voice). A name error answers 400 (empty or too long)
+    `POST /people/{id}/rename` (form `name`), `POST /people/{id}/nickname` (form
+    `nickname`; empty clears it, over 80 characters answers 400 with its reason and changes
+    nothing), `POST /people/{id}/relation` (form `relation`: empty for none, `me` or a
+    relation; answers the person leaf; a value outside the list is a 400 with its reason
+    and writes nothing) and `POST /people/{id}/delete` (409 with its reason while the
+    person owns a voice). A name error answers 400 (empty or too long)
     or 409 (taken) with its reason. A foreign or unknown id is a 404 on every
     `/people/{id}…` route.
 - `/people/{id}` — one person, the **leaf** of the People grid (design §13.1).
   - **Header:** "People › <name>" — "People" is a link that closes the page — a **⋯**
-    menu with **Rename…** (the New person rules) and **Delete person…**, and a **×**.
+    menu with **Rename…** (the New person rules), **Name in films** and **Delete
+    person…**, and a **×**. **Name in films** (Russian «Имя в фильмах») is the person's
+    nickname: a film calls the person by it, else by the first word of the name, never by
+    the surname (design §6, §11.1). The field shows the stored nickname, its placeholder is
+    the first word of the name, and **Save** posts it; an empty value clears it.
+  - **Who is this to you?** (design §6): the person's relation label when set, then a
+    native `<select>` — "Not set", "Me", Wife, Husband, Son, Daughter, Mother, Father,
+    Brother, Sister, Grandmother, Grandfather, Grandson, Granddaughter, Aunt, Uncle,
+    Niece, Nephew, Friend — and **Save**, a `fetch` POST to `/people/{id}/relation`
+    that swaps the leaf in place. Marking another person "Me" moves it from the person
+    who had it.
   - Then, all in place, with no link to another leaf (design §13.1): the person's
     **Voices** by name, as plain text ("No voices yet." with none), then **Record a
     voice**, a plain `<a href="/voices?person=<id>">` to the Voices grid (a grid, not a
@@ -273,7 +325,25 @@ and Esc/backdrop/× just closes it.
     device." and no link; their **Faces**:
     each face group attached to them with up to four crops, "N faces" and **Remove from
     this person** (the group returns to "Faces to name"), "No faces yet." with none;
-    and the thumbnails of the **Photos** with their faces, newest first, as plain images.
+    and the thumbnails of the **Photos** with their faces, newest first. The page is the
+    grid of its photos: each thumbnail is a plain `<a href="/photo/<photo>?ctx=person:<id>">`
+    (a full navigation, the one push; design §13.1).
+  - **Face viewer** (design §13): every crop of the Faces section opens the face viewer
+    at that face, and **Go through faces (N)** opens it at the first face. It is one
+    `<dialog id="face-viewer">` from `_face_viewer.html`, driven by `face-viewer.js`,
+    shared with `/faces/{id}`. The page lists the faces it covers in a hidden
+    `.face-viewer-list` (every face of the person: groups in page order, faces in group
+    order). The viewer shows the crop, the thumbnail of the face's photo and `N / M`;
+    ‹ / › and ← / → step (not while a field of the viewer has focus). For the face
+    shown: **This is** <person> + **Attach** (Link: a select of the owner's people but
+    the face's own person; the face moves alone, pinned, into that person's largest
+    group or a new group of theirs; a face alone in its group attaches its group),
+    **Not this person** (the face alone goes to a new pinned group under "Faces to name";
+    offered when the group has a person or more than one face) and **Delete face** (asks
+    first; the face is hidden for good, design §6). A refused action shows its reason in
+    the viewer's error line. After an action the page part is fetched again and swapped
+    in place; the viewer keeps its place, and closes when no face is left. The viewer
+    pushes no history and leaves the URL as it is; Esc closes it before the page.
   - **Delete person** is refused with its reason while the person owns a voice, one
     being deleted included. Otherwise the person goes, their face
     groups return to "Faces to name", no photo, face or voice is deleted, and the page
@@ -282,8 +352,8 @@ and Esc/backdrop/× just closes it.
     shows its reason in the page's error line. None pushes history.
   - **Close** (×, the "People" link, Esc) goes up to the grid: `history.back()` when the
     page carries `data-from-grid` (set at mount when `document.referrer` has the same
-    origin and the path `/people`), else `location.replace("/people")`. The page holds
-    no level of its own, so Esc closes at once.
+    origin and the path `/people`), else `location.replace("/people")`. The open face
+    viewer is the page's one level of its own: Esc closes it first, then the page.
 - `/voices` — **Voices** (design §6, §11.1, §13): the voices that can narrate a film,
   each owned by a person. It is a **top-level grid** (design §13.1), the sixth nav link,
   with no × and no `ctx`. The head reads "A voice is a person's own voice. It can narrate a
@@ -342,8 +412,10 @@ and Esc/backdrop/× just closes it.
   - The face routes (`web/faces_api.py`): `GET /faces/{id}` (the group leaf),
     `POST /faces/{id}/assign` (form `person_id`), `POST /faces/{id}/person` (form
     `name`: create a person for the group), `POST /faces/{id}/unassign`,
-    `POST /faces/face/{face_id}/release` (Not this person) and
-    `GET /faces/crop/{face_id}` (a JPEG). The literal paths come before
+    `POST /faces/face/{face_id}/release` (Not this person),
+    `POST /faces/face/{face_id}/link` (form `person_id`: move this one face to the
+    person; 204), `POST /faces/face/{face_id}/delete` (Delete face: hide it for good;
+    204) and `GET /faces/crop/{face_id}` (a JPEG). The literal paths come before
     `/faces/{id}`. A foreign or unknown id is a 404 on every route.
 - `/voices/{id}` — one voice, the **leaf** of the Voices grid (design §13.1).
   - **Header:** "Voices › <name>" — "Voices" is a link that closes the page (below) —
@@ -540,7 +612,9 @@ and Esc/backdrop/× just closes it.
     attached, and **×**, then "N faces". Then every face of the group as a crop (cut
     from the photo's 1600 px detail thumbnail by the face box plus a margin of 20% of
     its side, on request; no file is stored), newest photo first, each with **Not this
-    person** when the group holds more than one face.
+    person** when the group holds more than one face. Each crop opens the **face
+    viewer** (see `/people/{id}`) over the group's faces. When its last face is deleted
+    the group is gone, and the page closes up to the grid as below.
   - **Attach to a person:** a select of the owner's people (from `people`, by name)
     and **Attach**. **New person:** a name (the New person rules: 1-80 characters,
     unique per owner, case-insensitive) and **Create**; a taken or empty name is
@@ -560,13 +634,44 @@ and Esc/backdrop/× just closes it.
     the page carries `data-from-grid` (set at mount when `document.referrer` has the
     same origin and the path `/people`), else `location.replace("/people")`. The page
     holds no level of its own, so Esc closes at once.
+- `/library/videos` — the **Generated videos** grid (design §11.2, §13): the account's
+  ready videos, newest first. A tile is a plain link to `/video/{id}?ctx=videos` (the one
+  push) with the poster (`GET /video/{id}/poster`), a **Generated** badge, the title,
+  the film language and the length (`m:ss`). An empty grid says how to make a video.
+  `/library` links here from its toolbar.
+- `/video/{id}?ctx=videos` — one generated video, a leaf under that grid: "Generated
+  videos · N / M", ✕ (`history.back()`, fallback `/library/videos`), ‹ › and the arrow
+  keys (`location.replace`, inside the grid's order), a `<video>` over
+  `GET /video/{id}/file` (byte ranges), **↓ Download video**
+  (`/video/{id}/file?download=1`, an attachment named after the title), the badge, the
+  language, the length and the day. Esc pauses a playing video, then closes. Another
+  account's video is a 404.
+- **Make video** (`POST /feed/{key}/video`, form `lang`) — on a ready film, under the
+  settings region of the header. While the job runs or waits, the row polls
+  `GET /feed/{key}/video/progress?lang=` (stage, percentage, Cancel →
+  `POST /feed/{key}/video/cancel`). Under the button: the last attempt's failure, or
+  "interrupted" for an attempt the app restarted under; a link to Generated videos once
+  the film has a video. With no video model on the device the row says so instead, and
+  a direct POST answers 409 with that sentence; a film that is not ready answers 409.
 - `/feed/{key}` — the **memory film**: one memory played fullscreen as a directed
   short (design §11.1). Its controls sit in **one header** at the top: an **action
-  row** — the language selector, ↓ Download (ready film only) and the × close — that
+  row** — the language selector, ↓ Download and ❚❚ Pause (ready film only; Pause only while it plays) and the × close — that
   wraps on a narrow window, and below it, on a ready film, a **settings region** with
-  the ↻ Regenerate form, which scrolls inside its own bounded height. No control has a
-  fixed offset from another, each fades on its own (an exporting ↓ Download stays
-  fully visible), and the header's empty parts pass clicks through to the film. The
+  the ↻ Regenerate form. The region folds like **Tell the story better**: a bar with
+  **↻ Regenerate** and the **Film settings ▾** toggle (Russian: «Настройки фильма»), and a
+  body with the lines below, the film's idea and the narrator picker. It is folded on the
+  first visit; each click on the toggle is remembered in the browser
+  (`ivms777.settings.collapsed`), apart from the notes sheet's state. ↻ Regenerate works
+  while folded and is the button that lights up when the film is out of date. Open, the
+  body scrolls inside its own bounded height with a thin dark scrollbar. No control has a
+  fixed offset from another, and the header's empty parts pass clicks through to the
+  film. While the film plays the controls are hidden, not dimmed: the settings region
+  (folded or open, with its scrollbar) is hidden for the whole playback, and the action
+  row and the busy notice hide after 2.5 s without pointer activity. A pointer move, a
+  pointer press or Tab shows them again; they stay while the pointer is over a header
+  control. Pause, the end and Esc show everything as before. Each control hides on its
+  own: an exporting ↓ Download stays fully visible and clickable, and a lit ↻ Regenerate
+  stays as the button alone, without the Film settings toggle. The
   language selector reads **Film language** (English / Русский), with a **✓** on each
   language whose film is ready; each language is prepared and cached separately, so
   switching offers its own Prepare rather than discarding the other.
@@ -586,7 +691,8 @@ and Esc/backdrop/× just closes it.
   It is the one route that does **not** use the app shell — a fullscreen player has
   no room for the nav, and boosting it would break §13.1's history invariant — so it
   renders its own black page with its own stylesheet.
-  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one field,
+  - **The film's idea:** both film forms, Prepare and ↻ Regenerate, start with one full-width
+    field that grows with its text (no scrollbar or resize handle of its own),
     **The film's idea** (design §11.1), holding the memory's stored idea. Under it, **Use
     an idea:** buttons fill the field: each idea a stored film of this memory used (its
     text, cut to 60 characters, the whole text as the tooltip) and **The memory's plot**
@@ -594,11 +700,21 @@ and Esc/backdrop/× just closes it.
     edited narration the form also says "Your edited narration is spoken as written: the
     idea changes none of its words." An idea over 1000 characters is refused under the
     form with its length.
-  - **Not prepared yet:** the memory's title and description over a **Prepare this
-    memory** button, with a one-line note that generating the soundtrack and
-    narration runs once, on this machine, and is kept until the memory is rebuilt.
+  - **Not prepared yet:** the memory's title and description, centred, over the Prepare
+    form — a left-aligned card at most 36rem wide with a **Prepare this memory** button.
+    Above the button, one closed fold-out, **Customize the idea and narrator**, holds The
+    film's idea and the Narrator select with their help lines; it opens on load when the
+    memory has a stored idea or a stored narrator for the language. Under the button sits
+    a one-line note that generating the soundtrack and narration runs once, on this
+    machine, and is kept until the memory is rebuilt. The screen scrolls as one region,
+    with a thin dark scrollbar, when it is taller than the window; on a window 66rem or
+    wider it leaves the right column free while the notes sheet shows.
     While the background job runs, an HTMX poll shows "Composing music and
-    narration…" and reloads the page the moment it finishes.
+    narration…" and reloads the page the moment it finishes. While the film is made
+    or waits behind another film, the top control row starts with the app's live
+    resource bar (the shell's `resources.js`, same text, ~2 s), and × stays at the
+    right end; the bar wraps on a narrow window. The ready player and the Prepare
+    screen with no build have no resource bar.
   - **Tell the story better:** the notes panel (design §11.3) also lists the film's
     narration, one row per passage, so the user edits the words instead of writing the
     story again. Its data is `<script id="narration-data" type="application/json">`
@@ -609,7 +725,8 @@ and Esc/backdrop/× just closes it.
       note id, sorted by time (a passage's start, a note's `at`; on a tie the passage
       first); passages with no time come first, in telling order, then the notes. The
       folded bar's count is all rows: passages plus notes. Passages never float as
-      bubbles. The panel keeps its hide, open and fold rules.
+      bubbles. The panel keeps its hide, open and fold rules. On the Prepare screen it
+      shows only when the memory has notes or an edited narration of the language.
     - **Scrolling:** `.feed-notes-body` is the panel's one scrolling region, with a visible
       thin scrollbar, so every row and the Add form can be reached however many rows there
       are. The title bar does not scroll. The body stays inside the panel's height limit,
@@ -702,7 +819,8 @@ and Esc/backdrop/× just closes it.
       - **Outdated:** a proposal for rows that changed reads "These words were written for
         an older narration. Ask again." It offers Dismiss and no **Use this**.
   - **Narrator:** the Prepare form and the ↻ Regenerate form each carry the select
-    **"Narrator for the next film"**, always shown, on every device. Its options:
+    **"Narrator for the next film"**, on every device (on the Prepare screen inside
+    the Customize fold-out). Its options:
     "Automatic — the app picks a voice for this memory"; a **Preset voices**
     group, one option per catalog speaker of the film's language ("<name> — <gender>,
     <register>: <note>"); and a **Saved voices** group with every saved voice not being
@@ -759,7 +877,10 @@ and Esc/backdrop/× just closes it.
     shot's written line fades up from the bottom. The generated track loops underneath
     and **ducks automatically while the narration speaks** (WebAudio gain ramp, not a
     volume jump).
-  - **Controls:** **space** play/pause, **←** / **→** step a shot back or forward,
+  - **Controls:** **space** play/pause, **❚❚ Pause** in the action row while the film plays
+    (not before the first play, while paused, at the end or while recording; Russian
+    «❚❚ Пауза»; it hides with the action row after 2.5 s idle), **←** / **→** step a shot
+    back or forward,
     **Esc** or the **×** close. Stepping never touches history — §13.1 rule 3 — so
     close is always exactly one step back to `/organize?by=memories`, with the grid's
     scroll restored by bfcache. `prefers-reduced-motion` drops only the CAPTION's
@@ -787,6 +908,29 @@ and Esc/backdrop/× just closes it.
   memory"** answer additionally renders that memory as the **same Organize memory
   card** below the reply; opening a photo from it pages **within the memory**
   (`ctx=chat-memory:<key>`) and closes back to the conversation (§10, §13.1).
+
+- `/shares` — the owner's **Shared links** (design §3.2, §13), opened from **Shared links**
+  in the Organize head. One row per active link: the target title, the kind (memory or
+  album), the expiry (never, or the last valid date, `YYYY-MM-DD`), the link URL in a
+  read-only field, and **Revoke** (`hx-post="/shares/<id>/revoke"`, answered with the
+  rows in place); a row with a password says "with a login and password" beside its expiry.
+  While the player (design §11.4) is reachable, every link reads
+  `<public address>/s/<JWT>`, else this app's `/s/<token>`. Every Organize card has a
+  closed **Share…** block — expiry date, **Show people's names** (unchecked), an optional
+  **Login** and **Password** (set together, refused with the reason otherwise), **Create
+  link** — an htmx POST to `/shares` with the
+  album's `fingerprint` (title + photo ids), that shows the linked title and the new URL,
+  or the refusal's reason (409 when the album changed since the page loaded), under the
+  form.
+- `/s/<token>` — the viewer's shared page, with no app shell (`share.html`, `share.css`):
+  title, description, for a memory link a **▶ Play film** button (and one link per other
+  ready language) that opens the film player over the page, then the photo grid.
+  `/s/<token>/photo/<id>` is the leaf: the link title and `N / M`, the detail preview,
+  ‹ / › (`location.replace`) and × (`history.back()`, fallback `/s/<token>`), Esc closes
+  (`share.js`). No nav, no notes, no narration panel, no download. A link with a password
+  shows a login form first (`share_locked.html`: Login, Password, **Open**; the title
+  hidden); a wrong pair shows one refusal for both. The separate **player** serves these
+  same pages to the internet, with a JWT in place of `<token>` (design §11.4).
 
 ## Nav order
 

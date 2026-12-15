@@ -27,6 +27,8 @@ from modelsvc.backends.base import (
     SpeakerEmbedRefused,
     TranscribeNotOffered,
     TranscribeRefused,
+    VideoInputRefused,
+    VideoNotOffered,
 )
 from modelsvc.scheduler import Priority
 from modelsvc.slots import (
@@ -35,6 +37,7 @@ from modelsvc.slots import (
     LLM_UNITS,
     SPEAKER_EMBED_UNIT,
     TRAIN_UNIT,
+    VIDEO_UNIT,
     catalog_payload,
 )
 from modelsvc.voice_bakes import BakeNotOffered, BakeOnly, VoiceBakes, VoiceGate
@@ -227,6 +230,25 @@ class CompositeBackend:
                 "seconds": result["seconds"], "elapsed_s": result["elapsed_s"],
                 "pipeline": result["pipeline"]}
 
+    def video_clip(self, image: bytes, prompt: str, seconds: float,
+                   seed: int | None = None) -> dict:
+        entry = catalog.video_model_for(self._profile)
+        if entry is None or self._slots is None or not self._slots.has_unit(VIDEO_UNIT):
+            raise VideoNotOffered("there is no video model on this device")
+        revision = entry.source.revision
+        result = self._run([VIDEO_UNIT], Priority.BATCH, "animating",
+                           lambda: self._slots.worker(VIDEO_UNIT).call(
+                               "clip", image, prompt, seconds, seed))
+        if result.get("revision") != revision:
+            raise RuntimeError(
+                f"video identity mismatch: routed {entry.key}@{revision}, "
+                f"the child answered {result.get('revision')}"
+            )
+        if "refused" in result:
+            raise VideoInputRefused(result["refused"])
+        return {key: result[key] for key in
+                ("video", "last_frame", "seconds", "fps", "width", "height", "model")}
+
     def detect_faces(self, image: bytes) -> dict:
         entry = catalog.face_model_for(self._profile)
         if entry is None or self._slots is None or not self._slots.has_unit(FACES_UNIT):
@@ -311,6 +333,15 @@ class CompositeBackend:
         if self._text is None:
             raise NotImplementedError("text backend not wired")
         return self._text.text_context()
+
+    def text_tokens(self, text: str) -> int | None:
+        # Under the `llm` unit, unlike `text_context`: the count needs the server UP, and
+        # the supervised jetson server stops after its idle timeout. The story call that
+        # follows needs it loaded anyway.
+        if self._text is None:
+            raise NotImplementedError("text backend not wired")
+        return self._run(["llm"], Priority.INTERACTIVE, "planning",
+                         lambda: self._text.text_tokens(text))
 
     def text_embed(self, model: str, texts: list[str]) -> list[list[float]]:
         if self._text is None:

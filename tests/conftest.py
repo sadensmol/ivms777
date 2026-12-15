@@ -19,9 +19,11 @@ def settings(tmp_path: Path) -> Settings:
     # profile now defaults to localhost:9000 (everything is host-native, §3.1),
     # so a developer running `make up` would otherwise have the suite talk to
     # their LIVE models service. The suite is offline and hermetic.
+    # `require_login=False`: these suites test their features as the single owner; the
+    # account tests build their own settings with login on (§3.2).
     return Settings(
         data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
-        models_base_url="http://models.invalid:9000",
+        models_base_url="http://models.invalid:9000", require_login=False,
     )
 
 

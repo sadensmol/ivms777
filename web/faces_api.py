@@ -23,7 +23,10 @@ from ingest.people import (
     assign_group,
     create_person_for_face,
     create_person_for_group,
+    dismiss_face,
+    get_person,
     group_detail,
+    link_face,
     list_people,
     people_in_photos,
     photo_faces,
@@ -31,6 +34,7 @@ from ingest.people import (
     unassign_group,
 )
 from ingest.thumbs import thumb_key
+from web.accounts_api import current_owner
 from web.deps import AppContext
 from web.people_api import refuse_person
 
@@ -65,7 +69,7 @@ def register(
     templates: Jinja2Templates,
 ) -> None:
     def _leaf(request: Request, ctx: AppContext, group: FaceGroup) -> HTMLResponse:
-        people = list_people(ctx.conn, ctx.settings.owner_id)
+        people = list_people(ctx.conn, current_owner())
         return templates.TemplateResponse(
             request, "face_group.html", {"group": group, "people": people}
         )
@@ -77,7 +81,7 @@ def register(
             "SELECT f.box_x, f.box_y, f.box_w, f.box_h, p.content_hash, p.thumb_key"
             " FROM faces f JOIN photos p ON p.id = f.photo_id"
             " WHERE f.id = ? AND p.owner_id = ?",
-            (face_id, ctx.settings.owner_id),
+            (face_id, current_owner()),
         ).fetchone()
         if row is None or row["thumb_key"] is None:
             raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
@@ -94,7 +98,7 @@ def register(
     @app.get("/faces/{group_id}", response_class=HTMLResponse)
     def face_group_page(request: Request, group_id: int) -> HTMLResponse:
         ctx = context()
-        group = group_detail(ctx.conn, ctx.settings.owner_id, group_id)
+        group = group_detail(ctx.conn, current_owner(), group_id)
         if group is None:
             raise HTTPException(status_code=404, detail=GROUP_NOT_FOUND)
         return _leaf(request, ctx, group)
@@ -104,7 +108,7 @@ def register(
         request: Request, group_id: int, person_id: int = Form(default=0)
     ) -> HTMLResponse:
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         if group_detail(ctx.conn, owner_id, group_id) is None:
             raise HTTPException(status_code=404, detail=GROUP_NOT_FOUND)
         group = assign_group(ctx.conn, owner_id, group_id, person_id)
@@ -118,7 +122,7 @@ def register(
     ) -> HTMLResponse:
         ctx = context()
         try:
-            group = create_person_for_group(ctx.conn, ctx.settings.owner_id, group_id, name)
+            group = create_person_for_group(ctx.conn, current_owner(), group_id, name)
         except PersonError as error:
             raise refuse_person(error) from error
         if group is None:
@@ -129,7 +133,7 @@ def register(
     def face_release(request: Request, face_id: int) -> HTMLResponse:
         """Answers the group the face left, or its new group when the old one is gone."""
         ctx = context()
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         before = ctx.conn.execute(
             "SELECT f.group_id FROM faces f JOIN photos p ON p.id = f.photo_id"
             " WHERE f.id = ? AND p.owner_id = ?",
@@ -148,7 +152,7 @@ def register(
         return _leaf(request, ctx, left if left is not None else released)
 
     def _layer(request: Request, ctx: AppContext, photo_id: int) -> HTMLResponse:
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         return templates.TemplateResponse(
             request,
             "_photo_faces.html",
@@ -161,7 +165,7 @@ def register(
         )
 
     def _check_face(ctx: AppContext, photo_id: int, face_id: int) -> None:
-        faces = photo_faces(ctx.conn, ctx.settings.owner_id, photo_id)
+        faces = photo_faces(ctx.conn, current_owner(), photo_id)
         if all(face.id != face_id for face in faces):
             raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
 
@@ -172,7 +176,7 @@ def register(
         ctx = context()
         photo = ctx.conn.execute(
             "SELECT 1 FROM photos WHERE id = ? AND owner_id = ?",
-            (photo_id, ctx.settings.owner_id),
+            (photo_id, current_owner()),
         ).fetchone()
         if photo is None:
             raise HTTPException(status_code=404, detail=PHOTO_NOT_FOUND)
@@ -185,7 +189,7 @@ def register(
         """Attach the face's group to the owner's person; answers the faces layer."""
         ctx = context()
         _check_face(ctx, photo_id, face_id)
-        if assign_face(ctx.conn, ctx.settings.owner_id, photo_id, face_id, person_id) is None:
+        if assign_face(ctx.conn, current_owner(), photo_id, face_id, person_id) is None:
             raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
         return _layer(request, ctx, photo_id)
 
@@ -197,17 +201,35 @@ def register(
         ctx = context()
         _check_face(ctx, photo_id, face_id)
         try:
-            named = create_person_for_face(ctx.conn, ctx.settings.owner_id, photo_id, face_id, name)
+            named = create_person_for_face(ctx.conn, current_owner(), photo_id, face_id, name)
         except PersonError as error:
             raise refuse_person(error) from error
         if named is None:
             raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
         return _layer(request, ctx, photo_id)
 
+    @app.post("/faces/face/{face_id}/link")
+    def face_link(face_id: int, person_id: int = Form(default=0)) -> Response:
+        """Move this one face to the owner's person (the face viewer's Link)."""
+        ctx = context()
+        owner_id = current_owner()
+        if get_person(ctx.conn, owner_id, person_id) is None:
+            raise HTTPException(status_code=404, detail=PERSON_NOT_FOUND)
+        if link_face(ctx.conn, owner_id, face_id, person_id) is None:
+            raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
+        return Response(status_code=204)
+
+    @app.post("/faces/face/{face_id}/delete")
+    def face_delete(face_id: int) -> Response:
+        """Delete face: hide the face for good (the face viewer's Delete face)."""
+        if not dismiss_face(context().conn, current_owner(), face_id):
+            raise HTTPException(status_code=404, detail=FACE_NOT_FOUND)
+        return Response(status_code=204)
+
     @app.post("/faces/{group_id}/unassign", response_class=HTMLResponse)
     def face_group_unassign(request: Request, group_id: int) -> HTMLResponse:
         ctx = context()
-        group = unassign_group(ctx.conn, ctx.settings.owner_id, group_id)
+        group = unassign_group(ctx.conn, current_owner(), group_id)
         if group is None:
             raise HTTPException(status_code=404, detail=GROUP_NOT_FOUND)
         return _leaf(request, ctx, group)

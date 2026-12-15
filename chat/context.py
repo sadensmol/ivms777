@@ -4,8 +4,8 @@ import sqlite3
 _FACT_KEYS = ("camera_model", "lens", "iso", "aperture", "shutter_speed",
               "focal_length", "place_city", "place_country")
 
-# The prompt must fit the SMALLEST context we run: jetson's `llm_ctx: 2048` (§3.1,
-# kept small so gemma's resident footprint fits the 8 GB board). A photo block is
+# The prompt must fit a SMALL context: jetson's `llm_ctx` was 2048 when this was set
+# (§3.1; 4096 now). A photo block is
 # ~50-80 tokens, so 12 of them plus the system prompt and the question overran it
 # and `llama-server` rejected the request outright — "request (2323 tokens) exceeds
 # the available context size (2048 tokens)" — which kills the answer stream

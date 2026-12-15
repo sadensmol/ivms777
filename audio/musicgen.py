@@ -63,6 +63,8 @@ class MusicGen:
         self._model = MusicgenForConditionalGeneration.from_pretrained(repo).to(device).eval()
         self._sample_rate = int(self._model.config.audio_encoder.sampling_rate)
         self._frame_rate = int(self._model.config.audio_encoder.frame_rate)
+        self._max_positions = int(self._model.config.decoder.max_position_embeddings)
+        self._codebooks = int(self._model.config.decoder.num_codebooks)
         self._torch = torch
 
     def warm(self) -> None:
@@ -133,11 +135,17 @@ class MusicGen:
         decode: dict = {}
         if temperature is not None:
             decode["temperature"] = float(temperature)
+        # The decoder holds the start step, the lead-in frames and the new frames, and
+        # it must stay inside its declared position table: past it `transformers` reads
+        # out of range and CUDA aborts the whole score (TECH-83). One step per codebook
+        # is the margin for the codebooks' staggered delay.
+        lead_in = 0 if tail is None else -(-tail.shape[-1] * self._frame_rate // self._sample_rate)
+        budget = self._max_positions - (1 + lead_in + self._codebooks)
         with torch.no_grad():
             values = self._model.generate(
                 **inputs, do_sample=True,
                 guidance_scale=float(DEFAULT_GUIDANCE if guidance is None else guidance),
-                max_new_tokens=int(length * self._frame_rate), **decode,
+                max_new_tokens=min(int(length * self._frame_rate), budget), **decode,
             )
         # (batch, channels, samples); batch is 1 and musicgen-small is mono, so this is
         # the (channels, samples) layout `encode_wav` expects.

@@ -26,7 +26,8 @@ def test_upload_offers_a_reprocess_button_per_stage(client):
         assert f'name="to_stage" value="{stage}"' in body
     # The caption button confirms first — it alone re-runs the slow vision model.
     # The confirm never quotes a duration in minutes/hours (all UI time is seconds).
-    assert "onsubmit=\"return confirm(" in body
+    assert "danger js-confirm" in body
+    assert 'data-confirm="Re-caption EVERY photo' in body
     assert "runs the captioner over the whole library" in body
     assert "hours" not in body
 

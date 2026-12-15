@@ -59,6 +59,7 @@ What ships:
 | `music` | `musicgen-medium` (default on mac, mac-only) · `musicgen-small` (default on jetson/cloud) |
 | *(no slot)* `catalog.TRANSCRIBERS` | `whisper-large-v3-turbo` (the speech recognition of a take — its words, heard after it is saved; English + Russian; mac, jetson and cloud). Outside `CATALOG` and `SLOTS`: no user choice; `transcriber_for(profile)` names it. |
 | *(no slot)* `catalog.SPEAKER_EMBEDDERS` | `ecapa-voxceleb` (the speaker-similarity meter — a 192-value speaker embedding of a clip; mac only). Outside `CATALOG` and `SLOTS`: no user choice; `speaker_embedder_for(profile)` names it. |
+| *(no slot)* `catalog.VIDEO_MODELS` | `ltxv-2b-0.9.6-distilled` (one clip of a film's video from a photograph and a prompt — `POST /video/clip`, design §11.2; mac and cloud; LTXV Open Weights License 0.X). Outside `CATALOG` and `SLOTS`: no user choice; `video_model_for(profile)` names it. |
 | *(no slot)* `catalog.FACE_MODELS` | `buffalo-l` (the faces of a photo — a box, a score and a 512-value vector per face; mac, jetson and cloud; non-commercial weights). Outside `CATALOG` and `SLOTS`: no user choice; `face_model_for(profile)` names it. |
 
 Everything beyond the defaults carries an **estimated** `cost_mb` until it is
@@ -1013,6 +1014,26 @@ of one person (design §4.1, §5.1 `/faces/detect`, §8, §8.1). One model does 
 `torch` 2.13.0 on mac and cloud. On jetson `Dockerfile.models.jetson` reinstalls
 `torch` and `torchvision` together from the CUDA 13.2 index (design §3.1), so the pair
 stays matched there too.
+
+### The video model — LTX-Video 2B 0.9.6 distilled
+
+| | LTX-Video 2B 0.9.6 distilled |
+|---|---|
+| Repo | `Lightricks/LTX-Video`, pinned at `8984fa25007f376c1a299016d0957a37a2f797bb` |
+| Files | `ltxv-2b-0.9.6-distilled-04-25.safetensors` (transformer + VAE, 6047 MB), `text_encoder/*` (T5-XXL, fp32, 18166 MB), `tokenizer/*`, `scheduler/*`, `model_index.json`, the licence |
+| Licence | LTXV Open Weights License 0.X — free below its revenue threshold; read it before any commercial use |
+| Driver | `diffusers` `LTXImageToVideoPipeline`, transformer and VAE `from_single_file`, bfloat16, VAE tiling |
+| Sampling | 8 steps on the distilled schedule (`1000, 993, 987, 981, 975, 909, 725, 0.03`), guidance 1.0, decode timestep 0.05 |
+| Frame | 768×512 landscape, 512×768 portrait, 704×704 square; 8k + 1 frames at 24 fps |
+| Profiles | mac, cloud — the jetson's 5000 MB budget cannot hold the T5 encoder alone (no CPU offload, design §3.1) |
+| Cost | 18000 MB, **estimated**: T5 about 9.5 GB in bfloat16 + transformer about 4 GB + VAE + activations |
+| Child | `animation.ltx_video:LTXVideo` in the `video` unit; `clip(image, prompt, seconds, seed)` |
+
+Why this one: it takes the photograph AND a text prompt, so the story steers the motion,
+and the distilled checkpoint needs 8 steps. Wan2.2 TI2V 5B moves better but is far
+slower for a 40-shot film; Stable Video Diffusion takes no prompt. None of them has run
+on this project's hardware yet: its speed and real cost are measured on the first real
+Make video (design §8.1).
 
 ## Switching a slot
 

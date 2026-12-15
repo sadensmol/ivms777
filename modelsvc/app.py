@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
+from animation.ltx_video import WEIGHTS_MISSING as VIDEO_WEIGHTS_MISSING
 from audio.whisper_asr import MAX_SECONDS as TRANSCRIBE_MAX_SECONDS
 from embedding.face_model import WEIGHTS_MISSING as FACE_WEIGHTS_MISSING
 from modelsvc.backends.base import (
@@ -29,6 +30,8 @@ from modelsvc.backends.base import (
     SpeakerEmbedRefused,
     TranscribeNotOffered,
     TranscribeRefused,
+    VideoInputRefused,
+    VideoNotOffered,
 )
 from modelsvc.governor import UnitLeased
 from modelsvc.voice_bakes import (
@@ -211,6 +214,14 @@ class TextStreamRequest(BaseModel):
     messages: list[dict[str, Any]]
 
 
+class TextTokensRequest(BaseModel):
+    text: str
+
+
+class TextTokensResponse(BaseModel):
+    tokens: int | None
+
+
 class TextGenEmbedRequest(BaseModel):
     model: str
     texts: list[str]
@@ -297,6 +308,26 @@ class FaceDetectResponse(BaseModel):
     model: str
     revision: str
     elapsed_s: float
+
+
+class VideoClipRequest(BaseModel):
+    """One clip of a generated video (design §5.1, §11.2): `image` is base64 of the
+    upright photograph or of the previous clip's last frame."""
+
+    image: str
+    prompt: str
+    seconds: float = Field(gt=0)
+    seed: int | None = None
+
+
+class VideoClipResponse(BaseModel):
+    video: str            # base64 MP4
+    last_frame: str       # base64 PNG — the next chained clip starts from it
+    seconds: float
+    fps: int
+    width: int
+    height: int
+    model: str
 
 
 class SetSlotsRequest(BaseModel):
@@ -553,6 +584,10 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
     def text_context() -> dict:
         return {"context": backend.text_context()}
 
+    @app.post("/text/tokens", response_model=TextTokensResponse)
+    def text_tokens(req: TextTokensRequest) -> TextTokensResponse:
+        return TextTokensResponse(tokens=backend.text_tokens(req.text))
+
     @app.post("/text/embed", response_model=EmbedResponse)
     def text_embed(req: TextGenEmbedRequest) -> EmbedResponse:
         return EmbedResponse(vectors=backend.text_embed(req.model, req.texts))
@@ -705,6 +740,27 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
             status = 503 if FACE_WEIGHTS_MISSING in str(exc) else 500
             raise HTTPException(status_code=status, detail=str(exc) or type(exc).__name__) from exc
         return FaceDetectResponse(**result)
+
+    @app.post("/video/clip", response_model=VideoClipResponse)
+    def video_clip(req: VideoClipRequest) -> VideoClipResponse:
+        try:
+            image = _b64(req.image, "the image")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            result = backend.video_clip(image, req.prompt, req.seconds, req.seed)
+        except VideoNotOffered as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except VideoInputRefused as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # a load or model error, with its own message
+            status = 503 if VIDEO_WEIGHTS_MISSING in str(exc) else 500
+            raise HTTPException(status_code=status, detail=str(exc) or type(exc).__name__) from exc
+        return VideoClipResponse(
+            video=base64.b64encode(result["video"]).decode(),
+            last_frame=base64.b64encode(result["last_frame"]).decode(),
+            seconds=result["seconds"], fps=result["fps"], width=result["width"],
+            height=result["height"], model=result["model"])
 
     return app
 

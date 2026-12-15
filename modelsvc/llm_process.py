@@ -174,8 +174,8 @@ def build_llm_process(settings, *, planner=None, caption=None) -> LlmProcess:
         "--jinja",
         "--chat-template-kwargs",
         '{"enable_thinking":false}',
-        # KV-cache context. Smaller = less resident RAM (jetson: 2048 → ~0.5 GB
-        # less than 4096) — chat turns are short, so this rarely truncates (§3.1).
+        # KV-cache context. Smaller = less resident RAM; jetson serves 4096 so the
+        # story pass has room for its answer (§3.1, §11.1).
         "-c",
         str(settings.llm_ctx),
         "--host",

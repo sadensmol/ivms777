@@ -1,0 +1,31 @@
+{# The login and create-account pages share this shell: no app nav, because nothing
+   behind it opens without a session. The update notice still shows (§13). #}
+<!doctype html>
+<html lang="{{ ui_language }}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ heading }} · ivms777</title>
+    <link rel="stylesheet" href="/static/app.css?v={{ static_v('app.css') }}">
+    {# The page scripts' Russian texts (design §13.2): status.js speaks the UI language. #}
+    <script id="i18n-catalog" type="application/json">{{ ui_script_catalog | tojson }}</script>
+    <script src="/static/i18n.js?v={{ static_v('i18n.js') }}"></script>
+  </head>
+  <body>
+    <div id="update-notice" class="update-notice" hidden></div>
+    <main class="account-page">
+      <h1>{{ heading }}</h1>
+      {% if intro %}<p class="account-intro">{{ intro }}</p>{% endif %}
+      {% if error %}<p class="account-error" role="alert">{{ error }}</p>{% endif %}
+      <form class="account-form" method="post" action="{{ action }}">
+        <label>{{ t("Login") }} <input name="login" value="{{ login }}" autocomplete="username" required></label>
+        <label>{{ t("Password") }} <input type="password" name="password" autocomplete="{{ password_autocomplete }}"
+               minlength="{{ min_password }}" required></label>
+        {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+        <button type="submit">{{ submit }}</button>
+      </form>
+      <p class="account-switch">{{ switch_text }} <a href="{{ switch_href }}">{{ switch_link }}</a></p>
+    </main>
+    <script src="/static/status.js?v={{ static_v('status.js') }}" defer></script>
+  </body>
+</html>

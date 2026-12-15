@@ -53,7 +53,7 @@ from feed.saved_voices import (
     list_voices,
     move_voice,
     pending_voice_deletions,
-    process_voice_deletions,
+    process_all_voice_deletions,
     read_bake_run,
     read_example_audio,
     read_test_audio,
@@ -62,6 +62,7 @@ from feed.saved_voices import (
     request_example_deletion,
     request_voice_deletion,
     voice_model_for,
+    voice_owner,
     voice_test,
 )
 from feed.voice_bake import BakeBusy, run_bake
@@ -79,6 +80,7 @@ from feed.voice_preview import (
 from i18n import UserMessage, get_ui_language, translate
 from ingest.people import PersonError, PersonNameTaken, PersonNotFound, get_person, list_people
 from models.catalog import adapter_entry_for, cloning_entry_for, cloning_languages, transcriber_for
+from web.accounts_api import current_owner
 from web.deps import AppContext
 from web.translation import translation_context
 from web.upload_api import FREE_SPACE_FLOOR
@@ -127,9 +129,11 @@ def clock(seconds: float) -> str:
     return f"{whole // 60}:{whole % 60:02d}"
 
 
-def said_in(ctx: AppContext) -> str:
-    """The UI language a job's message is written in when the job ends (design §13.2)."""
-    return get_ui_language(ctx.conn, ctx.settings.owner_id)
+def said_in(ctx: AppContext, voice_id: int) -> str:
+    """The UI language a job's message is written in when the job ends (design §13.2):
+    the language of the account the voice belongs to, because a job thread has no
+    request to take it from (§3.2)."""
+    return get_ui_language(ctx.conn, _owner_of(ctx, voice_id))
 
 
 def percent(fraction: float | None) -> int:
@@ -145,6 +149,18 @@ def foreign_bake_question(status: dict, name: str) -> str:
 def _is_app_bake(status: dict | None, owner_id: int) -> bool:
     tag = (status or {}).get("tag") or {}
     return tag.get("source") == "app" and tag.get("owner_id") == owner_id
+
+
+# The owner of a voice that is gone: no row has it, so every lookup of the job finds
+# nothing, exactly as it would for the voice's own owner.
+_GONE = -1
+
+
+def _owner_of(ctx: AppContext, voice_id: int) -> int:
+    """The account a background voice job works for: the voice's own owner, because a
+    job thread has no request to take it from (§3.2)."""
+    owner_id = voice_owner(ctx.conn, voice_id)
+    return _GONE if owner_id is None else owner_id
 
 
 def _recordings(voice: SavedVoice, languages: tuple[str, ...], ui: str) -> list[dict]:
@@ -198,7 +214,7 @@ def _test_texts(voice: SavedVoice, languages: list[str], ui: str) -> list[tuple[
 
 
 class VoiceDeletionDrain:
-    """Runs `process_voice_deletions` on ONE background thread when no worker does (D33).
+    """Runs `process_all_voice_deletions` on ONE background thread when no worker does (D33).
 
     `running` and `rerun` live under `lock`, never `Thread.is_alive()`: a `schedule()`
     that lands while the thread is finishing sets `rerun` under the same lock the thread
@@ -245,7 +261,7 @@ class VoiceDeletionDrain:
         ctx = self._context()
         while True:
             try:
-                left = process_voice_deletions(ctx.conn, ctx.voices, ctx.settings.owner_id)
+                left = process_all_voice_deletions(ctx.conn, ctx.voices)
             except Exception:  # never for one row (§2.7) — but the thread must not die
                 logger.exception("voice deletion drain failed; retried in %s s", RETRY_SECONDS)
                 left = -1
@@ -288,9 +304,15 @@ class VoicePreviews:
         self.thread: threading.Thread | None = None
         self._threads: list[threading.Thread] = []
 
-    def start(self, job: PreviewJob) -> None:
-        """Start a test of `job`; a running one is replaced. Returns at once."""
+    def start_for(self, job: PreviewJob, owner_id: int) -> bool:
+        """Start a test of `job` for `owner_id`; a running one of the same account is
+        replaced. Returns at once: False while another account's test runs, which is
+        never replaced (§3.2)."""
         with self.lock:
+            running: PreviewJob | None = self.state.get("job")
+            if self.state["state"] == "running" and running is not None \
+                    and self._owner(running) != owner_id:
+                return False
             self.run += 1
             run = self.run
             self.state = {"state": "running", "run": run, "job": job, "stage": "starting",
@@ -299,13 +321,33 @@ class VoicePreviews:
             # A stale thread may still wait for its model call; `join` waits for it too.
             self._threads = [held for held in self._threads if held.is_alive()] + [self.thread]
             self.thread.start()
+        return True
 
-    def cancel(self) -> None:
-        """End a running test for the page, or clear a finished one. Never waits for a
-        model call; it may wait for a publication in progress."""
+    def cancel_for(self, owner_id: int) -> None:
+        """End `owner_id`'s running test for the page, or clear its finished one. Another
+        account's test is left alone (§3.2). Never waits for a model call; it may wait
+        for a publication in progress."""
         with self.lock:
+            job: PreviewJob | None = self.state.get("job")
+            if job is not None and self._owner(job) != owner_id:
+                return
             self.run += 1
             self.state = {"state": "idle", "run": self.run}
+
+    def snapshot_for(self, owner_id: int) -> dict:
+        """`snapshot` as `owner_id` may see it: another account's test reads as idle,
+        with nothing of its voice, words, language or error (§3.2)."""
+        seen = self.snapshot()
+        if seen["voice_id"] is None or self._owner_of_voice(seen["voice_id"]) == owner_id:
+            return seen
+        return seen | {"state": "idle", "voice_id": None, "language": None, "text": "",
+                       "stage": "", "percent": 0, "error": None}
+
+    def _owner(self, job: PreviewJob) -> int:
+        return self._owner_of_voice(job.voice_id)
+
+    def _owner_of_voice(self, voice_id: int) -> int:
+        return _owner_of(self._context(), voice_id)
 
     def join(self) -> None:
         """Test seam: wait until no test thread runs, stale ones included."""
@@ -353,16 +395,16 @@ class VoicePreviews:
         try:
             run_preview(
                 ctx.conn, ctx.settings.build_models_client(), ctx.voices,
-                ctx.settings.owner_id, job, voice_lock=self._voice_lock, job_lock=self.lock,
+                _owner_of(ctx, job.voice_id), job, voice_lock=self._voice_lock, job_lock=self.lock,
                 on_saved=on_saved, progress=progress, cancelled=lambda: self.run != run,
             )
         except Cancelled:
             logger.info("voice test of voice %s cancelled", job.voice_id)
         except PreviewFailed as error:
-            self._fail(run, job, error.translated(said_in(ctx)))
+            self._fail(run, job, error.translated(said_in(ctx, job.voice_id)))
         except Exception as error:  # a failed test must never kill the app
             logger.exception("voice test of voice %s failed", job.voice_id)
-            self._fail(run, job, translate(said_in(ctx), "The test failed ({reason}).",
+            self._fail(run, job, translate(said_in(ctx, job.voice_id), "The test failed ({reason}).",
                                            reason=_reason(error)))
         finally:
             # A replaced test WAV, a replaced blob or a write-ahead row waits in the outbox.
@@ -486,16 +528,16 @@ class VoiceHearings:
             error = None
             try:
                 hear_takes(ctx.conn, ctx.settings.build_models_client(), ctx.voices,
-                           ctx.settings.owner_id, voice_id, voice_lock=self._voice_lock,
+                           _owner_of(ctx, voice_id), voice_id, voice_lock=self._voice_lock,
                            progress=progress,
                            cancelled=lambda this_pass=this_pass: self.passes != this_pass)
             except Cancelled:
                 logger.info("hearing the words of voice %s cancelled", voice_id)
             except HearingFailed as failed:
-                error = failed.translated(said_in(ctx))
+                error = failed.translated(said_in(ctx, voice_id))
             except Exception as failed:  # a failed pass must never kill the app or the job
                 logger.exception("hearing the words of voice %s failed", voice_id)
-                error = translate(said_in(ctx), "Hearing the words failed ({reason}).",
+                error = translate(said_in(ctx, voice_id), "Hearing the words failed ({reason}).",
                                   reason=_reason(failed))
             with self.lock:
                 if self.passes == this_pass:
@@ -631,7 +673,6 @@ class VoiceBakeJobs:
             if self.reattached:
                 return
             ctx = self._context()
-            owner_id = ctx.settings.owner_id
             try:
                 client = ctx.settings.build_models_client()
                 current = client.bake_current()
@@ -640,7 +681,10 @@ class VoiceBakeJobs:
                                _reason(error))
                 return
             self.reattached = True
-            if current is None or not _is_app_bake(current, owner_id):
+            # The bake's tag names the account that started it (§3.2).
+            owner_id = ((current or {}).get("tag") or {}).get("owner_id")
+            if current is None or not isinstance(owner_id, int) \
+                    or not _is_app_bake(current, owner_id):
                 return
             bake_key = current["tag"].get("bake_key")
             run = read_bake_run(ctx.conn, owner_id, bake_key) if bake_key else None
@@ -701,9 +745,10 @@ class VoiceBakeJobs:
                 self.state = {"state": "done", "run": run, "voice_id": voice_id,
                               "version": model.version, "text": text}
 
+        owner_id = _owner_of(ctx, voice_id)
         try:
             run_bake(
-                ctx.conn, ctx.settings.build_models_client(), ctx.voices, ctx.settings.owner_id,
+                ctx.conn, ctx.settings.build_models_client(), ctx.voices, owner_id,
                 voice_id, voice_lock=self._voice_lock, job_lock=self.lock, progress=progress,
                 cancelled=lambda: self.run != run, attach=attach, wait_for_other=wait_for_other,
                 on_started=on_started, on_saved=on_saved,
@@ -717,8 +762,8 @@ class VoiceBakeJobs:
             # The bake check started a bake meanwhile: ask, never a dead end (D83).
             status = busy.status
             if status is not None and status.get("state") == "running" \
-                    and not _is_app_bake(status, ctx.settings.owner_id):
-                voice = get_voice(ctx.conn, ctx.settings.owner_id, voice_id)
+                    and not _is_app_bake(status, owner_id):
+                voice = get_voice(ctx.conn, owner_id, voice_id)
                 name = voice.name if voice is not None else ""
                 self._end(run, voice_id, {"state": "question", "name": name,
                                           "question": foreign_bake_question(status, name)})
@@ -726,11 +771,11 @@ class VoiceBakeJobs:
                 self._end(run, voice_id, {"state": "failed", "error": str(busy)})
         except VoiceError as error:   # BakeBlocked, BakeFailed, VoiceDeleting: the page shows why
             self._end(run, voice_id, {"state": "failed",
-                                      "error": error.translated(said_in(ctx))})
+                                      "error": error.translated(said_in(ctx, voice_id))})
         except Exception as error:  # a failed bake must never kill the app
             logger.exception("voice bake of voice %s failed", voice_id)
             self._end(run, voice_id, {"state": "failed",
-                                      "error": translate(said_in(ctx), "The bake failed ({reason}).",
+                                      "error": translate(said_in(ctx, voice_id), "The bake failed ({reason}).",
                                                          reason=_reason(error))})
         finally:
             # A replaced voice model file waits in the outbox.
@@ -758,7 +803,7 @@ class VoiceBakeJobs:
         waits for any end, deletes it, ends the run row and stores nothing."""
         ctx = self._context()
         try:
-            run_bake(ctx.conn, client, ctx.voices, ctx.settings.owner_id, voice_id,
+            run_bake(ctx.conn, client, ctx.voices, _owner_of(ctx, voice_id), voice_id,
                      voice_lock=self._voice_lock, job_lock=self.lock, attach=status)
         except Cancelled:
             logger.info("voice bake %s was cancelled before the restart; nothing stored",
@@ -787,15 +832,15 @@ def register(
     templates.env.filters["clock"] = clock
 
     def _language(ctx: AppContext) -> str:
-        return get_ui_language(ctx.conn, ctx.settings.owner_id)
+        return get_ui_language(ctx.conn, current_owner())
 
     def _cards_context(ctx: AppContext, created: int | None = None) -> dict:
-        voices = list_voices(ctx.conn, ctx.settings.owner_id)
+        voices = list_voices(ctx.conn, current_owner())
         language = _language(ctx)
         return translation_context(language) | {
             "voices": voices,
             "ready": {voice.id: [language_label(language, code) for code in LANGUAGES
-                                 if film_take(ctx.conn, ctx.settings.owner_id, voice.id, code).take]
+                                 if film_take(ctx.conn, current_owner(), voice.id, code).take]
                       for voice in voices if not voice.deleting},
             "all_languages": [(code, language_label(language, code)) for code in LANGUAGES],
             "created": created,
@@ -805,7 +850,7 @@ def register(
         return templates.get_template("_voice_cards.html").render(_cards_context(ctx, created))
 
     def _preview_context(ctx: AppContext, preview: dict) -> dict:
-        voice = (get_voice(ctx.conn, ctx.settings.owner_id, preview["voice_id"])
+        voice = (get_voice(ctx.conn, current_owner(), preview["voice_id"])
                  if preview["voice_id"] is not None else None)
         language = _language(ctx)
         return translation_context(language) | {
@@ -816,7 +861,7 @@ def register(
     def _voice_context(ctx: AppContext, voice: SavedVoice, languages: tuple[str, ...]) -> dict:
         """The header and the Test tab of one voice (§11.1): per language the take films
         and tests speak from, or why there is none."""
-        owner_id = ctx.settings.owner_id
+        owner_id = current_owner()
         ui = _language(ctx)
         takes = [take for take in voice.examples if not take.deleting]
         found = {code: film_take(ctx.conn, owner_id, voice.id, code) for code in LANGUAGES}
@@ -864,9 +909,9 @@ def register(
     def _leaf_context(ctx: AppContext, voice_id: int, tab: str = "recordings") -> dict:
         # Read before the voice: a test stored meanwhile makes the body newer than its
         # certificate, and the page then fetches it again — never the other way round.
-        preview = tests.snapshot()
+        preview = tests.snapshot_for(current_owner())
         hearing = hearings.view(voice_id)
-        voice = get_voice(ctx.conn, ctx.settings.owner_id, voice_id)
+        voice = get_voice(ctx.conn, current_owner(), voice_id)
         if voice is None:
             raise HTTPException(status_code=404, detail=UserMessage("Unknown saved voice."))
         languages = cloning_languages(ctx.settings.profile)
@@ -880,7 +925,7 @@ def register(
             "not_available": translate(ui, NOT_AVAILABLE),
             "languages": [(code, language_label(ui, code)) for code in languages],
             "recordings": _recordings(voice, languages, ui),
-            "other_people": [person for person in list_people(ctx.conn, ctx.settings.owner_id)
+            "other_people": [person for person in list_people(ctx.conn, current_owner())
                              if person.id != voice.person_id],
         } | ({} if voice.deleting else _voice_context(ctx, voice, languages))
 
@@ -889,7 +934,7 @@ def register(
 
     def _preview_fragment() -> str:
         return templates.get_template("_voice_preview.html").render(
-            _preview_context(context(), tests.snapshot())
+            _preview_context(context(), tests.snapshot_for(current_owner()))
         )
 
     def _hearing_fragment(voice_id: int) -> str:
@@ -897,7 +942,7 @@ def register(
             translation_context(_language(context())) | {"hearing": hearings.view(voice_id)})
 
     def _voice_or_404(ctx: AppContext, voice_id: int):
-        voice = get_voice(ctx.conn, ctx.settings.owner_id, voice_id)
+        voice = get_voice(ctx.conn, current_owner(), voice_id)
         if voice is None:
             raise HTTPException(status_code=404, detail=UserMessage("Unknown saved voice."))
         return voice
@@ -931,7 +976,7 @@ def register(
         ctx = context()
         digits = person.strip()
         chosen = (
-            get_person(ctx.conn, ctx.settings.owner_id, int(digits))
+            get_person(ctx.conn, current_owner(), int(digits))
             if digits.isascii() and digits.isdigit() and len(digits) <= MAX_ID_DIGITS
             else None
         )
@@ -941,7 +986,7 @@ def register(
             _cards_context(ctx) | {
                 "available": bool(cloning_languages(ctx.settings.profile)),
                 "not_available": translate(_language(ctx), NOT_AVAILABLE),
-                "people": list_people(ctx.conn, ctx.settings.owner_id),
+                "people": list_people(ctx.conn, current_owner()),
                 "chosen_person_id": chosen.id if chosen else None,
                 "new_name": chosen.name if chosen and not chosen.voice_names else "",
             },
@@ -958,7 +1003,7 @@ def register(
             raise HTTPException(status_code=409, detail=UserMessage(NOT_AVAILABLE))
         person = _person_id(person_id)
         try:
-            voice = create_voice(ctx.conn, ctx.settings.owner_id, name, person)
+            voice = create_voice(ctx.conn, current_owner(), name, person)
         except VoiceError as error:
             raise _refuse(error) from error
         except PersonNameTaken as error:
@@ -977,16 +1022,18 @@ def register(
 
     @app.post("/voices/preview/cancel", response_class=HTMLResponse)
     def voices_preview_cancel() -> HTMLResponse:
-        tests.cancel()
+        tests.cancel_for(current_owner())
         return HTMLResponse(_preview_fragment())
 
     @app.get("/voices/hearing", response_class=HTMLResponse)
     def voices_hearing_state(voice: int = 0) -> HTMLResponse:
         # Polled every 1 s while the takes of the open voice `voice` are heard or queued.
+        _voice_or_404(context(), voice)     # the account's own voice only (§3.2)
         return HTMLResponse(_hearing_fragment(voice), headers={"Cache-Control": "no-store"})
 
     @app.post("/voices/hearing/cancel", response_class=HTMLResponse)
     def voices_hearing_cancel(voice: int = 0) -> HTMLResponse:
+        _voice_or_404(context(), voice)     # the account's own voice only (§3.2)
         hearings.cancel(voice)
         return HTMLResponse(_hearing_fragment(voice))
 
@@ -1023,7 +1070,7 @@ def register(
         entry = cloning_entry_for(ctx.settings.profile, language)
         if entry is None:
             raise HTTPException(status_code=409, detail=UserMessage(NOT_AVAILABLE))
-        problem = film_take(ctx.conn, ctx.settings.owner_id, voice.id, language).problem
+        problem = film_take(ctx.conn, current_owner(), voice.id, language).problem
         if problem is not None:
             raise HTTPException(status_code=409, detail=_cannot_test(problem, language))
         free = ctx.voices.free_bytes()
@@ -1036,14 +1083,17 @@ def register(
             words = preview_text(voice, language, text_kind, text_id, text)
         except VoiceError as error:
             raise _refuse(error) from error
-        tests.start(PreviewJob(voice.id, language, words, entry.source.revision))
+        if not tests.start_for(PreviewJob(voice.id, language, words, entry.source.revision),
+                               current_owner()):
+            raise HTTPException(status_code=409, detail=UserMessage(
+                "Another account is testing a voice. Test again when it ends."))
         return HTMLResponse(_preview_fragment())
 
     @app.get("/voices/{voice_id}/preview/audio")
     def voices_preview_audio(voice_id: int) -> Response:
         ctx = context()
         _voice_or_404(ctx, voice_id)
-        test = voice_test(ctx.conn, ctx.settings.owner_id, voice_id)
+        test = voice_test(ctx.conn, current_owner(), voice_id)
         if test is None:
             raise HTTPException(status_code=404, detail=UserMessage("This voice has no test yet."))
         try:
@@ -1069,7 +1119,7 @@ def register(
         ctx = context()
         _voice_or_404(ctx, voice_id)
         try:
-            rename_voice(ctx.conn, ctx.settings.owner_id, voice_id, name)
+            rename_voice(ctx.conn, current_owner(), voice_id, name)
         except VoiceError as error:
             raise _refuse(error) from error
         return HTMLResponse(_body(ctx, voice_id))
@@ -1083,7 +1133,7 @@ def register(
         if person is None:
             raise HTTPException(status_code=400, detail=UserMessage("Pick the person to move the voice to."))
         try:
-            move_voice(ctx.conn, ctx.settings.owner_id, voice_id, person)
+            move_voice(ctx.conn, current_owner(), voice_id, person)
         except VoiceError as error:
             raise _refuse(error) from error
         except PersonNotFound as error:
@@ -1095,7 +1145,7 @@ def register(
         # Enqueue, render, THEN schedule: the reply always shows "deleting…", however
         # fast the drain is. No drain runs inside the request (D33).
         ctx = context()
-        if not request_voice_deletion(ctx.conn, ctx.settings.owner_id, voice_id):
+        if not request_voice_deletion(ctx.conn, current_owner(), voice_id):
             raise HTTPException(status_code=404, detail=UserMessage("Unknown saved voice."))
         # Its running bake stores nothing: the cancel request is written before the reply.
         bakes.cancel_voice(voice_id)
@@ -1132,7 +1182,7 @@ def register(
                 )
             try:
                 add_example(
-                    ctx.conn, ctx.voices, ctx.settings.owner_id, voice_id,
+                    ctx.conn, ctx.voices, current_owner(), voice_id,
                     language=language, source=source, data=data,
                     prompt_id=prompt_id or None,
                 )
@@ -1154,7 +1204,7 @@ def register(
     )
     def voices_delete_example(voice_id: int, example_id: int) -> HTMLResponse:
         ctx = context()
-        if not request_example_deletion(ctx.conn, ctx.settings.owner_id, voice_id, example_id):
+        if not request_example_deletion(ctx.conn, current_owner(), voice_id, example_id):
             raise HTTPException(status_code=404, detail=UserMessage("Unknown example."))
         body = _body(ctx, voice_id)
         drain.schedule()

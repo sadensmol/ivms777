@@ -100,6 +100,7 @@ web/
   voices_api.py        # /voices grid + /voices/{id} leaf: takes, hearing, tests, the voice's person, bake reattach
   people_api.py        # /people grid + /people/{id} leaf: people, Faces to name    (plan 28)
   faces_api.py         # /faces/{id} face-group leaf of People + face crops         (plans 27, 28)
+  share_viewer.py      # the /s/<token> viewer pages, served by app AND the player   (plans 31, 38)
   templates/
   static/
     i18n.js            # t / tn: the page scripts' lookup of the page's Russian catalog
@@ -110,6 +111,8 @@ web/
     faces.js           # face-group leaf: attach, new person, Not this person      (plan 27)
     feed-gl.js         # memory film player: WebGL2 moves, transitions, grade (plan 24)
     feed.css           # the player's own stylesheet — it does not load app.css
+player/                # share-link player: its own process, read-only DB, no models (plan 38)
+  app.py               # the viewer routes of web/share_viewer.py on the internet, /s/<JWT>
 vocab.yaml                                                    (plan 04)
 scripts/               # voice_*: manual checks against the user's running stack
   voice_check.py       # voice copy of one clip: fresh vs restored conditioning, blind pairs

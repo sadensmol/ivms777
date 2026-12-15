@@ -1,10 +1,13 @@
 import base64
 import json
+import logging
 import threading
 from collections.abc import Callable, Iterator
 from typing import Protocol, TypedDict
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 # How often the cancellable-completion watcher polls should_stop while the read
 # blocks (§8.1). Small so a preempt aborts an in-flight caption within a tick.
@@ -105,7 +108,19 @@ class OpenAICompatClient:
             payload["stream"] = False
             response = self._client.post("/chat/completions", json=payload, timeout=timeout)
             response.raise_for_status()
-            return response.json()["choices"][0]["message"]["content"]
+            body = response.json()
+            choice = body["choices"][0]
+            if choice.get("finish_reason") == "length":
+                # The text still goes back — some callers can use a cut answer — but a cut
+                # JSON answer otherwise surfaces only as a parse error far from here.
+                usage = body.get("usage") or {}
+                logger.warning(
+                    "the answer of %s was cut at the token limit: %s prompt tokens, %s "
+                    "answer tokens (max_tokens %s)",
+                    model, usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                    max_tokens,
+                )
+            return choice["message"]["content"]
         # Cancellable path (§8.1): stream so the call can be abandoned. `iter_lines()`
         # BLOCKS while the backend prefills — a 7B VLM captioning a full image can
         # take tens of seconds before its first token — so polling `should_stop`
@@ -242,6 +257,22 @@ class OpenAICompatClient:
             value = resp.json().get("default_generation_settings", {}).get("n_ctx")
             return int(value) if value else None
         except Exception:  # noqa: BLE001 - best-effort probe; the caller has a fallback
+            return None
+
+    def count_tokens(self, text: str, *, timeout: float = 5.0) -> int | None:
+        """How many tokens `text` is, from llama.cpp's `/tokenize` — the server's own
+        tokenizer, which a character estimate cannot match for emoji or capitals (§5.1).
+
+        None when the backend does not speak `/tokenize` (vLLM) or is unreachable — the
+        caller falls back to its estimate.
+        """
+        try:
+            resp = self._client.post(
+                self._native_url("/tokenize"), json={"content": text}, timeout=timeout
+            )
+            resp.raise_for_status()
+            return len(resp.json()["tokens"])
+        except Exception:  # noqa: BLE001 - best-effort count; the caller has a fallback
             return None
 
     def loaded_models(self, *, timeout: float = 2.0) -> list[str]:

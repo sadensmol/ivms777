@@ -7,7 +7,9 @@
 //
 // Close (×, the "People" link, Esc) goes up one level: history.back() when the leaf was
 // opened from the grid — marked `data-from-grid` at mount when the referrer is /people of
-// this origin — else location.replace("/people"). The leaf holds no level of its own.
+// this origin — else location.replace("/people"). The face viewer (face-viewer.js) is the
+// leaf's one level of its own; when the group it acted on is gone (`faceviewer:gone`), the
+// leaf closes the same way. A swap also swaps the viewer's #face-viewer-actions.
 //
 // htmx runs this script again on a boosted nav and on a history restore, so the wiring
 // happens ONCE (`window.__facesWired`) and every listener resolves its nodes at event time.
@@ -72,7 +74,11 @@
   }
 
   function swapLeaf(html) {
-    const fresh = new DOMParser().parseFromString(html, 'text/html').getElementById('face-group');
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const actions = doc.getElementById('face-viewer-actions');
+    const currentActions = document.getElementById('face-viewer-actions');
+    if (actions && currentActions) { currentActions.replaceWith(actions); }
+    const fresh = doc.getElementById('face-group');
     const current = document.getElementById('face-group');
     if (!fresh || !current) { return; }
     current.replaceWith(fresh);
@@ -116,6 +122,7 @@
     close();
   });
 
+  document.addEventListener('faceviewer:gone', () => { if (leafPage()) { close(); } });
   document.addEventListener('htmx:historyRestore', mount);
   document.addEventListener('htmx:afterSettle', mount);
   window.addEventListener('pageshow', mount);

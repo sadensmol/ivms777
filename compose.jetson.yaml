@@ -22,6 +22,9 @@ services:
       # RAM we do not have (§8.1).
       MALLOC_ARENA_MAX: "2"
     depends_on: [models]
+  player:
+    environment:
+      IVMS777_PROFILE: jetson
   worker:
     build: .
     environment:

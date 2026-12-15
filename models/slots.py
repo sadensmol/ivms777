@@ -50,9 +50,9 @@ def _offered(slot: str, key: str | None, profile: str) -> bool:
 def resolve_key(conn: sqlite3.Connection | None, settings, slot: str) -> str:
     profile = settings.profile
     if conn is not None and catalog.is_switchable(slot, profile):
-        from db.settings import get_setting
+        from db.settings import APP_SCOPE, get_setting
 
-        stored = get_setting(conn, settings.owner_id, setting_key(slot))
+        stored = get_setting(conn, APP_SCOPE, setting_key(slot))
         if _offered(slot, stored, profile):
             return stored
     override = getattr(settings, _ENV_FIELD[slot], None)
@@ -103,10 +103,9 @@ def _validate(settings, slot: str, key: str) -> ModelEntry:
     return catalog.get(slot, key)
 
 
-def _photo_count(conn: sqlite3.Connection, owner_id: int) -> int:
-    return conn.execute(
-        "SELECT COUNT(*) AS n FROM photos WHERE owner_id = ?", (owner_id,)
-    ).fetchone()["n"]
+def _photo_count(conn: sqlite3.Connection) -> int:
+    # Every account's photos: the models, and the search index they fill, are app-wide.
+    return conn.execute("SELECT COUNT(*) AS n FROM photos").fetchone()["n"]
 
 
 def preview(conn: sqlite3.Connection, settings, slot: str, key: str) -> SwitchResult:
@@ -120,7 +119,7 @@ def preview(conn: sqlite3.Connection, settings, slot: str, key: str) -> SwitchRe
     return SwitchResult(
         slot=slot,
         key=key,
-        photos_requeued=_photo_count(conn, settings.owner_id) if stages else 0,
+        photos_requeued=_photo_count(conn) if stages else 0,
         stages=stages,
         vectors_dropped=slot == "image_embed" and entry.dim != vec_dim(conn),
     )
@@ -136,9 +135,9 @@ def switch(conn: sqlite3.Connection, settings, slot: str, key: str) -> SwitchRes
     true — without it a failure halfway leaves a library in a state the design
     says never exists (a new model against the old model's vectors).
     """
-    from db.settings import set_setting
+    from db.settings import APP_SCOPE, set_setting
     from db.vectors import ensure_vec_dim
-    from ingest.jobs import reprocess
+    from ingest.jobs import reprocess_library
 
     result = preview(conn, settings, slot, key)
     if resolve_key(conn, settings, slot) == key:
@@ -146,11 +145,11 @@ def switch(conn: sqlite3.Connection, settings, slot: str, key: str) -> SwitchRes
 
     conn.execute("BEGIN IMMEDIATE")
     try:
-        set_setting(conn, settings.owner_id, setting_key(slot), key)
+        set_setting(conn, APP_SCOPE, setting_key(slot), key)
         if result.vectors_dropped:
             ensure_vec_dim(conn, catalog.get(slot, key).dim)
         if result.stages:
-            reprocess(conn, settings.owner_id, result.stages[0], result.stages[-1])
+            reprocess_library(conn, result.stages[0], result.stages[-1])
     except Exception:
         conn.execute("ROLLBACK")
         raise

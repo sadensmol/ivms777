@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+{# The Generated videos grid (§11.2, §13): videos the app made from ready films, newest
+   first. Each opens as a leaf one level under this grid (`ctx=videos`, §13.1). #}
+<div class="library-toolbar">
+  <a class="toggle" href="/library">{{ t("Photos") }}</a>
+  <h2 class="videos-title">{{ t("Generated videos") }}</h2>
+</div>
+{% if videos %}
+  <div class="grid videos-grid">
+    {% for video in videos %}
+      <a class="tile video-tile" href="/video/{{ video.id }}?ctx=videos">
+        <img src="/video/{{ video.id }}/poster" alt="" loading="lazy">
+        {% if video.generated %}<span class="tile-badge video-badge">{{ t("Generated", context="video") }}</span>{% endif %}
+        <span class="video-tile-info">
+          <span class="video-tile-title">{{ video.title }}</span>
+          <span class="video-tile-meta">{{ video.language }} · {{ video.length }}</span>
+        </span>
+      </a>
+    {% endfor %}
+  </div>
+{% else %}
+  <p class="hint">{{ t("No generated videos yet. Open a ready film and press Make video.") }}</p>
+{% endif %}
+{% endblock %}

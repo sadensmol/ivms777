@@ -1,0 +1,23 @@
+{# Who a person is to the owner (design §6, §13), by `Relation` value, in the UI language:
+   the label on the People card and the person page, and the person page's select. One
+   literal t() per label, so the translation check sees each. Import it `with context`. #}
+{% set relation_labels = {
+  "me": t("Me"),
+  "wife": t("Wife"),
+  "husband": t("Husband"),
+  "son": t("Son"),
+  "daughter": t("Daughter"),
+  "mother": t("Mother"),
+  "father": t("Father"),
+  "brother": t("Brother"),
+  "sister": t("Sister"),
+  "grandmother": t("Grandmother"),
+  "grandfather": t("Grandfather"),
+  "grandson": t("Grandson"),
+  "granddaughter": t("Granddaughter"),
+  "aunt": t("Aunt"),
+  "uncle": t("Uncle"),
+  "niece": t("Niece"),
+  "nephew": t("Nephew"),
+  "friend": t("Friend"),
+} %}

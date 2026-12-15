@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Flat layout: each top-level package lives at the repo root.
 COPY config.py vocab.yaml ./
+COPY accounts ./accounts
 COPY albums ./albums
 COPY captioning ./captioning
 COPY chat ./chat
@@ -27,6 +28,8 @@ COPY inference ./inference
 COPY ingest ./ingest
 COPY models ./models
 COPY organize ./organize
+# The share-link player (design §11.4): its own compose service on this image.
+COPY player ./player
 COPY search ./search
 COPY storage ./storage
 COPY web ./web
