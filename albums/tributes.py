@@ -18,8 +18,8 @@ class TributesOrganizer:
         return [
             Album(
                 key=f"memory-{index}",
-                title=memory.title,
-                description=memory.description,
+                title=memory.text(language).title,
+                description=memory.text(language).description,
                 photo_ids=memory.photo_ids,
                 cover_id=memory.photo_ids[0],
                 meta={"kind": "memory", "memory_kind": memory.kind},

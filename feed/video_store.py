@@ -9,10 +9,13 @@ No models, no HTTP: this module is a thin client (CLAUDE.md § "One model proces
 """
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass, field
 
 from storage.base import Storage
+
+logger = logging.getLogger(__name__)
 
 NOW_SQL = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 _COLUMNS = ("id, owner_id, group_id, language, title, generated, status, error, storage_key,"
@@ -109,8 +112,11 @@ def finish_video(conn: sqlite3.Connection, store: Storage, video_id: int,
         raise
     conn.execute("COMMIT")
     for key in orphaned:
-        if store.exists(key):
-            store.delete(key)
+        try:
+            if store.exists(key):
+                store.delete(key)
+        except OSError as error:
+            logger.warning("cannot clean obsolete file %s after video %s: %s", key, video_id, error)
 
 
 def fail_video(conn: sqlite3.Connection, video_id: int, error: str) -> None:

@@ -1,5 +1,6 @@
 import sqlite3
 
+from db.settings import delete_setting
 from embedding.vectors import from_blob, to_blob
 
 
@@ -9,6 +10,9 @@ def write_vector(conn: sqlite3.Connection, photo_id: int, vector: list[float]) -
     conn.execute(
         "INSERT INTO photo_vec(rowid, embedding) VALUES (?, ?)", (photo_id, to_blob(vector))
     )
+    row = conn.execute("SELECT owner_id FROM photos WHERE id = ?", (photo_id,)).fetchone()
+    if row is not None:
+        delete_setting(conn, row["owner_id"], "duplicates_signature")
 
 
 def read_vector(conn: sqlite3.Connection, photo_id: int) -> list[float] | None:

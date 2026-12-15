@@ -1689,6 +1689,8 @@ each picture once and memories and films never use the same moment twice.
   only on the requesting account's photos. The pass runs in drain group 1 after the hashes and runs again
   only when the hashed photos, their sizes or their image vectors change (a stored
   signature in `app_settings`), so a new embedding, a removal or a new upload regroups.
+  A successful image-vector write invalidates only that photo owner's signature, including
+  replacement at the same photo id; unchanged passes still skip regrouping.
 - **The library** (§13) shows only main photos and photos in no group — every sort,
   filter and search, the infinite-scroll pages and the photo leaf's prev/next. A main
   photo's tile wears a **`⧉ N`** badge, N = its hidden near-duplicates; the `×N` badge
@@ -2681,8 +2683,11 @@ title", §11.1): the same call, once, stored in `params.texts`. A failed call co
 the text: the film is still made, and the next build in that language tries again. It
 is stored only while the English title and description are still the ones it was
 written from, so a Retell during the call is never overwritten. The film page shows them
-in the film's language (§13.2); the Organize grid, chat memory search (`memory_fts`) and
-the stage-2 plan keep the English title and description.
+in the film's language (§13.2). The memory cards of the Organize grid (Memories and
+Tributes), the header of a photo opened from a memory and the memory card in chat show
+them in the UI language, and the English ones when the memory has none in it — the page
+makes no model call for a missing one. Chat memory search (`memory_fts`) and the stage-2
+plan keep the English title and description.
 
 **Tributes.** A **tribute** (Russian «Посвящение») is a story about ONE person — the
 hero of every line — funny and birthday-style unless the owner's story asks for another
@@ -2752,7 +2757,7 @@ flowchart TB
     events --> recon["4 · Reconcile (AGENT)<br/>dedupe, merge fragments, final titles/covers<br/>keeps event⇆theme overlap"]
     themes --> recon
     recon --> persist["5 · Persist (atomic swap)<br/>groups(kind='memory') + group_photos (many-to-many)<br/>+ re-index name/description → memory_fts (chat memory-show, §10)<br/>params = signature: owner count + newest updated_at<br/>+ the Russian title/description (params.texts.ru)"]
-    persist --> ui["/organize?by=memories<br/>manual background rebuild · stale flag when signature moves"]
+    persist --> ui["/organize?by=memories<br/>title + description in the UI language (English when none)<br/>manual background rebuild · stale flag when signature moves"]
     ui --> mdelete["Delete one memory (card, confirmed)<br/>its films, notes, narration go · photos stay<br/>a later rebuild may make it again"]
     tstart["Pick a person (anyone with 2+ captioned photos, also with a tribute)"] --> treview["Review page: the person's captioned MAIN photos (named face groups, §6; near-duplicates out, §6.1)<br/>24 spread evenly oldest → newest checked first · the owner chooses 2 to 24"]
     treview --> tsuggest["Suggest stories (background job: stage · percent · Cancel)<br/>ONE agent call over the chosen photos · 3 stories in the UI language"]
@@ -3971,6 +3976,9 @@ result to the library with no browser involved (`feed/video.py`). The rules:
   and all, only once the new one is finished. A failure or Cancel adds nothing and keeps
   the old one. A video outlives its memory and its film: Rebuild memories and Delete keep
   it.
+  After the replacement commits, obsolete-file cleanup is best effort: an I/O failure
+  logs the affected key, leaves the replacement ready, and does not stop the other cleanup.
+  Files that another video still references are kept.
 - **A failure says why.** The attempt is stored `failed` with the reason (no video
   model, a clip call that failed, ffmpeg that failed), and the film page shows it. An
   attempt still `running` with no live job — the app restarted under it — is shown as
@@ -4288,7 +4296,11 @@ reads from cloudflared's metrics, `GET /quicktunnel` (`IVMS777_TUNNEL_METRICS_UR
 opens a **quick tunnel** — a random `*.trycloudflare.com` address, no Cloudflare account.
 **A quick tunnel gets a new address when it restarts, and every link sent before stops
 working.** An owner with a named tunnel sets `CLOUDFLARED_TUNNEL_TOKEN` and
-`IVMS777_PLAYER_PUBLIC_URL`, and links then survive restarts. The named tunnel's ingress
+`IVMS777_PLAYER_PUBLIC_URL`. `make player` and `make run-jetson` select the named-tunnel
+command automatically when the token is set. Direct Compose, including cloud deployment,
+also needs `CLOUDFLARED_COMMAND='tunnel --no-autoupdate --metrics 0.0.0.0:20250 run'`;
+the token alone leaves Compose's default quick-tunnel command in place.
+The configured named address keeps links valid across tunnel restarts. The named tunnel's ingress
 (its public hostname, set in Cloudflare) points at the player: `http://player:8001` on
 jetson and cloud, `http://127.0.0.1:8001` on mac.
 
@@ -4297,9 +4309,11 @@ jetson and cloud, `http://127.0.0.1:8001` on mac.
 - **Testing (mac):** `make player` starts the player on `127.0.0.1:8001` and cloudflared
   in the background, outside `make up` (logs and pids in `data_dir/player/`). Links work
   while it runs; `make player-stop` stops both, and the links stop working.
-- **Production (jetson, cloud):** the `player` and `cloudflared` compose services run
-  always (`restart: unless-stopped`). The player publishes no host port; only
-  cloudflared reaches it.
+- **Production (jetson):** `make run-jetson` selects `compose.yaml` plus `compose.jetson.yaml`.
+- **Production (cloud):** `docker compose -f compose.yaml -f compose.cloud.yaml up --build -d`
+  selects the cloud GPU profile; `VLLM_MODEL` names the inference model (§3.1).
+  Both deployments keep the `player` and `cloudflared` services running
+  (`restart: unless-stopped`). The player publishes no host port; only cloudflared reaches it.
 
 ## 12. Stage 2 — reorganizing your folders on disk
 
@@ -4728,10 +4742,18 @@ blurbs and model notes of Settings. Counts take the Russian plural forms (1 фо
 - **The memory title and description on the film page follow the film's language**
   (§11, §11.1): `/feed/{key}?lang=ru` shows the Russian title and description the memory
   build or the Russian film build wrote, and the English ones when the memory has none
-  yet. Everywhere else — the
-  Organize grid, chat memory search, the stage-2 plan — the memory text stays English.
-- **Not translated:** text a model wrote (photo titles and descriptions, memory titles
-  and descriptions outside the film page, chat answers, narration — the film has its own language), text the
+  yet.
+- **Every other memory card shows the memory title and description in the UI language**
+  (§11): the Memories and Tributes grids of Organize, the header of a photo opened from a
+  memory card, and the memory card in chat (and a photo opened from it) read the text the
+  memory build, Retell or a Russian film build stored, and the English ones when the
+  memory has none in the UI language. A switch of the UI language reloads the page, so
+  the cards follow it at once; no model is called on a page load.
+- **The chat memory search (`memory_fts`) and the stage-2 plan keep the English memory
+  title and description**, whatever the UI language.
+- **Not translated:** text a model wrote (photo titles and descriptions, chat answers,
+  narration — the film has its own language; a memory shows only the texts its build
+  stored, above), text the
   owner typed (names, notes), data (EXIF values, cameras, places, model names), errors a
   job stored in the database, and the stage-2 plan document: `ivms777-plan.json` and the
   folder names it gives stay English whatever the UI language (§12), so `ivms777-sync`
@@ -4900,7 +4922,9 @@ must replace.
 The source uses a **flat layout**: each top-level package (`config`, `db`,
 `storage`, `inference`, `embedding`, `ingest`, `organize`, `search`, `albums`,
 `feed`, `audio`, `chat`, `i18n`, `web`, `player`) sits at the repo root — no wrapping package
-directory. **The full annotated tree is in
+directory. The wheel includes `animation`, which the models service imports for video
+generation (§11.2); app/worker-only images do not need that models-only package.
+**The full annotated tree is in
 [`docs/code-layout.md`](code-layout.md).** Three boundaries the architecture leans
 on:
 

@@ -24,3 +24,7 @@ serves links while the main app, the worker and the models service are all down.
 - In compose the player depends on no other ivms777 service and publishes no host port;
   only cloudflared reaches it. In production the player and the tunnel are always live;
   on a Mac they run only while `make player` runs.
+
+## Memory language
+
+- Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
