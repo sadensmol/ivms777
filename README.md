@@ -170,14 +170,37 @@ also ask for a login and a password, which you set in **Share…**.
 - **Mac (testing):** `brew install cloudflared`, then `make player`. It starts the player
   and a Cloudflare *quick tunnel* in the background and prints the public address. The
   links work while it runs; `make player-stop` stops both, and the links stop working.
-- **Jetson / cloud (always live):** `make run-jetson` starts the `player` and
-  `cloudflared` services with the stack; they restart unless you stop them.
+- **Jetson (always live):** `make run-jetson` selects `compose.jetson.yaml` and starts
+  the `player` and `cloudflared` services with the stack; they restart unless you stop them.
+- **Cloud GPU (always live):** use `docker compose -f compose.yaml -f compose.cloud.yaml up --build -d`
+  with `VLLM_MODEL` set, as in [Run on a cloud GPU box](#run-on-a-cloud-gpu-box).
+  This starts the player and tunnel too. Do not use `make run-jetson` on a cloud host.
 - A quick tunnel gets a **new address every time it restarts**, and links sent before
   stop working. For links that last, use a named tunnel: set `CLOUDFLARED_TUNNEL_TOKEN`
-  (for `make player` / `make run-jetson`) and `IVMS777_PLAYER_PUBLIC_URL` (its address,
-  for `make up` / `make run-jetson`). In the Cloudflare dashboard, point the tunnel's
+  and `IVMS777_PLAYER_PUBLIC_URL` (its stable public address). `make player` and
+  `make run-jetson` select the named-tunnel command automatically when the token is set.
+  Direct cloud Compose also needs `CLOUDFLARED_COMMAND`; a token alone keeps the default
+  quick tunnel. In the Cloudflare dashboard, point the tunnel's
   public hostname (ingress) at the player: `http://player:8001` on Jetson / cloud,
   `http://127.0.0.1:8001` on a Mac.
+
+Named tunnel on a **Jetson** (replace the placeholders):
+
+```bash
+export CLOUDFLARED_TUNNEL_TOKEN='<named-tunnel-token>'
+export IVMS777_PLAYER_PUBLIC_URL='https://<player-hostname>'
+make run-jetson
+```
+
+Named tunnel on a **cloud GPU host** (replace the placeholders):
+
+```bash
+export VLLM_MODEL='<vision-model-id>'
+export CLOUDFLARED_TUNNEL_TOKEN='<named-tunnel-token>'
+export IVMS777_PLAYER_PUBLIC_URL='https://<player-hostname>'
+export CLOUDFLARED_COMMAND='tunnel --no-autoupdate --metrics 0.0.0.0:20250 run'
+docker compose -f compose.yaml -f compose.cloud.yaml up --build -d
+```
 
 ## Run on a Jetson Orin Nano (8 GB)
 
