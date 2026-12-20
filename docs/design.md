@@ -844,7 +844,7 @@ source of truth").
 flowchart TB
     subgraph machine["Your machine"]
         disk[("Photos on disk<br/>sources — the app never writes here")]
-        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>status.js: update notice banner"]
+        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>/map: empty route contract, not a working view<br/>status.js: update notice banner"]
         sync["ivms777-sync CLI<br/>apply · undo · verify<br/>reads the downloaded plan document"]
     end
 
@@ -4360,6 +4360,13 @@ resource bar (RAM/CPU always, GPU and board temperatures where readable), the �
 single scrolling `<main>`
 that the six top-level links swap without re-rendering the nav. The routes:
 
+- **Map route contracts only** — `web/map_api.py` registers `GET /map` (empty HTML),
+  `GET /api/map/clusters` (`zoom=0`, `offset=0`, `limit=500`) and
+  `GET /api/map/photos` (required `cell`, `offset=0`, `limit=100`).
+  The JSON stubs return `{"items": [], "excluded_count": 0, "next_offset": null}`
+  and `{"photo_ids": [], "next_offset": null}`, respectively. These are neutral
+  contract responses, not library results. They sit behind the existing login gate;
+  no Map nav link, clustering, tiles, grid, validation or map photo context exists yet.
 - **`/login`, `/signup`** — the only pages open without a session (§3.2): a login and
   a password. They have no app nav. The nav of every other page shows the logged-in
   login name and a **Log out** button. While no account exists, `/signup` says that

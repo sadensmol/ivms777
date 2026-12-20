@@ -183,6 +183,7 @@ from web.accounts_api import current_owner
 from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
+from web.map_api import register as register_map_api
 from web.notice import clear_update, planned_update
 from web.people_api import newest_shot_first
 from web.people_api import register as register_people_api
@@ -528,6 +529,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_share_api(app, context, templates)
     register_stacks_api(app, context, templates)
     register_tributes_api(app, context, planner_model, templates)
+    register_map_api(app, context, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
         # Main photos only (§6.1) AND EXIF facets AND model tags AND date range AND people
