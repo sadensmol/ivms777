@@ -4950,6 +4950,12 @@ on:
   no database, no Pillow, no models, only the stdlib plus `httpx` — so it installs
   on a user's machine in seconds and runs anywhere Python does.
 
+The watched-folder command currently exposes only its contract: the
+`ivms777-sync` entry point calls `ivms777_sync.cli.main`, and
+`ivms777_sync.watch.Watcher` exposes construction, `poll` and `run`.
+These neutral stubs do not scan folders, upload photos, or start a watch loop.
+The apply/undo/verify implementation described in §12 is not shipped in this checkout.
+
 ## 15. Testing
 
 The testing strategy — deterministic fakes, PIL-generated fixtures,
