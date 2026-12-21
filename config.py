@@ -140,6 +140,8 @@ class Settings(BaseSettings):
     # Every page and API needs a logged-in account (§3.2). False keeps the
     # single-owner app: no login, every request is `owner_id`.
     require_login: bool = True
+    # Tokens every non-administrator account gets for free (§3.2).
+    free_tokens: int = 100
     # The running build, shown by the update notice (§13). `make run-jetson` sets the
     # short git commit; unset, the app's start time stands in for it.
     version: str | None = None

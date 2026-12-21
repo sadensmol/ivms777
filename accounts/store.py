@@ -17,6 +17,8 @@ from i18n import UserMessage
 
 MIN_PASSWORD_LENGTH = 8
 SESSION_DAYS = 30
+FIRST_ACCOUNT_ID = 1
+MAX_GRANT = 10_000
 _LOGIN = re.compile(r"[A-Za-z0-9._-]{3,32}")
 
 
@@ -24,6 +26,19 @@ _LOGIN = re.compile(r"[A-Za-z0-9._-]{3,32}")
 class Account:
     id: int
     login: str
+
+    @property
+    def is_admin(self) -> bool:
+        return False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AccountRow:
+    id: int
+    login: str
+    created_at: str
+    tokens_granted: int
+    tokens_spent: int
 
 
 class SignupRefused(UserMessage):
@@ -100,3 +115,19 @@ def account_for_session(conn: sqlite3.Connection, token: str) -> Account | None:
 
 def end_session(conn: sqlite3.Connection, token: str) -> None:
     conn.execute("DELETE FROM account_sessions WHERE token_hash = ?", (_token_hash(token),))
+
+
+def list_accounts(conn: sqlite3.Connection) -> list[AccountRow]:
+    return []
+
+
+def tokens_left(conn: sqlite3.Connection, account_id: int, free_tokens: int) -> int:
+    return 0
+
+
+def spend_token(conn: sqlite3.Connection, account_id: int, free_tokens: int) -> bool:
+    return False
+
+
+def grant_tokens(conn: sqlite3.Connection, account_id: int, amount: int) -> bool:
+    return False

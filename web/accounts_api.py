@@ -33,6 +33,7 @@ from i18n import get_ui_language, translate
 from web.deps import AppContext
 
 SESSION_COOKIE = "ivms777_session"
+NO_TOKENS = "You have no free tokens left. Ask the administrator for more."
 _PUBLIC_PATHS = frozenset({"/login", "/signup", "/api/status"})
 _PUBLIC_PREFIXES = ("/static/", "/s/")
 
@@ -55,6 +56,10 @@ def working_for(owner_id: int) -> Iterator[None]:
         yield
     finally:
         _owner.reset(token)
+
+
+def current_account() -> Account | None:
+    return None
 
 
 def current_login() -> str | None:
@@ -186,6 +191,14 @@ def register(
             return _form(request, "signup.html", status=400, login=login.strip(),
                          first=not has_accounts(conn), error=refused.translated(_language()))
         return _logged_in(account, "/")
+
+    @app.get("/admin/accounts", response_class=HTMLResponse)
+    def admin_accounts(request: Request) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/admin/accounts/{account_id}/tokens")
+    def admin_grant_tokens(account_id: int, amount: str = Form(default="")) -> Response:
+        return HTMLResponse("")
 
     @app.post("/logout")
     def logout(request: Request) -> RedirectResponse:
