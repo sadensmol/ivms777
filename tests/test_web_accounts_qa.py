@@ -3,13 +3,16 @@ log out, sessions across a restart, the first account's library, isolation betwe
 accounts, shared files on a folder delete and long jobs per account."""
 
 import json
+import re
 import threading
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
 
+from albums.memory_store import Memory, replace_memories
 from config import Settings
+from feed.ideas import MAX_IDEA_CHARS
 from inference.fakes import FakeInferenceClient
 from ingest.pipeline import drain_pass
 from ingest.receive import receive
@@ -19,6 +22,8 @@ from ingest.worker import drain, thumbnail_handler
 from storage.keys import content_key
 from tests.factories import add_face, add_face_group, add_person, add_photo, add_upload
 from tests.fixtures import jpeg_bytes_with_exif, sha
+from tests.i18n_qa.support import nav, visible_text
+from web.accounts_api import NO_TOKENS
 from web.app import VOCAB_PATH, create_app
 
 LOGIN_A = "qa_alice"
@@ -31,6 +36,15 @@ REDIRECTS = (302, 303, 307)
 GRID_PX = 320
 DETAIL_PX = 1600
 WAIT_S = 10
+ADMIN_ID = 1
+USER_ID = 2
+MEMORY = "memory-0"
+UNKNOWN_MEMORY = "memory-99"
+QUESTION = "hello there"
+DIRECT_QUESTION = "how many memories do I have"
+ANSWER = "Hello from the fake model."
+ROUTE_NONE = json.dumps({"tool": "none", "query": None})
+SHELL_PAGES = ("/upload", "/library", "/chat", "/organize", "/people", "/voices")
 
 
 def _login_settings(tmp_path) -> Settings:
@@ -429,3 +443,348 @@ def test_another_account_never_sees_the_progress_of_a_running_memories_build(app
 
     assert "Building memories" not in seen_by_other.text
     assert "Building memories" in seen_by_owner.text
+
+
+def _admin_and_user(app) -> tuple[TestClient, TestClient]:
+    admin = _client(app)
+    assert _sign_up(admin, LOGIN_A).status_code in REDIRECTS
+    user = _client(app)
+    assert _sign_up(user, LOGIN_B).status_code in REDIRECTS
+    return admin, user
+
+
+def _counts(app, account_id: int) -> tuple[int, int]:
+    row = app.state.context.conn.execute(
+        "SELECT tokens_granted, tokens_spent FROM accounts WHERE id = ?", (account_id,)
+    ).fetchone()
+    return row["tokens_granted"], row["tokens_spent"]
+
+
+def _tokens_left(app, account_id: int) -> int:
+    granted, spent = _counts(app, account_id)
+    return max(0, app.state.context.settings.free_tokens + granted - spent)
+
+
+def _set_spent(app, account_id: int, spent: int) -> None:
+    app.state.context.conn.execute(
+        "UPDATE accounts SET tokens_spent = ? WHERE id = ?", (spent, account_id))
+
+
+def _empty(app, account_id: int) -> None:
+    _set_spent(app, account_id, app.state.context.settings.free_tokens)
+
+
+@pytest.fixture
+def fake_model(monkeypatch) -> FakeInferenceClient:
+    fake = FakeInferenceClient(responses=[ROUTE_NONE] * 4, streams=[[ANSWER]] * 4)
+    monkeypatch.setattr(Settings, "build_inference_client", lambda self: (fake, "fake"))
+    return fake
+
+
+def _chat(client: TestClient, question: str) -> tuple[str, dict]:
+    body = client.get("/chat/stream", params={"q": question}).text
+    deltas: list[str] = []
+    done: dict = {}
+    event = None
+    for line in body.splitlines():
+        if not line:
+            event = None
+        elif line.startswith("event: "):
+            event = line[len("event: "):]
+        elif line.startswith("data: "):
+            data = json.loads(line[len("data: "):])
+            if event == "done":
+                done = data
+            elif event is None:
+                deltas.append(data["delta"])
+    return "".join(deltas), done
+
+
+def _saved_turns(app, owner_id: int) -> int:
+    return app.state.context.conn.execute(
+        "SELECT COUNT(*) FROM chat_messages m JOIN chat_sessions s ON s.id = m.session_id"
+        " WHERE s.owner_id = ?", (owner_id,)
+    ).fetchone()[0]
+
+
+def _add_memory(app, owner_id: int) -> None:
+    conn = app.state.context.conn
+    ids = [add_photo(conn, owner_id=owner_id, content_hash=f"t22o{owner_id}p{n}",
+                     shot_at=f"2025-07-12T1{n}:00:00") for n in range(3)]
+    replace_memories(conn, owner_id, [Memory("Beach day", "Warm.", ids, "sig")])
+
+
+class _Films:
+    """`build_presentation` that records the account of every film it starts."""
+
+    def __init__(self) -> None:
+        self.owners: list[int] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, conn, client, audio, owner_id, group_id, *, language, **kw) -> None:
+        with self._lock:
+            self.owners.append(owner_id)
+
+
+@pytest.fixture
+def films(app, monkeypatch) -> _Films:
+    for owner_id in (ADMIN_ID, USER_ID):
+        _add_memory(app, owner_id)
+    runs = _Films()
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: object())
+    monkeypatch.setattr("web.app.build_presentation", runs)
+    return runs
+
+
+def _finish_films(app) -> None:
+    while (thread := app.state.feed_build_thread) is not None:
+        thread.join(WAIT_S)
+        if app.state.feed_build_thread is thread:
+            return
+
+
+def _prepare(app, client: TestClient, key: str = MEMORY, **form: str):
+    response = client.post(f"/feed/{key}/prepare", data={"lang": "en", **form})
+    _finish_films(app)
+    return response
+
+
+def test_the_first_account_opens_the_accounts_page(app):
+    admin, _ = _admin_and_user(app)
+
+    page = admin.get("/admin/accounts")
+
+    assert page.status_code == 200
+    assert LOGIN_B in visible_text(page.text)
+
+
+def test_the_accounts_page_lists_each_account_with_its_date_and_tokens_left(app):
+    admin, _ = _admin_and_user(app)
+    app.state.context.conn.execute(
+        "UPDATE accounts SET tokens_granted = 23, tokens_spent = 5 WHERE id = ?", (USER_ID,))
+    created = app.state.context.conn.execute(
+        "SELECT created_at FROM accounts WHERE id = ?", (USER_ID,)).fetchone()["created_at"]
+
+    text = visible_text(admin.get("/admin/accounts").text)
+
+    assert LOGIN_A in text
+    assert LOGIN_B in text
+    assert created[:10] in text
+    assert "118" in text
+    assert "unlimited" in text
+
+
+def test_the_administrator_grants_tokens_to_an_account(app):
+    admin, _ = _admin_and_user(app)
+
+    granted = admin.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": "20"})
+
+    assert granted.status_code == 303
+    assert urlsplit(granted.headers["location"]).path == "/admin/accounts"
+    assert _counts(app, USER_ID) == (20, 0)
+    assert _tokens_left(app, USER_ID) == 120
+
+
+@pytest.mark.parametrize("amount", [
+    pytest.param(1, id="lowest"),
+    pytest.param(10_000, id="highest"),
+])
+def test_a_grant_at_the_amount_bounds_is_accepted(app, amount):
+    admin, _ = _admin_and_user(app)
+
+    granted = admin.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": str(amount)})
+
+    assert granted.status_code == 303
+    assert _counts(app, USER_ID) == (amount, 0)
+
+
+@pytest.mark.parametrize("amount", [
+    pytest.param("0", id="zero"),
+    pytest.param("10001", id="over-limit"),
+    pytest.param("-5", id="negative"),
+    pytest.param("2.5", id="fraction"),
+    pytest.param("abc", id="text"),
+    pytest.param("", id="empty"),
+])
+def test_a_grant_with_a_bad_amount_is_refused_and_changes_nothing(app, amount):
+    admin, _ = _admin_and_user(app)
+
+    refused = admin.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": amount})
+
+    assert refused.status_code == 400
+    assert _counts(app, USER_ID) == (0, 0)
+
+
+def test_a_grant_to_an_unknown_account_is_404(app):
+    admin, _ = _admin_and_user(app)
+
+    refused = admin.post("/admin/accounts/999/tokens", data={"amount": "5"})
+
+    assert refused.status_code == 404
+    assert _counts(app, USER_ID) == (0, 0)
+
+
+def test_a_non_administrator_gets_403_on_the_accounts_page(app):
+    _, user = _admin_and_user(app)
+
+    refused = user.get("/admin/accounts")
+
+    assert refused.status_code == 403
+    assert LOGIN_A not in visible_text(refused.text)
+
+
+def test_a_non_administrator_grant_is_403_and_changes_nothing(app):
+    _, user = _admin_and_user(app)
+
+    refused = user.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": "50"})
+
+    assert refused.status_code == 403
+    assert _counts(app, USER_ID) == (0, 0)
+
+
+def test_the_free_allowance_comes_from_the_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("IVMS777_FREE_TOKENS", "7")
+    app = create_app(_login_settings(tmp_path))
+    _, user = _admin_and_user(app)
+
+    page = user.get("/library")
+
+    assert page.status_code == 200
+    assert re.search(r"\b7 tokens\b", visible_text(nav(page.text)))
+
+
+def test_a_non_administrator_sees_its_tokens_left_in_the_nav_on_every_page(app):
+    _, user = _admin_and_user(app)
+
+    for page in SHELL_PAGES:
+        response = user.get(page)
+        assert response.status_code == 200, page
+        assert re.search(r"\b100 tokens\b", visible_text(nav(response.text))), page
+
+
+def test_each_chat_question_spends_one_token(app, fake_model):
+    _, user = _admin_and_user(app)
+
+    first, _ = _chat(user, QUESTION)
+    second, _ = _chat(user, QUESTION)
+
+    assert first == ANSWER
+    assert second == ANSWER
+    assert _counts(app, USER_ID) == (0, 2)
+    assert _tokens_left(app, USER_ID) == 98
+
+
+def test_a_question_answered_without_the_model_spends_one_token_too(app, fake_model):
+    _, user = _admin_and_user(app)
+
+    _chat(user, DIRECT_QUESTION)
+
+    assert fake_model.calls == []
+    assert _counts(app, USER_ID) == (0, 1)
+
+
+def test_each_accepted_prepare_spends_one_token(app, films):
+    _, user = _admin_and_user(app)
+
+    accepted = _prepare(app, user)
+
+    assert accepted.status_code == 303
+    assert films.owners == [USER_ID]
+    assert _counts(app, USER_ID) == (0, 1)
+    assert _tokens_left(app, USER_ID) == 99
+
+
+@pytest.mark.parametrize(("refused_key", "refused_form", "status"), [
+    pytest.param(UNKNOWN_MEMORY, {}, 404, id="unknown-memory"),
+    pytest.param(MEMORY, {"idea": "x" * (MAX_IDEA_CHARS + 1)}, 422, id="idea-too-long"),
+])
+def test_a_refused_prepare_spends_nothing(app, films, refused_key, refused_form, status):
+    _, user = _admin_and_user(app)
+
+    refused = _prepare(app, user, refused_key, **refused_form)
+    accepted = _prepare(app, user)
+
+    assert refused.status_code == status
+    assert accepted.status_code == 303
+    assert _counts(app, USER_ID) == (0, 1)
+
+
+def test_a_question_with_no_tokens_left_gets_the_refusal(app, fake_model):
+    _, user = _admin_and_user(app)
+    _empty(app, USER_ID)
+
+    answer, done = _chat(user, QUESTION)
+
+    assert answer == NO_TOKENS
+    assert done.get("error") is True
+    assert done.get("no_tokens") is True
+
+
+def test_a_question_with_no_tokens_left_asks_no_model_and_saves_no_turn(app, fake_model):
+    _, user = _admin_and_user(app)
+    _empty(app, USER_ID)
+
+    _chat(user, QUESTION)
+
+    assert fake_model.calls == []
+    assert _saved_turns(app, USER_ID) == 0
+    assert _tokens_left(app, USER_ID) == 0
+
+
+def test_a_prepare_with_no_tokens_left_is_402_and_starts_no_film(app, films):
+    _, user = _admin_and_user(app)
+    _empty(app, USER_ID)
+
+    refused = _prepare(app, user)
+
+    assert refused.status_code == 402
+    assert refused.json()["detail"] == NO_TOKENS
+    assert films.owners == []
+    assert app.state.feed_queued is None
+    assert _tokens_left(app, USER_ID) == 0
+
+
+def test_the_prepare_after_the_last_token_is_402(app, films):
+    _, user = _admin_and_user(app)
+    _set_spent(app, USER_ID, app.state.context.settings.free_tokens - 1)
+
+    first = _prepare(app, user)
+    second = _prepare(app, user)
+
+    assert first.status_code == 303
+    assert second.status_code == 402
+    assert films.owners == [USER_ID]
+    assert _tokens_left(app, USER_ID) == 0
+
+
+def test_the_administrator_is_never_charged_or_refused(app, fake_model, films):
+    admin, user = _admin_and_user(app)
+    _set_spent(app, ADMIN_ID, 1000)
+
+    answer, done = _chat(admin, QUESTION)
+    prepared = _prepare(app, admin)
+    _chat(user, QUESTION)
+
+    assert answer == ANSWER
+    assert not done.get("no_tokens")
+    assert prepared.status_code == 303
+    assert films.owners == [ADMIN_ID]
+    assert _counts(app, ADMIN_ID) == (0, 1000)
+    assert _counts(app, USER_ID) == (0, 1)
+
+
+def test_with_login_off_nothing_is_charged_and_the_accounts_page_is_404(
+        settings, fake_model):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    owner = _client(create_app(settings))
+
+    page = owner.get("/admin/accounts")
+    grant = owner.post(f"/admin/accounts/{ADMIN_ID}/tokens", data={"amount": "5"})
+    answer, done = _chat(owner, QUESTION)
+    library = owner.get("/library")
+
+    assert page.status_code == 404
+    assert grant.status_code == 404
+    assert answer == ANSWER
+    assert not done.get("no_tokens")
+    assert "token" not in visible_text(nav(library.text))
