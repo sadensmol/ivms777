@@ -6,18 +6,21 @@ request filters on that account. A request with no session gets the login page (
 page), or a 401 (an HTMX call, `/api/*`).
 """
 
+import logging
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from accounts.store import (
+    MAX_GRANT,
     MIN_PASSWORD_LENGTH,
     SESSION_DAYS,
     Account,
@@ -26,19 +29,27 @@ from accounts.store import (
     authenticate,
     create_account,
     end_session,
+    grant_tokens,
     has_accounts,
+    list_accounts,
+    spend_token,
     start_session,
+    tokens_left,
 )
-from i18n import get_ui_language, translate
+from i18n import UserMessage, get_ui_language, translate
 from web.deps import AppContext
 
 SESSION_COOKIE = "ivms777_session"
 NO_TOKENS = "You have no free tokens left. Ask the administrator for more."
 _PUBLIC_PATHS = frozenset({"/login", "/signup", "/api/status"})
 _PUBLIC_PREFIXES = ("/static/", "/s/")
+_AMOUNT = re.compile(r"[0-9]{1,6}")
+
+logger = logging.getLogger(__name__)
 
 _owner: ContextVar[int] = ContextVar("ivms777_owner")
 _login: ContextVar[str | None] = ContextVar("ivms777_login", default=None)
+_account: ContextVar[Account | None] = ContextVar("ivms777_account", default=None)
 
 
 def current_owner() -> int:
@@ -59,7 +70,22 @@ def working_for(owner_id: int) -> Iterator[None]:
 
 
 def current_account() -> Account | None:
-    return None
+    """The logged-in account, or None when login is off or nobody is logged in."""
+    return _account.get()
+
+
+def spend_for(ctx: AppContext, action: str) -> bool:
+    """Take one token of the request's account for `action` (design §3.2). False when
+    the account has none left. The administrator, and the app with login off, never
+    pay."""
+    account = current_account()
+    if account is None or account.is_admin:
+        return True
+    if not spend_token(ctx.conn, account.id, ctx.settings.free_tokens):
+        logger.info("account %s has no token left for %s", account.id, action)
+        return False
+    logger.info("account %s spent a token on %s", account.id, action)
+    return True
 
 
 def current_login() -> str | None:
@@ -103,11 +129,18 @@ class LoginGate:
                 return
         owner_token = _owner.set(account.id if account else ctx.settings.owner_id)
         login_token = _login.set(account.login if account else None)
+        account_token = _account.set(account)
         try:
             await self.app(scope, receive, send)
         finally:
+            _account.reset(account_token)
             _login.reset(login_token)
             _owner.reset(owner_token)
+
+
+def _is_admin() -> bool:
+    account = current_account()
+    return account is not None and account.is_admin
 
 
 def _is_public(path: str) -> bool:
@@ -138,6 +171,17 @@ def register(
 ) -> None:
     app.add_middleware(LoginGate, context=context)
     templates.env.globals["account_login"] = current_login
+    templates.env.globals["account_is_admin"] = _is_admin
+
+    def _account_tokens() -> int | None:
+        """The tokens left of a logged-in non-administrator, for the nav bar."""
+        account = current_account()
+        if account is None or account.is_admin:
+            return None
+        ctx = context()
+        return tokens_left(ctx.conn, account.id, ctx.settings.free_tokens)
+
+    templates.env.globals["account_tokens"] = _account_tokens
 
     def _language() -> str:
         return get_ui_language(context().conn, current_owner())
@@ -192,13 +236,32 @@ def register(
                          first=not has_accounts(conn), error=refused.translated(_language()))
         return _logged_in(account, "/")
 
+    def _require_admin() -> None:
+        if not context().settings.require_login:
+            raise HTTPException(status_code=404)
+        if not _is_admin():
+            raise HTTPException(status_code=403)
+
     @app.get("/admin/accounts", response_class=HTMLResponse)
     def admin_accounts(request: Request) -> HTMLResponse:
-        return HTMLResponse("")
+        _require_admin()
+        ctx = context()
+        return templates.TemplateResponse(request, "admin_accounts.html", {
+            "accounts": list_accounts(ctx.conn), "free_tokens": ctx.settings.free_tokens,
+            "max_grant": MAX_GRANT})
 
     @app.post("/admin/accounts/{account_id}/tokens")
     def admin_grant_tokens(account_id: int, amount: str = Form(default="")) -> Response:
-        return HTMLResponse("")
+        _require_admin()
+        given = amount.strip()
+        if not _AMOUNT.fullmatch(given) or not 1 <= int(given) <= MAX_GRANT:
+            raise HTTPException(status_code=400, detail=UserMessage(
+                "The amount is a whole number from 1 to {limit}.", limit=MAX_GRANT))
+        if not grant_tokens(context().conn, account_id, int(given)):
+            raise HTTPException(status_code=404)
+        logger.info("administrator %s granted %s tokens to account %s",
+                    current_owner(), given, account_id)
+        return RedirectResponse("/admin/accounts", status_code=303)
 
     @app.post("/logout")
     def logout(request: Request) -> RedirectResponse:

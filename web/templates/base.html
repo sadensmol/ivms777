@@ -28,7 +28,14 @@
       <a href="/voices">{{ t("Voices") }}</a>
       <span id="resbar" class="resbar" aria-live="polite"></span>
       {% if account_login() %}
+        {% if account_is_admin() %}
+          <a href="/admin/accounts">{{ t("Accounts") }}</a>
+        {% endif %}
         <span class="nav-account">{{ account_login() }}</span>
+        {% set tokens = account_tokens() %}
+        {% if tokens is not none %}
+          <span class="nav-tokens">{{ tn("{count} token", "{count} tokens", tokens) }}</span>
+        {% endif %}
         <form class="nav-logout" method="post" action="/logout" hx-boost="false">
           <button type="submit">{{ t("Log out") }}</button>
         </form>

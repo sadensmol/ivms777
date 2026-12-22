@@ -58,7 +58,11 @@ model; this file is the per-route detail. Section references point into
   on the page they asked for, with its query (`next`). While no account exists,
   `/signup` says the first account takes over the library already on the device.
 - **Nav** — the logged-in login name and a **Log out** button, right of the resource
-  bar. Log out ends the session and shows `/login`.
+  bar. Log out ends the session and shows `/login`. A non-administrator also sees its
+  tokens left ("100 tokens"); the administrator sees an **Accounts** link instead.
+- **`/admin/accounts`** — the administrator's page (design §3.2): a table of every
+  account (login, creation date, tokens left, "unlimited" for the administrator) and,
+  per other account, a number field (1 to 10 000) and **Add**. Another account gets 403.
 - **Update notice** — a bar across the top of every page, the login pages too, fed by
   `GET /api/status` every 3 s (design §13): "A new version will be applied in about
   N s…", "Applying a new version — reconnecting…", or "A new version is running" with

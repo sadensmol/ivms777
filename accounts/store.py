@@ -29,7 +29,7 @@ class Account:
 
     @property
     def is_admin(self) -> bool:
-        return False
+        return self.id == FIRST_ACCOUNT_ID
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -39,6 +39,13 @@ class AccountRow:
     created_at: str
     tokens_granted: int
     tokens_spent: int
+
+    @property
+    def is_admin(self) -> bool:
+        return self.id == FIRST_ACCOUNT_ID
+
+    def tokens_left(self, free_tokens: int) -> int:
+        return max(0, free_tokens + self.tokens_granted - self.tokens_spent)
 
 
 class SignupRefused(UserMessage):
@@ -118,16 +125,37 @@ def end_session(conn: sqlite3.Connection, token: str) -> None:
 
 
 def list_accounts(conn: sqlite3.Connection) -> list[AccountRow]:
-    return []
+    rows = conn.execute(
+        "SELECT id, login, created_at, tokens_granted, tokens_spent FROM accounts ORDER BY id"
+    ).fetchall()
+    return [AccountRow(id=row["id"], login=row["login"], created_at=row["created_at"],
+                       tokens_granted=row["tokens_granted"], tokens_spent=row["tokens_spent"])
+            for row in rows]
 
 
 def tokens_left(conn: sqlite3.Connection, account_id: int, free_tokens: int) -> int:
-    return 0
+    row = conn.execute(
+        "SELECT tokens_granted, tokens_spent FROM accounts WHERE id = ?", (account_id,)
+    ).fetchone()
+    if row is None:
+        return 0
+    return max(0, free_tokens + row["tokens_granted"] - row["tokens_spent"])
 
 
 def spend_token(conn: sqlite3.Connection, account_id: int, free_tokens: int) -> bool:
-    return False
+    """Take one token when one is left. One statement, so two callers racing for the
+    last token never both get it."""
+    cursor = conn.execute(
+        "UPDATE accounts SET tokens_spent = tokens_spent + 1"
+        " WHERE id = ? AND ? + tokens_granted - tokens_spent > 0",
+        (account_id, free_tokens),
+    )
+    return cursor.rowcount == 1
 
 
 def grant_tokens(conn: sqlite3.Connection, account_id: int, amount: int) -> bool:
-    return False
+    cursor = conn.execute(
+        "UPDATE accounts SET tokens_granted = tokens_granted + ? WHERE id = ?",
+        (amount, account_id),
+    )
+    return cursor.rowcount == 1
