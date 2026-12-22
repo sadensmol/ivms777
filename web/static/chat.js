@@ -132,7 +132,10 @@ function askLibrary(event) {
   let buffer = "";
   let started = false;
 
-  source = new EventSource("/chat/stream?q=" + encodeURIComponent(question));
+  // The session's same-origin marker (design §3.2): without it the question is refused.
+  const csrf = document.getElementById("chat-form").dataset.csrf || "";
+  source = new EventSource("/chat/stream?q=" + encodeURIComponent(question)
+                           + "&csrf=" + encodeURIComponent(csrf));
 
   source.onmessage = (e) => {
     if (!started) {

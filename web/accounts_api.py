@@ -6,6 +6,7 @@ request filters on that account. A request with no session gets the login page (
 page), or a 401 (an HTMX call, `/api/*`).
 """
 
+import hmac
 import logging
 import re
 from collections.abc import Callable, Iterator
@@ -28,6 +29,7 @@ from accounts.store import (
     account_for_session,
     authenticate,
     create_account,
+    csrf_token,
     end_session,
     grant_tokens,
     has_accounts,
@@ -40,6 +42,8 @@ from i18n import UserMessage, get_ui_language, translate
 from web.deps import AppContext
 
 SESSION_COOKIE = "ivms777_session"
+CSRF_FIELD = "csrf"
+CSRF_HEADER = "X-CSRF-Token"
 NO_TOKENS = "You have no free tokens left. Ask the administrator for more."
 _PUBLIC_PATHS = frozenset({"/login", "/signup", "/api/status"})
 _PUBLIC_PREFIXES = ("/static/", "/s/")
@@ -50,6 +54,7 @@ logger = logging.getLogger(__name__)
 _owner: ContextVar[int] = ContextVar("ivms777_owner")
 _login: ContextVar[str | None] = ContextVar("ivms777_login", default=None)
 _account: ContextVar[Account | None] = ContextVar("ivms777_account", default=None)
+_csrf: ContextVar[str | None] = ContextVar("ivms777_csrf", default=None)
 
 
 def current_owner() -> int:
@@ -118,6 +123,7 @@ class LoginGate:
             return
         ctx = self._context()
         account: Account | None = None
+        token: str | None = None
         if ctx.settings.require_login:
             request = Request(scope)
             token = request.cookies.get(SESSION_COOKIE)
@@ -130,12 +136,30 @@ class LoginGate:
         owner_token = _owner.set(account.id if account else ctx.settings.owner_id)
         login_token = _login.set(account.login if account else None)
         account_token = _account.set(account)
+        csrf_reset = _csrf.set(csrf_token(token) if account and token else None)
         try:
             await self.app(scope, receive, send)
         finally:
+            _csrf.reset(csrf_reset)
             _account.reset(account_token)
             _login.reset(login_token)
             _owner.reset(owner_token)
+
+
+def current_csrf() -> str:
+    """The request's same-origin marker for a page to send back, or "" without a
+    session (login off)."""
+    return _csrf.get() or ""
+
+
+def lacks_same_origin_marker(request: Request, sent: str | None) -> bool:
+    """True when a logged-in request does not carry its session's marker (design §3.2),
+    as `sent` (a query or form field) or the `X-CSRF-Token` header."""
+    expected = _csrf.get()
+    if expected is None:
+        return False
+    given = sent or request.headers.get(CSRF_HEADER, "")
+    return not hmac.compare_digest(given.encode("ascii", "replace"), expected.encode("ascii"))
 
 
 def is_cross_site(request: Request) -> bool:
@@ -181,6 +205,7 @@ def register(
     app.add_middleware(LoginGate, context=context)
     templates.env.globals["account_login"] = current_login
     templates.env.globals["account_is_admin"] = _is_admin
+    templates.env.globals["csrf_token"] = current_csrf
 
     def _account_tokens() -> int | None:
         """The tokens left of a logged-in non-administrator, for the nav bar."""

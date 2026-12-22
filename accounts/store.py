@@ -6,6 +6,7 @@ library and nothing moves.
 """
 
 import hashlib
+import hmac
 import re
 import secrets
 import sqlite3
@@ -118,6 +119,12 @@ def account_for_session(conn: sqlite3.Connection, token: str) -> Account | None:
         end_session(conn, token)
         return None
     return Account(id=row["id"], login=row["login"])
+
+
+def csrf_token(session_token: str) -> str:
+    """The session's same-origin marker (design §3.2): only a page of this app, which
+    the server gave it, can send it; it does not reveal the session token."""
+    return hmac.new(session_token.encode("ascii"), b"ivms777 csrf", hashlib.sha256).hexdigest()
 
 
 def end_session(conn: sqlite3.Connection, token: str) -> None:

@@ -322,11 +322,19 @@ costly model actions spend.
   when the action then fails or is cancelled. With no token left, the chat answers "You
   have no free tokens left. Ask the administrator for more." without asking a model and
   saves no turn, and a Prepare is refused with **402** and the same text: no film starts
-  or waits in line. The chat question is a GET (`/chat/stream`, an `EventSource`), and
-  the session cookie (SameSite=Lax) rides along on a top-level GET from another site,
-  so that route answers **403** to a cross-site request — `Sec-Fetch-Site` other than
-  `same-origin` or `none`, or an `Origin` of another host — before any token is spent
-  or any model asked. The nav shows a non-administrator its tokens left. A new model
+  or waits in line. Another site must not spend a token: the session cookie
+  (SameSite=Lax) rides along on a top-level GET from another site, and on plain HTTP
+  a browser sends no `Sec-Fetch-Site` and, on a GET, no `Origin`. So both charged
+  routes, for every logged-in account, need the session's **same-origin marker**
+  `csrf`: the HMAC-SHA256 of the session token (the cookie, which another site can
+  neither read nor guess) over `ivms777 csrf`, as hex. The page gets it from the
+  server — the chat form's `data-csrf`, a hidden `csrf` field in each Prepare form —
+  and sends it as the `csrf` query parameter (`/chat/stream`, an `EventSource` cannot
+  set a header), the `csrf` form field (Prepare) or the `X-CSRF-Token` header. A
+  missing or wrong marker, or a request a browser marks as cross-site (`Sec-Fetch-Site`
+  other than `same-origin` or `none`, or an `Origin` of another host), gets **403**
+  before anything is stored, any token spent or any model asked. With login off there
+  is no session and no marker: nothing costs a token. The nav shows a non-administrator its tokens left. A new model
   action a user starts says here whether it costs a token.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts. Nothing
@@ -2582,7 +2590,7 @@ semantic tail degrades to plain fusion at every stage.
 
 ```mermaid
 flowchart TB
-    quest["User question · /chat"] --> site{"Sent by another site? (§3.2)<br/>Sec-Fetch-Site · Origin"}
+    quest["User question · /chat"] --> site{"Sent by another site? (§3.2)<br/>no or wrong csrf marker · Sec-Fetch-Site · Origin"}
     site -->|yes| crossref["403 · NO token spent · NO model call"]
     site -->|no| token{"Spend one free token (§3.2)<br/>administrator or login off: free"}
     token -->|"none left"| notoken["Refuse — fixed NO_TOKENS text<br/>NO model call · NO search · NOT persisted"]
