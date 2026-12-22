@@ -2,6 +2,8 @@
 log out, sessions across a restart, the first account's library, isolation between
 accounts, shared files on a folder delete and long jobs per account."""
 
+import hashlib
+import hmac
 import json
 import re
 import threading
@@ -36,6 +38,7 @@ REDIRECTS = (302, 303, 307)
 GRID_PX = 320
 DETAIL_PX = 1600
 WAIT_S = 10
+SESSION_COOKIE = "ivms777_session"
 ADMIN_ID = 1
 USER_ID = 2
 MEMORY = "memory-0"
@@ -481,8 +484,15 @@ def fake_model(monkeypatch) -> FakeInferenceClient:
     return fake
 
 
+def _marker(client: TestClient) -> str:
+    session = client.cookies.get(SESSION_COOKIE)
+    if session is None:
+        return ""
+    return hmac.new(session.encode("ascii"), b"ivms777 csrf", hashlib.sha256).hexdigest()
+
+
 def _chat(client: TestClient, question: str) -> tuple[str, dict]:
-    body = client.get("/chat/stream", params={"q": question}).text
+    body = client.get("/chat/stream", params={"q": question, "csrf": _marker(client)}).text
     deltas: list[str] = []
     done: dict = {}
     event = None
@@ -544,7 +554,8 @@ def _finish_films(app) -> None:
 
 
 def _prepare(app, client: TestClient, key: str = MEMORY, **form: str):
-    response = client.post(f"/feed/{key}/prepare", data={"lang": "en", **form})
+    response = client.post(f"/feed/{key}/prepare",
+                           data={"lang": "en", "csrf": _marker(client), **form})
     _finish_films(app)
     return response
 
@@ -794,7 +805,7 @@ def test_a_cross_site_chat_request_spends_no_token(app, fake_model):
     # A page on another site could spend a user's token with one GET (security-finding-1).
     _, user = _admin_and_user(app)
 
-    user.get("/chat/stream", params={"q": QUESTION},
+    user.get("/chat/stream", params={"q": QUESTION, "csrf": _marker(user)},
              headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
 
     assert fake_model.calls == []

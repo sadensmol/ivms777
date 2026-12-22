@@ -1,6 +1,8 @@
 """AC4: with Russian chosen, every page sets `<html lang="ru">` and shows its fixed
 text in Russian. The full read of every string is the owner's manual check."""
 
+import hashlib
+import hmac
 import json
 import re
 
@@ -107,7 +109,9 @@ def test_the_no_tokens_refusal_reads_in_russian(tmp_path, monkeypatch):
     conn.execute("UPDATE accounts SET tokens_spent = ? WHERE id = ?",
                  (user.app.state.context.settings.free_tokens, USER_ID))
 
-    body = user.get("/chat/stream", params={"q": QUESTION}).text
+    marker = hmac.new(user.cookies["ivms777_session"].encode("ascii"), b"ivms777 csrf",
+                      hashlib.sha256).hexdigest()
+    body = user.get("/chat/stream", params={"q": QUESTION, "csrf": marker}).text
     deltas = [json.loads(line[len("data: "):])["delta"] for line in body.splitlines()
               if line.startswith("data: ") and '"delta"' in line]
     refusal = "".join(deltas)
