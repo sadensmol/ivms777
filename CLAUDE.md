@@ -1,6 +1,6 @@
-# ivms777 — project instructions
-
 @AGENTS.md
+
+# ivms777 — project instructions
 
 ## docs/design.md is the source of truth
 

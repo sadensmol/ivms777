@@ -2236,8 +2236,9 @@ generation and contributions of the one core:
 - **Person** — `person=<id>` (one or more ids of the owner's people, §6) is a hard
   filter too: a photo is in only when it holds a face whose face group is attached to
   **every** named person. `search/people.py` builds the one clause; the library's
-  filter clause and the core's `_hard_filter` both use it. A non-numeric, unknown or
-  another owner's id is ignored.
+  filter clause and the core's `_hard_filter` both use it. A non-numeric (ASCII digits
+  only), out-of-range (past SQLite's 64-bit integer), unknown or another owner's id is
+  ignored.
 - **Tag facets** — model-derived tag filters are no longer a pre-ranking SQL
   narrow; a sidebar/planner tag hint is a **soft** contribution
   (`_soft_tag_contributions`, §9.2) scored by `refine()`, never a gate.
@@ -4973,7 +4974,8 @@ resumable indexing, HEIC/RAW handling, `sqlite-vec` portability, and
 ## 18. Future work
 
 The future-work backlog lives in [`docs/roadmap.md`](roadmap.md): auth/quotas
-(v02), search and chat by person, object storage, XMP export, a read-only MCP server, video
+(v02), object storage, XMP export, a read-only MCP server, video
 support, an `ivms777-sync` watch mode, and a browser-side apply wherever the File
 System Access API is actually available (§3.2b) — plus the
-already-shipped retrieval-core and chat-degradation items kept there for history.
+already-shipped retrieval-core, chat-degradation and search-and-chat-by-person items
+kept there for history.
