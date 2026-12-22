@@ -334,7 +334,12 @@ costly model actions spend.
   missing or wrong marker, or a request a browser marks as cross-site (`Sec-Fetch-Site`
   other than `same-origin` or `none`, or an `Origin` of another host), gets **403**
   before anything is stored, any token spent or any model asked. With login off there
-  is no session and no marker: nothing costs a token. The nav shows a non-administrator its tokens left. A new model
+  is no session and no marker: nothing costs a token. The nav shows a
+  non-administrator its tokens left, and stays current while the chat page is open:
+  every chat `done` event of such an account (the answer, the refusal, an error)
+  carries `tokens_left` (the number after the question) and `tokens_label` (the nav
+  text, "98 tokens", in the UI language), and the page writes the label into the nav.
+  The administrator's and the login-off `done` events carry neither. The nav shows a non-administrator its tokens left. A new model
   action a user starts says here whether it costs a token.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts. Nothing

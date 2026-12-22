@@ -162,6 +162,14 @@ def lacks_same_origin_marker(request: Request, sent: str | None) -> bool:
     return not hmac.compare_digest(given.encode("ascii", "replace"), expected.encode("ascii"))
 
 
+def nav_tokens(ctx: AppContext, account: Account | None) -> int | None:
+    """The tokens left the nav shows (design §3.2): None for the administrator and
+    with login off, who have no count."""
+    if account is None or account.is_admin:
+        return None
+    return tokens_left(ctx.conn, account.id, ctx.settings.free_tokens)
+
+
 def is_cross_site(request: Request) -> bool:
     """True when another site sent the request (design §3.2). A request without these
     headers (an old browser, a script) is not refused."""
@@ -206,16 +214,7 @@ def register(
     templates.env.globals["account_login"] = current_login
     templates.env.globals["account_is_admin"] = _is_admin
     templates.env.globals["csrf_token"] = current_csrf
-
-    def _account_tokens() -> int | None:
-        """The tokens left of a logged-in non-administrator, for the nav bar."""
-        account = current_account()
-        if account is None or account.is_admin:
-            return None
-        ctx = context()
-        return tokens_left(ctx.conn, account.id, ctx.settings.free_tokens)
-
-    templates.env.globals["account_tokens"] = _account_tokens
+    templates.env.globals["account_tokens"] = lambda: nav_tokens(context(), current_account())
 
     def _language() -> str:
         return get_ui_language(context().conn, current_owner())

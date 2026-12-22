@@ -182,9 +182,11 @@ from search.tags import parse_tag_filters, tag_sidebar, tag_where
 from web.accounts_api import (
     CSRF_FIELD,
     NO_TOKENS,
+    current_account,
     current_owner,
     is_cross_site,
     lacks_same_origin_marker,
+    nav_tokens,
     spend_for,
 )
 from web.accounts_api import register as register_accounts_api
@@ -2786,6 +2788,8 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=403)
         ctx = context()
         owner_id = current_owner()
+        account = current_account()
+        language = get_ui_language(ctx.conn, owner_id)
         client, _ = ctx.settings.build_inference_client()
         model = planner_model()
         session_id = current_session(ctx.conn, owner_id)
@@ -2806,12 +2810,18 @@ def create_app(settings: Settings) -> FastAPI:
             # The done event carries the model and, for a generated answer, its
             # measured decode speed (tokens/sec). The wait is reported earlier, by
             # the `thinking` event — by `done` the user has read the whole answer.
+            # It also carries the tokens left, so the nav count follows each question
+            # (§3.2): only <main> is swapped, the nav is not rendered again.
+            left = nav_tokens(ctx, account)
+            if left is not None:
+                stats |= {"tokens_left": left, "tokens_label": translate_plural(
+                    language, "{count} token", "{count} tokens", left)}
             return "event: done\ndata: " + json.dumps({"model": model, **stats}) + "\n\n"
 
         prefs = get_prefs(ctx.conn, owner_id)
 
         if not spend_for(ctx, "chat"):
-            refusal = translate(get_ui_language(ctx.conn, owner_id), NO_TOKENS)
+            refusal = translate(language, NO_TOKENS)
 
             def refused():
                 yield "event: thinking\ndata: " + json.dumps({"elapsed_ms": _turn_ms()}) + "\n\n"
