@@ -788,3 +788,20 @@ def test_with_login_off_nothing_is_charged_and_the_accounts_page_is_404(
     assert answer == ANSWER
     assert not done.get("no_tokens")
     assert "token" not in visible_text(nav(library.text))
+
+
+def test_a_cross_site_chat_request_spends_no_token(app, fake_model):
+    # A page on another site could spend a user's token with one GET (security-finding-1).
+    _, user = _admin_and_user(app)
+
+    user.get("/chat/stream", params={"q": QUESTION},
+             headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
+
+    assert fake_model.calls == []
+    assert _counts(app, USER_ID) == (0, 0)
+
+    user.headers.update({"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors"})
+    answer, _ = _chat(user, QUESTION)
+
+    assert answer == ANSWER
+    assert _counts(app, USER_ID) == (0, 1)
