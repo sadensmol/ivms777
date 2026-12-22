@@ -12,9 +12,9 @@ from urllib.parse import parse_qs, quote, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-from albums.memory_store import Memory, replace_memories
+from albums.memory_store import Memory, group_id_for_album_key, replace_memories
 from config import Settings
-from feed.ideas import MAX_IDEA_CHARS
+from feed.ideas import MAX_IDEA_CHARS, read_idea
 from inference.fakes import FakeInferenceClient
 from ingest.pipeline import drain_pass
 from ingest.receive import receive
@@ -826,3 +826,38 @@ def test_a_chat_request_with_only_the_session_cookie_spends_no_token(app, fake_m
 
     assert fake_model.calls == []
     assert _counts(app, USER_ID) == (0, 0)
+
+
+@pytest.mark.parametrize(("marker", "headers"), [
+    pytest.param(None, {}, id="no-marker"),
+    pytest.param("0" * 64, {}, id="wrong-marker"),
+    pytest.param("valid", {"Sec-Fetch-Site": "cross-site"}, id="cross-site"),
+])
+def test_a_prepare_without_the_same_origin_marker_is_403_and_changes_nothing(
+        app, films, marker, headers):
+    _, user = _admin_and_user(app)
+    form = {"lang": "en", "idea": "A slow walk by the sea"}
+    if marker is not None:
+        form["csrf"] = _marker(user) if marker == "valid" else marker
+
+    refused = user.post(f"/feed/{MEMORY}/prepare", data=form, headers=headers)
+    _finish_films(app)
+
+    assert refused.status_code == 403
+    assert films.owners == []
+    assert _counts(app, USER_ID) == (0, 0)
+    conn = app.state.context.conn
+    assert read_idea(conn, group_id_for_album_key(conn, USER_ID, MEMORY)) == ""
+
+
+def test_the_chat_done_event_carries_the_tokens_left_only_for_a_charged_account(
+        app, fake_model):
+    admin, user = _admin_and_user(app)
+
+    _, user_done = _chat(user, QUESTION)
+    _, admin_done = _chat(admin, QUESTION)
+
+    assert user_done.get("tokens_left") == 99
+    assert user_done.get("tokens_label") == "99 tokens"
+    assert "tokens_left" not in admin_done
+    assert "tokens_label" not in admin_done
