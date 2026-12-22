@@ -805,3 +805,13 @@ def test_a_cross_site_chat_request_spends_no_token(app, fake_model):
 
     assert answer == ANSWER
     assert _counts(app, USER_ID) == (0, 1)
+
+
+def test_a_chat_request_with_only_the_session_cookie_spends_no_token(app, fake_model):
+    # Over plain HTTP a cross-site link sends no Sec-Fetch-Site and no Origin (finding-2).
+    _, user = _admin_and_user(app)
+
+    user.get("/chat/stream", params={"q": QUESTION})
+
+    assert fake_model.calls == []
+    assert _counts(app, USER_ID) == (0, 0)
