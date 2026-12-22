@@ -179,7 +179,7 @@ from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
 from search.tags import parse_tag_filters, tag_sidebar, tag_where
-from web.accounts_api import NO_TOKENS, current_owner, spend_for
+from web.accounts_api import NO_TOKENS, current_owner, is_cross_site, spend_for
 from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
@@ -2765,12 +2765,14 @@ def create_app(settings: Settings) -> FastAPI:
         return RedirectResponse("/chat", status_code=303)
 
     @app.get("/chat/stream")
-    def chat_stream(q: str = "") -> StreamingResponse:
+    def chat_stream(request: Request, q: str = "") -> StreamingResponse:
         # Gate off-topic questions, else retrieve + ground + stream (§10).
         # Retrieval gives the model candidates to reason over, but the UI and the
         # stored turn show only the photos the answer actually CITES (§6) — never
         # the loosely-related candidate set, which used to dump 30 thumbnails for
         # a one-photo answer. The finished turn is persisted.
+        if is_cross_site(request):
+            raise HTTPException(status_code=403)
         ctx = context()
         owner_id = current_owner()
         client, _ = ctx.settings.build_inference_client()

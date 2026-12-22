@@ -322,7 +322,11 @@ costly model actions spend.
   when the action then fails or is cancelled. With no token left, the chat answers "You
   have no free tokens left. Ask the administrator for more." without asking a model and
   saves no turn, and a Prepare is refused with **402** and the same text: no film starts
-  or waits in line. The nav shows a non-administrator its tokens left. A new model
+  or waits in line. The chat question is a GET (`/chat/stream`, an `EventSource`), and
+  the session cookie (SameSite=Lax) rides along on a top-level GET from another site,
+  so that route answers **403** to a cross-site request — `Sec-Fetch-Site` other than
+  `same-origin` or `none`, or an `Origin` of another host — before any token is spent
+  or any model asked. The nav shows a non-administrator its tokens left. A new model
   action a user starts says here whether it costs a token.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
   is `config.owner_id`, exactly the single-owner app from before accounts. Nothing
@@ -2578,7 +2582,9 @@ semantic tail degrades to plain fusion at every stage.
 
 ```mermaid
 flowchart TB
-    quest["User question · /chat"] --> token{"Spend one free token (§3.2)<br/>administrator or login off: free"}
+    quest["User question · /chat"] --> site{"Sent by another site? (§3.2)<br/>Sec-Fetch-Site · Origin"}
+    site -->|yes| crossref["403 · NO token spent · NO model call"]
+    site -->|no| token{"Spend one free token (§3.2)<br/>administrator or login off: free"}
     token -->|"none left"| notoken["Refuse — fixed NO_TOKENS text<br/>NO model call · NO search · NOT persisted"]
     token -->|spent| dpref{"chat_prefs.direct_answers?"}
     dpref -->|on| direct{"Direct-DB answerable?<br/>direct_answer — total · subject FTS · person count · memory count · memory show/list · periods<br/>conservative: declines when unsure"}

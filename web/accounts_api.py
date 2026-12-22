@@ -138,6 +138,15 @@ class LoginGate:
             _owner.reset(owner_token)
 
 
+def is_cross_site(request: Request) -> bool:
+    """True when another site sent the request (design §3.2). A request without these
+    headers (an old browser, a script) is not refused."""
+    if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
+        return True
+    origin = request.headers.get("origin")
+    return origin is not None and urlsplit(origin).netloc != request.headers.get("host")
+
+
 def _is_admin() -> bool:
     account = current_account()
     return account is not None and account.is_admin
