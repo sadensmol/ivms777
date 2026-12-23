@@ -1,9 +1,12 @@
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import imageio_ffmpeg
 import pytest
 from fastapi.testclient import TestClient
 
+from embedding.fakes import FakeEmbedder
 from ingest import video
 from ingest.jobs import (
     MAX_ATTEMPTS,
@@ -245,6 +248,60 @@ def test_a_cancelled_clip_resumes_and_finishes_every_stage(client, color_models,
     assert row["thumb_key"] is not None
     assert row["playback_key"] is not None
     assert _original(ctx, photo_id) == original
+
+
+def test_a_clip_whose_preparation_timed_out_stops_shows_resume_and_resumes(
+    client, color_models, monkeypatch, tmp_path
+):
+    # rv2-b6: after a failed preparation the later clip stages deferred forever, so the
+    # clip never showed Resume and every pass embedded the whole vocabulary again.
+    from tests.test_ingest_video import STALL_S, STALLING_FFMPEG
+
+    ctx = client.app.state.context
+    clip = make_clip(tmp_path / "src" / "clip.mp4", ("red",), 2.0)
+    photo_id = receive_clip(ctx.conn, ctx.originals, clip, rel_path="Trip/clip.mp4").photo_id
+    fake = tmp_path / "stalling-ffmpeg"
+    fake.write_text(f"#!{sys.executable}\n{STALLING_FFMPEG.format(stall=STALL_S)}")
+    fake.chmod(0o755)
+    monkeypatch.setenv("REAL_FFMPEG", imageio_ffmpeg.get_ffmpeg_exe())
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(fake))
+    monkeypatch.setattr(video, "TRANSCODE_MIN_TIMEOUT_S", 1)
+    monkeypatch.setattr(video, "TRANSCODE_SECONDS_PER_CLIP_SECOND", 1)
+    process_library(ctx)
+
+    statuses = ctx.conn.execute(
+        "SELECT stage, status FROM jobs WHERE photo_id = ? AND status IN ('pending', 'running')",
+        (photo_id,),
+    ).fetchall()
+    assert [tuple(row) for row in statuses] == []
+    assert _clip_jobs(ctx, photo_id)["video_prepare"] == "failed"
+    resume = f"/photo/{photo_id}/processing/resume"
+    cancel = f"/photo/{photo_id}/processing/cancel"
+    for page in ("/upload/progress", f"/photo/{photo_id}"):
+        html = client.get(page).text
+        assert resume in html, page
+        assert cancel not in html, page
+
+    text_calls = []
+    embed_texts = FakeEmbedder.embed_texts
+
+    def counting(self, texts):
+        text_calls.append(len(texts))
+        return embed_texts(self, texts)
+
+    monkeypatch.setattr(FakeEmbedder, "embed_texts", counting)
+    process_library(ctx)
+    assert text_calls == []
+
+    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE")
+    response = client.post(resume, follow_redirects=False)
+    process_library(ctx)
+
+    assert response.status_code == 303
+    assert set(_clip_jobs(ctx, photo_id).values()) == {"done"}
+    assert ctx.conn.execute(
+        "SELECT playback_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()["playback_key"] is not None
 
 
 def test_a_repeated_cancel_is_harmless_and_the_work_stays_cancelled(
