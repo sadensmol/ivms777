@@ -90,6 +90,7 @@ class Watcher:
         self._client = client
         self._seen: dict[Path, _Signature] = {}
         self._settled: dict[Path, _Signature] = {}
+        self._unsendable: set[Path] = set()
         self._open_receipts: list[int] = []
         self._sent = 0
 
@@ -118,7 +119,7 @@ class Watcher:
             time.sleep(POLL_SECONDS)
 
     def _scan(self, root: Path) -> list[_Photo]:
-        observed: dict[Path, _Signature] = {}
+        observed: dict[Path, _Photo] = {}
         for folder, _, names in root.walk(follow_symlinks=False):
             for name in sorted(names):
                 path = folder / name
@@ -129,22 +130,30 @@ class Watcher:
                 except OSError as error:
                     logger.warning("scan %s: cannot read %s: %s", root.name, path, error)
                     continue
-                if stat.S_ISREG(details.st_mode) and details.st_size > 0:
-                    observed[path] = _signature(details)
+                if not stat.S_ISREG(details.st_mode) or details.st_size == 0:
+                    continue
+                rel_path = f"{root.name}/{path.relative_to(root).as_posix()}"
+                try:
+                    rel_path.encode("utf-8")
+                except UnicodeEncodeError:
+                    if path not in self._unsendable:
+                        logger.warning(
+                            "scan %s: %r is not a UTF-8 name; it is skipped", root.name, rel_path
+                        )
+                        self._unsendable.add(path)
+                    continue
+                observed[path] = _Photo(path=path, rel_path=rel_path, signature=_signature(details))
         ready = [
-            _Photo(
-                path=path,
-                rel_path=f"{root.name}/{path.relative_to(root).as_posix()}",
-                signature=signature,
-            )
-            for path, signature in sorted(observed.items())
-            if self._seen.get(path) == signature and self._settled.get(path) != signature
+            photo
+            for path, photo in sorted(observed.items())
+            if self._seen.get(path) == photo.signature
+            and self._settled.get(path) != photo.signature
         ]
         for path in [path for path in self._seen if path.is_relative_to(root)]:
             if path not in observed:
                 del self._seen[path]
                 self._settled.pop(path, None)
-        self._seen.update(observed)
+        self._seen.update({path: photo.signature for path, photo in observed.items()})
         level = logging.INFO if ready else logging.DEBUG
         logger.log(level, "scan %s: %d photo(s), %d ready", root.name, len(observed), len(ready))
         return ready
@@ -178,9 +187,8 @@ class Watcher:
         return digest.hexdigest()
 
     def _upload(self, label: str, photos: list[_HashedPhoto]) -> None:
-        upload_id = int(
-            self._answer("start", "/api/upload/start", {"root_label": label})["upload_id"]
-        )
+        response = self._post("start", "/api/upload/start", json={"root_label": label})
+        upload_id = int(self._checked("start", response).json()["upload_id"])
         self._open_receipts.append(upload_id)
         try:
             for done, item in enumerate(photos, start=1):
@@ -195,15 +203,23 @@ class Watcher:
 
     def _offer(self, upload_id: int, item: _HashedPhoto) -> None:
         photo = item.photo
-        needed = self._answer(
+        response = self._post(
             "probe",
             "/api/upload/probe",
-            {
+            json={
                 "upload_id": upload_id,
                 "files": [{"hash": item.content_hash, "rel_path": photo.rel_path}],
             },
-        )["needed"]
-        if item.content_hash not in needed:
+        )
+        if response.is_client_error:
+            logger.warning(
+                "probe: the app refused %s (%d); it is skipped until it changes",
+                photo.rel_path,
+                response.status_code,
+            )
+            self._settled[photo.path] = photo.signature
+            return
+        if item.content_hash not in self._checked("probe", response).json()["needed"]:
             self._settled[photo.path] = photo.signature
             return
         try:
@@ -261,10 +277,6 @@ class Watcher:
             self._finish(upload_id)
         except _PassFailed as failure:
             logger.warning("%s; receipt %d is finished on a later pass", failure, upload_id)
-
-    def _answer(self, stage: str, url: str, payload: dict[str, object]) -> dict[str, object]:
-        body: dict[str, object] = self._checked(stage, self._post(stage, url, json=payload)).json()
-        return body
 
     def _post(
         self,

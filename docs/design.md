@@ -449,6 +449,8 @@ machine with the photos and keeps uploading what the app lacks, with no browser:
   name matches the browser's still-image list; videos and other files are skipped.
   Symlinked files and folders are not followed. The folder's name is the upload's
   `root_label`, and `<folder name>/<subpath>` is the `rel_path`, as in the browser.
+  A path that is not valid UTF-8 cannot travel in the probe, so it is skipped with
+  one warning.
 - **Only photos that hold still.** The command scans every 2 seconds. A photo
   qualifies when two scans in a row see the same size and modification time, so a
   file still being copied waits. It is checked again just before it is hashed and
@@ -464,8 +466,10 @@ machine with the photos and keeps uploading what the app lacks, with no browser:
 - **Temporary failures.** A timeout, a lost connection or a 5xx ends the pass; the
   pending photos stay pending, and a receipt that could not be finished is finished
   on a later pass. A lost answer to a sent body is never replayed blindly: the next
-  pass probes first. A photo the server cannot open (415) is skipped until the file
-  changes; a hash mismatch (422) is hashed again.
+  pass probes first. A photo the server cannot open (415), or a path its probe
+  refuses with a 4xx (for example a `rel_path` over 1,024 characters), is skipped
+  until the file changes, and the other photos go on; a hash mismatch (422) on the
+  bytes is hashed again.
 - **Accounts (§3.2).** With `--login` the command asks for the password (no echo)
   and posts the `/login` form; without it, the first 401 asks for the login and the
   password once. The session cookie lives only in memory. A refused login, a session

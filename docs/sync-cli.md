@@ -136,8 +136,10 @@ bytes the app asks for.
   the folders again and the app's probe answer decides what is still missing, so only
   the missing photos are sent.
 - **Failures.** When the app is down or slow, the pending photos wait for the next
-  scan; the command keeps running. A file the app cannot open is skipped until it
-  changes.
+  scan; the command keeps running. A file the app cannot open, or a path the app
+  refuses (for example one longer than 1,024 characters), is skipped until it
+  changes; the other photos still go. A file name that is not valid UTF-8 is skipped
+  with one warning.
 - **Login.** On an app with accounts (§3.2), `--login` names the account and the
   password is asked for without echo. Without `--login`, the command asks for both
   when the app first asks to log in. Nothing is saved. A wrong password, an ended
