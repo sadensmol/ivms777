@@ -1,0 +1,203 @@
+import logging
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from config import Settings
+from ivms777_sync.cli import main
+from tests.fixtures import jpeg_bytes, sha
+from tests.test_sync_watch import APP_URL, forward_upload, source_snapshot
+from web.app import create_app
+
+LOGIN_A = "watch_alice"
+LOGIN_B = "watch_bob"
+PASSWORD = "synthetic-watch-password"
+WRONG_PASSWORD = "synthetic-wrong-password"
+
+
+@pytest.fixture
+def login_server(settings: Settings) -> Iterator[TestClient]:
+    settings.data_dir = settings.data_dir / "app-data"
+    settings.data_dir.mkdir()
+    settings.inline_drain = False
+    settings.require_login = True
+    with TestClient(create_app(settings), follow_redirects=False) as client:
+        assert (
+            client.post("/signup", data={"login": LOGIN_A, "password": PASSWORD}).status_code == 303
+        )
+        assert (
+            client.post("/signup", data={"login": LOGIN_B, "password": PASSWORD}).status_code == 303
+        )
+        yield client
+
+
+@pytest.mark.parametrize(
+    "explicit_login", [pytest.param(True, id="explicit-login"), pytest.param(False, id="first-401")]
+)
+def test_watch_logs_in_uploads_for_its_account_and_stops_cleanly(
+    tmp_path: Path,
+    login_server: TestClient,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    explicit_login: bool,
+) -> None:
+    roots = [
+        tmp_path / name for name in (("Pictures",) if explicit_login else ("Pictures", "Backup"))
+    ]
+    expected_hashes = set()
+    for root, color in zip(roots, ("red", "blue"), strict=False):
+        root.mkdir()
+        data = jpeg_bytes(color=color)
+        (root / "photo.jpg").write_bytes(data)
+        expected_hashes.add(sha(data))
+    before = [source_snapshot(root) for root in roots]
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return forward_upload(login_server, request)
+
+    client = httpx.Client(base_url=APP_URL, transport=httpx.MockTransport(handle))
+    args = ["watch", *map(str, roots), "--url", APP_URL]
+    if explicit_login:
+        args.extend(["--login", LOGIN_B])
+    with (
+        patch("httpx.Client", autospec=True, return_value=client),
+        patch("builtins.input", autospec=True, return_value=LOGIN_B),
+        patch("getpass.getpass", autospec=True, return_value=PASSWORD),
+        patch("time.sleep", autospec=True, side_effect=[None, KeyboardInterrupt]),
+        caplog.at_level(logging.INFO),
+    ):
+        result = main(args)
+
+    assert result == 130
+    conn = login_server.app.state.context.conn
+    owner_id = conn.execute("SELECT id FROM accounts WHERE login = ?", (LOGIN_B,)).fetchone()[0]
+    assert {tuple(row) for row in conn.execute("SELECT owner_id, content_hash FROM photos")} == {
+        (owner_id, digest) for digest in expected_hashes
+    }
+    assert {row[0] for row in conn.execute("SELECT owner_id FROM uploads")} == {owner_id}
+    assert sum(request.url.path == "/login" for request in requests) == 1
+    assert client.is_closed
+    output = capsys.readouterr()
+    visible = f"{output.out}\n{output.err}\n{caplog.text}"
+    for stage in ("scan", "hash", "upload", "wait"):
+        assert stage in visible.lower()
+    assert re.search(r"\d+\s*/\s*\d+", visible)
+    assert "%" in visible
+    assert re.search(r"ctrl[-+]c", visible, re.IGNORECASE)
+    assert PASSWORD not in visible
+    assert "ivms777_session=" not in visible
+    assert [source_snapshot(root) for root in roots] == before
+
+
+@pytest.mark.parametrize("refusal", ["wrong-password", "expired-session", "forbidden"])
+def test_watch_stops_on_auth_refusal_without_uploading_or_reprompting(
+    tmp_path: Path,
+    login_server: TestClient,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    refusal: str,
+) -> None:
+    root = tmp_path / "Pictures"
+    root.mkdir()
+    (root / "photo.jpg").write_bytes(jpeg_bytes())
+    before = source_snapshot(root)
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/upload/probe":
+            if refusal == "expired-session":
+                login_server.app.state.context.conn.execute(
+                    "UPDATE account_sessions SET expires_at = '2000-01-01T00:00:00+00:00'"
+                )
+            elif refusal == "forbidden":
+                return httpx.Response(403, json={"detail": "Forbidden"})
+        return forward_upload(login_server, request)
+
+    client = httpx.Client(base_url=APP_URL, transport=httpx.MockTransport(handle))
+    password = WRONG_PASSWORD if refusal == "wrong-password" else PASSWORD
+    with (
+        patch("httpx.Client", autospec=True, return_value=client),
+        patch("builtins.input", autospec=True, return_value=LOGIN_B),
+        patch("getpass.getpass", autospec=True, return_value=password) as password_prompt,
+        patch("time.sleep", autospec=True, side_effect=[None, KeyboardInterrupt]),
+        caplog.at_level(logging.INFO),
+    ):
+        result = main(["watch", str(root), "--url", APP_URL, "--login", LOGIN_B])
+
+    assert result == 1
+    assert password_prompt.call_count == 1
+    assert sum(request.url.path == "/login" for request in requests) == 1
+    assert not any(request.url.path == "/api/upload/file" for request in requests)
+    assert (
+        login_server.app.state.context.conn.execute("SELECT count(*) FROM photos").fetchone()[0]
+        == 0
+    )
+    assert client.is_closed
+    output = capsys.readouterr()
+    visible = f"{output.out}\n{output.err}\n{caplog.text}"
+    assert re.search(r"login|log in|auth|permission|forbidden|401|403", visible, re.IGNORECASE)
+    assert PASSWORD not in visible
+    assert WRONG_PASSWORD not in visible
+    assert "ivms777_session=" not in visible
+    assert source_snapshot(root) == before
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "no-folder",
+        "no-url",
+        "missing-folder",
+        "file-root",
+        "scheme",
+        "credentials",
+        "query",
+        "fragment",
+    ],
+)
+def test_watch_rejects_invalid_arguments(tmp_path: Path, invalid: str) -> None:
+    root = tmp_path / "Pictures"
+    root.mkdir()
+    args = ["watch", str(root), "--url", APP_URL]
+    if invalid == "no-folder":
+        args = ["watch", "--url", APP_URL]
+    elif invalid == "no-url":
+        args = ["watch", str(root)]
+    elif invalid == "missing-folder":
+        args[1] = str(root / "missing")
+    elif invalid == "file-root":
+        photo = root / "photo.jpg"
+        photo.write_bytes(jpeg_bytes())
+        args[1] = str(photo)
+    else:
+        args[-1] = {
+            "scheme": "file:///photos",
+            "credentials": "http://synthetic:password@photos.test",
+            "query": f"{APP_URL}?account=other",
+            "fragment": f"{APP_URL}#photos",
+        }[invalid]
+
+    with pytest.raises(SystemExit) as refused:
+        main(args)
+
+    assert refused.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "args",
+    [pytest.param(["--help"], id="command"), pytest.param(["watch", "--help"], id="watch")],
+)
+def test_help_exits_successfully(args: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as helped:
+        main(args)
+
+    assert helped.value.code == 0
+    assert "watch" in capsys.readouterr().out.lower()
