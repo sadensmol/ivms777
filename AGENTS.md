@@ -28,3 +28,8 @@ serves links while the main app, the worker and the models service are all down.
 ## Memory language
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
+
+## Administrator and free tokens (TECH-22)
+
+- The first account (id 1) is the only administrator. Only it sees all accounts and grants tokens, on `/admin/accounts`.
+- A non-administrator spends one free token on each chat question and each film Prepare; with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.

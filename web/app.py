@@ -179,7 +179,16 @@ from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
 from search.tags import parse_tag_filters, tag_sidebar, tag_where
-from web.accounts_api import current_owner
+from web.accounts_api import (
+    CSRF_FIELD,
+    NO_TOKENS,
+    current_account,
+    current_owner,
+    is_cross_site,
+    lacks_same_origin_marker,
+    nav_tokens,
+    spend_for,
+)
 from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
@@ -1798,6 +1807,10 @@ def create_app(settings: Settings) -> FastAPI:
         # form value into the default, so "" (Automatic) and an absent field (no picker
         # on the page: keep the stored choice, D18) would both arrive as None.
         form = await request.form()
+        marker = form.get(CSRF_FIELD)
+        if is_cross_site(request) or lacks_same_origin_marker(
+                request, marker if isinstance(marker, str) else None):
+            raise HTTPException(status_code=403)
         lang = form.get("lang", "")
         narrator = form.get("narrator")
         idea = form.get("idea")
@@ -1821,6 +1834,8 @@ def create_app(settings: Settings) -> FastAPI:
             _store_narrator(group_id, language, narrator)
         if idea is not None:
             set_idea(context().conn, group_id, idea)
+        if not spend_for(context(), "film"):
+            raise HTTPException(status_code=402, detail=UserMessage(NO_TOKENS))
         building = _request_job(key, language, current_owner(), "film")
         if building is None:
             return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
@@ -2763,14 +2778,18 @@ def create_app(settings: Settings) -> FastAPI:
         return RedirectResponse("/chat", status_code=303)
 
     @app.get("/chat/stream")
-    def chat_stream(q: str = "") -> StreamingResponse:
+    def chat_stream(request: Request, q: str = "", csrf: str = "") -> StreamingResponse:
         # Gate off-topic questions, else retrieve + ground + stream (§10).
         # Retrieval gives the model candidates to reason over, but the UI and the
         # stored turn show only the photos the answer actually CITES (§6) — never
         # the loosely-related candidate set, which used to dump 30 thumbnails for
         # a one-photo answer. The finished turn is persisted.
+        if is_cross_site(request) or lacks_same_origin_marker(request, csrf):
+            raise HTTPException(status_code=403)
         ctx = context()
         owner_id = current_owner()
+        account = current_account()
+        language = get_ui_language(ctx.conn, owner_id)
         client, _ = ctx.settings.build_inference_client()
         model = planner_model()
         session_id = current_session(ctx.conn, owner_id)
@@ -2791,9 +2810,25 @@ def create_app(settings: Settings) -> FastAPI:
             # The done event carries the model and, for a generated answer, its
             # measured decode speed (tokens/sec). The wait is reported earlier, by
             # the `thinking` event — by `done` the user has read the whole answer.
+            # It also carries the tokens left, so the nav count follows each question
+            # (§3.2): only <main> is swapped, the nav is not rendered again.
+            left = nav_tokens(ctx, account)
+            if left is not None:
+                stats |= {"tokens_left": left, "tokens_label": translate_plural(
+                    language, "{count} token", "{count} tokens", left)}
             return "event: done\ndata: " + json.dumps({"model": model, **stats}) + "\n\n"
 
         prefs = get_prefs(ctx.conn, owner_id)
+
+        if not spend_for(ctx, "chat"):
+            refusal = translate(language, NO_TOKENS)
+
+            def refused():
+                yield "event: thinking\ndata: " + json.dumps({"elapsed_ms": _turn_ms()}) + "\n\n"
+                yield f"data: {json.dumps({'delta': refusal})}\n\n"
+                yield _done(error=True, no_tokens=True)
+
+            return StreamingResponse(refused(), media_type="text/event-stream")
 
         def events():
             # Any failure below (most often the models service / llama-server being

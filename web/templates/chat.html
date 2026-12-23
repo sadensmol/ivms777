@@ -39,7 +39,7 @@
       </div>
     {% endfor %}
   </div>
-  <form id="chat-form" class="chat-input" onsubmit="return askLibrary(event)">
+  <form id="chat-form" class="chat-input" data-csrf="{{ csrf_token() }}" onsubmit="return askLibrary(event)">
     <textarea id="chat-q" name="q" rows="4" autocomplete="off"
               placeholder="{{ t("Ask about your photos — “what lens did I use most in Italy?”  (Shift+Enter for a new line)") }}"></textarea>
     <button id="chat-send" type="submit">{{ t("Ask") }}</button>

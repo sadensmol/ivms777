@@ -523,8 +523,10 @@ stack_runs (
 accounts (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   login         TEXT NOT NULL COLLATE NOCASE UNIQUE,
-  password_hash TEXT NOT NULL,          -- scrypt$N$r$p$salt$key
-  created_at    TEXT NOT NULL
+  password_hash  TEXT NOT NULL,         -- scrypt$N$r$p$salt$key
+  created_at     TEXT NOT NULL,
+  tokens_granted INTEGER NOT NULL DEFAULT 0,  -- added by the administrator
+  tokens_spent   INTEGER NOT NULL DEFAULT 0   -- one per chat question or film Prepare
 );
 
 -- A logged-in browser (design §3.2). The cookie holds the token; only its SHA-256 is
@@ -568,7 +570,9 @@ CREATE INDEX videos_by_film ON videos(owner_id, group_id, language);
 `videos` is a new table and needs no schema version: the schema script creates it on the
 next start (`CREATE TABLE IF NOT EXISTS`).
 
-The schema version is 17. `share_links` and `share_link_photos` (design §3.2) are new
+The schema version is 17. `accounts.tokens_granted` and `tokens_spent` (design §3.2)
+are added columns: every start adds them to an older database with 0, so an account from
+before tokens has the full free allowance, and they need no version step. `share_links` and `share_link_photos` (design §3.2) are new
 tables created by the schema script on every start, so they need no version step.
 Version 17 adds accounts: it moves the model choices (`model_slot.*` in `app_settings`)
 from owner 1 to the app scope. Version 15 adds `face_groups` and `faces` and changes no

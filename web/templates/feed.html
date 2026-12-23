@@ -147,6 +147,7 @@
              retry without deleting anything by hand (§11.1). #}
           <form class="feed-regen" method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
+            {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
             <div class="feed-settings-bar">
               <button type="submit"
                       title="{{ t("Speak your edited narration, and score this memory again") if narration.state == 'draft' else t("Write and score this memory again, using your notes") }}"
@@ -302,6 +303,7 @@
              fold, so nothing the user set is applied unseen. #}
           <form method="post" action="/feed/{{ key }}/prepare">
             <input type="hidden" name="lang" value="{{ language }}">
+            {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
             <details class="feed-customize" {{ 'open' if idea or picker.selected else '' }}>
               <summary>{{ t("Customize the idea and narrator") }}</summary>
               {{ idea_field() }}

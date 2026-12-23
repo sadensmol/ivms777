@@ -29,9 +29,9 @@ API.
 
 ## 2. Non-goals (v1)
 
-- Per-user quotas, an admin role, password change or reset, account deletion and
-  login rate limits (§3.2), and a rate limit on a share link's password form
-  (§11.4). HTTPS for the app (it stays on plain HTTP on the LAN, §3.2b); only the
+- Password change or reset, account deletion, promoting a second administrator,
+  paid tokens and login rate limits (§3.2), and a rate limit on a share link's password
+  form (§11.4). HTTPS for the app (it stays on plain HTTP on the LAN, §3.2b); only the
   player of share links is reached over HTTPS, through the Cloudflare tunnel (§11.4).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
@@ -246,9 +246,10 @@ services. Neither needs a GPU or a model.
 ### 3.2 Multi-tenancy
 
 The app has **accounts**: a login and a password, kept in the same SQLite file
-(`accounts`, `account_sessions`, §6). There is no admin role and no quota: anyone
-who reaches the app can create an account, and each account sees only its own
-library.
+(`accounts`, `account_sessions`, §6). Anyone who reaches the app can create an
+account, and each account sees only its own library. The first account is the
+**administrator**; every other account has an allowance of **free tokens** that the
+costly model actions spend.
 
 - **The owner is the account.** Every user-scoped row carries `owner_id`, and every
   query filters on it. An account's id is that `owner_id`, so the split needs no new
@@ -302,8 +303,47 @@ library.
   Cancel and a failed tribute's note show and act only on the account's own job. The
   review page's **suggestion job** is one per account too: a new request of the account
   cancels its old one, and its progress, stories and Cancel answer only for the account.
+- **The administrator** is the first account (id 1, the owner of the library already
+  on the device). It is the only one, and no other account can be made one. Only it
+  opens **`/admin/accounts`**: every account with its login, its creation date and its
+  tokens left ("unlimited" for the administrator), and a form per account to add 1 to
+  10 000 tokens (`POST /admin/accounts/{id}/tokens`, `amount`; 303 back to the page).
+  A bad amount is a 400, an unknown account a 404, any other account gets 403, and with
+  login off the page is a 404.
+- **Free tokens.** Every account but the administrator has **`IVMS777_FREE_TOKENS`**
+  free tokens (default 100, at least 0) plus what the administrator granted, minus what
+  it spent (`accounts.tokens_granted`, `tokens_spent`, §6). The setting applies to every
+  account at once, also to accounts from before tokens. A token buys ONE of these
+  actions, and only these: a **chat question** (§10; every question, also one answered
+  straight from the database) and an accepted **film Prepare** (§11.1; a Prepare refused
+  for an unknown memory or a too-long idea costs nothing). The token is spent when the
+  action is accepted, before any model work, in one database statement, so two actions
+  racing for the last token never both get it. A spent token is never refunded, also
+  when the action then fails or is cancelled. With no token left, the chat answers "You
+  have no free tokens left. Ask the administrator for more." without asking a model and
+  saves no turn, and a Prepare is refused with **402** and the same text: no film starts
+  or waits in line. Another site must not spend a token: the session cookie
+  (SameSite=Lax) rides along on a top-level GET from another site, and on plain HTTP
+  a browser sends no `Sec-Fetch-Site` and, on a GET, no `Origin`. So both charged
+  routes, for every logged-in account, need the session's **same-origin marker**
+  `csrf`: the HMAC-SHA256 of the session token (the cookie, which another site can
+  neither read nor guess) over `ivms777 csrf`, as hex. The page gets it from the
+  server — the chat form's `data-csrf`, a hidden `csrf` field in each Prepare form —
+  and sends it as the `csrf` query parameter (`/chat/stream`, an `EventSource` cannot
+  set a header), the `csrf` form field (Prepare) or the `X-CSRF-Token` header. A
+  missing or wrong marker, or a request a browser marks as cross-site (`Sec-Fetch-Site`
+  other than `same-origin` or `none`, or an `Origin` of another host), gets **403**
+  before anything is stored, any token spent or any model asked. With login off there
+  is no session and no marker: nothing costs a token. The nav shows a
+  non-administrator its tokens left, and stays current while the chat page is open:
+  every chat `done` event of such an account (the answer, the refusal, an error)
+  carries `tokens_left` (the number after the question) and `tokens_label` (the nav
+  text, "98 tokens", in the UI language), and the page writes the label into the nav.
+  The administrator's and the login-off `done` events carry neither. The nav shows a non-administrator its tokens left. A new model
+  action a user starts says here whether it costs a token.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
-  is `config.owner_id`, exactly the single-owner app from before accounts.
+  is `config.owner_id`, exactly the single-owner app from before accounts. Nothing
+  costs a token and there is no `/admin/accounts`.
 
 Two more things keep the multi-user bones cheap:
 
@@ -1383,8 +1423,9 @@ The library is one SQLite file. **The full DDL — every table and index, the
   each with a `score` (0..1) and a `source`, so the UI can show why a tag is present.
 - **`jobs`** — one row per (photo, stage): the resumable ingest queue (§8).
 - **`accounts` / `account_sessions`** — the logins (login unique case-blind, scrypt
-  hash) and their sessions (SHA-256 of the cookie token, expiry); an account's id is
-  the `owner_id` of what it owns (§3.2).
+  hash, `tokens_granted` and `tokens_spent` of the free tokens) and their sessions
+  (SHA-256 of the cookie token, expiry); an account's id is the `owner_id` of what it
+  owns (§3.2).
 - **`app_settings`** — one key/value row per setting the UI can change. Rows of an
   account hold its own settings; rows of the app scope (`owner_id = 0`) hold the
   app-wide ones: the model-slot choices (§4.1) and the planned-update notice (§13).
@@ -2555,7 +2596,11 @@ semantic tail degrades to plain fusion at every stage.
 
 ```mermaid
 flowchart TB
-    quest["User question · /chat"] --> dpref{"chat_prefs.direct_answers?"}
+    quest["User question · /chat"] --> site{"Sent by another site? (§3.2)<br/>no or wrong csrf marker · Sec-Fetch-Site · Origin"}
+    site -->|yes| crossref["403 · NO token spent · NO model call"]
+    site -->|no| token{"Spend one free token (§3.2)<br/>administrator or login off: free"}
+    token -->|"none left"| notoken["Refuse — fixed NO_TOKENS text<br/>NO model call · NO search · NOT persisted"]
+    token -->|spent| dpref{"chat_prefs.direct_answers?"}
     dpref -->|on| direct{"Direct-DB answerable?<br/>direct_answer — total · subject FTS · person count · memory count · memory show/list · periods<br/>conservative: declines when unsure"}
     dpref -->|off| lease2["Take CHAT lease"]
     direct -->|yes| dbans["Answer straight from SQLite<br/>NO model call · memory-show also renders the Organize card(s) (event: memory)<br/>covers link ctx=chat-memory:key → page within the memory, close → /chat"]
@@ -4364,7 +4409,12 @@ that the six top-level links swap without re-rendering the nav. The routes:
 - **`/login`, `/signup`** — the only pages open without a session (§3.2): a login and
   a password. They have no app nav. The nav of every other page shows the logged-in
   login name and a **Log out** button. While no account exists, `/signup` says that
-  the first account takes over the library already on the device.
+  the first account takes over the library already on the device. Beside the login
+  the nav shows a non-administrator its tokens left ("100 tokens"), and the
+  administrator an **Accounts** link.
+- **`/admin/accounts`** — the administrator's **Accounts** page (§3.2): every account,
+  its creation date and tokens left, and a form to add tokens. A top-level page, not a
+  grid with leaves.
 - **The update notice** — one bar over every page, the login pages too.
   `web/static/status.js` polls `GET /api/status` (`{"version", "update_at"}`, open
   without a session) every 3 s and shows: a planned update → "A new version will be

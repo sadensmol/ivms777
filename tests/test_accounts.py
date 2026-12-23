@@ -1,25 +1,37 @@
 """Accounts and sessions (design §3.2): `accounts/store.py`, `accounts/passwords.py`
 and the `next` guard of the login gate."""
 
+import sqlite3
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from pydantic import ValidationError
 
 from accounts.passwords import hash_password, password_matches
 from accounts.store import (
+    AccountRow,
     SignupRefused,
     account_for_session,
     authenticate,
     create_account,
     end_session,
+    grant_tokens,
     has_accounts,
+    list_accounts,
+    spend_token,
     start_session,
+    tokens_left,
 )
+from config import Settings
+from db.connection import connect, migrate
 from web.accounts_api import safe_next
 
 LOGIN = "anna"
 PASSWORD = "correct-horse"
 OTHER_PASSWORD = "wrong-horse!"
+OTHER_LOGIN = "boris"
+FREE_TOKENS = 100
 
 
 def test_a_password_hash_matches_only_its_own_password():
@@ -109,3 +121,116 @@ def test_an_expired_session_opens_nothing(conn):
 ])
 def test_next_is_only_ever_a_path_on_this_site(target, expected):
     assert safe_next(target) == expected
+
+
+def test_only_the_first_account_is_the_administrator(conn):
+    first = create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+
+    assert first.is_admin
+    assert not later.is_admin
+    assert authenticate(conn, LOGIN, PASSWORD).is_admin
+    assert not account_for_session(conn, start_session(conn, later.id)).is_admin
+
+
+def test_list_accounts_gives_every_account_with_its_token_counts(conn):
+    first = create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+    conn.execute("UPDATE accounts SET tokens_granted = 3, tokens_spent = 1 WHERE id = ?",
+                 (later.id,))
+    created = {row["id"]: row["created_at"]
+               for row in conn.execute("SELECT id, created_at FROM accounts")}
+
+    assert list_accounts(conn) == [
+        AccountRow(id=first.id, login=LOGIN, created_at=created[first.id],
+                   tokens_granted=0, tokens_spent=0),
+        AccountRow(id=later.id, login=OTHER_LOGIN, created_at=created[later.id],
+                   tokens_granted=3, tokens_spent=1),
+    ]
+
+
+def test_a_new_account_starts_with_the_free_allowance(conn):
+    create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+
+    assert tokens_left(conn, later.id, FREE_TOKENS) == FREE_TOKENS
+    assert tokens_left(conn, later.id, 7) == 7
+
+
+def test_an_account_from_before_the_upgrade_has_the_full_allowance(conn):
+    create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+    conn.execute("ALTER TABLE accounts DROP COLUMN tokens_granted")
+    conn.execute("ALTER TABLE accounts DROP COLUMN tokens_spent")
+
+    migrate(conn)
+
+    assert tokens_left(conn, later.id, FREE_TOKENS) == FREE_TOKENS
+
+
+def test_a_negative_free_allowance_setting_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("IVMS777_FREE_TOKENS", "-1")
+
+    with pytest.raises(ValidationError):
+        Settings(data_dir=tmp_path)
+
+
+def test_a_grant_raises_tokens_left_by_exactly_the_amount(conn):
+    create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+
+    assert grant_tokens(conn, later.id, 20)
+
+    assert tokens_left(conn, later.id, FREE_TOKENS) == FREE_TOKENS + 20
+
+
+def test_two_grants_add_up(conn):
+    create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+
+    assert grant_tokens(conn, later.id, 20)
+    assert grant_tokens(conn, later.id, 5)
+
+    assert tokens_left(conn, later.id, FREE_TOKENS) == FREE_TOKENS + 25
+
+
+def test_spending_takes_one_token_each_time_and_stops_at_zero(conn):
+    create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+
+    spent = [spend_token(conn, later.id, 2) for _ in range(3)]
+
+    assert spent == [True, True, False]
+    assert tokens_left(conn, later.id, 2) == 0
+    row = conn.execute("SELECT tokens_spent FROM accounts WHERE id = ?", (later.id,)).fetchone()
+    assert row["tokens_spent"] == 2
+
+
+def test_two_spends_racing_for_the_last_token_take_it_once(conn, settings):
+    create_account(conn, LOGIN, PASSWORD)
+    later = create_account(conn, OTHER_LOGIN, PASSWORD)
+    connections = [connect(settings.db_path), connect(settings.db_path)]
+    start = threading.Barrier(len(connections))
+    results: list[bool] = []
+    lock = threading.Lock()
+
+    def spend(own: sqlite3.Connection) -> None:
+        start.wait()
+        taken = spend_token(own, later.id, 1)
+        with lock:
+            results.append(taken)
+
+    threads = [threading.Thread(target=spend, args=(c,)) for c in connections]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+    finally:
+        for c in connections:
+            c.close()
+
+    assert sorted(results) == [False, True]
+    assert tokens_left(conn, later.id, 1) == 0
+    row = conn.execute("SELECT tokens_spent FROM accounts WHERE id = ?", (later.id,)).fetchone()
+    assert row["tokens_spent"] == 1
