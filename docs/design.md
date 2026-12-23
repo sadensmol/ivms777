@@ -9,7 +9,8 @@ A Python service with a simple web UI, deployed on a GPU box you control. It
 works in two stages.
 
 **Stage 1 — understand, in the cloud.** You select photos in the browser and
-upload them. The service classifies every photo, writes a description and tags,
+upload them, or let `ivms777-sync watch` upload new photos from your folders as they
+appear (§3.2b). The service classifies every photo, writes a description and tags,
 and lets you search, filter, find similar photos, browse suggested groups, and
 ask questions about the collection in plain language.
 
@@ -443,9 +444,10 @@ exactly its own pages and nothing else of the app.
 
 ### 3.2b Getting photos in — upload
 
-Photos arrive by browser upload. There is no host bind mount, no server-side
-folder picker, and no path the server walks. The server never sees your
-filesystem; it sees the bytes you chose to send.
+Photos arrive by browser upload, or from `ivms777-sync watch` on the machine that
+holds them (*Watched folders* below). Both use the same three steps. There is no host
+bind mount, no server-side folder picker, and no path the server walks. The server
+never sees your filesystem; it sees the bytes you chose to send.
 
 The upload screen accepts a whole directory (`<input webkitdirectory>`) or a
 drag-and-drop selection. The directory input has no file-type filter (`accept`):
@@ -480,6 +482,48 @@ Interruptions are cheap: closing the tab loses only in-flight files, and
 restarting the upload re-probes and resumes with what is still missing. The
 server verifies the hash of every received file before storing it, so a
 truncated transfer is rejected rather than indexed.
+
+**Watched folders.** `ivms777-sync watch <folder>... --url <app>` runs on the
+machine with the photos and keeps uploading what the app lacks, with no browser:
+
+- **What counts.** Every file under each folder, in subfolders at any depth, whose
+  name matches the browser's still-image list; videos and other files are skipped.
+  Symlinked files and folders are not followed. The folder's name is the upload's
+  `root_label`, and `<folder name>/<subpath>` is the `rel_path`, as in the browser.
+  A path that is not valid UTF-8 cannot travel in the probe, so it is skipped with
+  one warning. A subfolder that cannot be read is named in one warning; its photos
+  wait until it can be read. Folders are resolved first, so the same folder named
+  twice counts once, and a folder inside another given folder is refused (exit 2).
+- **Only photos that hold still.** The command scans every 2 seconds. A photo
+  qualifies when two scans in a row see the same size and modification time, so a
+  file still being copied waits. It is checked again just before it is hashed and
+  sent; a photo that changed waits for the next pass.
+- **One path at a time.** Per folder with ready photos it starts one receipt, then
+  probes each path alone and sends the bytes only when the probe names its hash. So
+  a second path with the same bytes is probed after the first copy landed and is
+  recorded with no second body. It then finishes the receipt, which queues the normal
+  indexing jobs (§8).
+- **No local state.** The command keeps what it sent in memory only. After a restart
+  it hashes and probes again, and the server's answer decides what is still missing.
+  It writes nothing into the folders — no journal, cache or sidecar.
+- **Temporary failures.** A timeout, a lost connection or a 5xx ends the pass; the
+  pending photos stay pending, and a receipt that could not be finished is finished
+  on a later pass. A lost answer to a sent body is never replayed blindly: the next
+  pass probes first. A photo or a path that the app refuses with a 4xx — a probe
+  refusal (for example a `rel_path` over 1,024 characters), a photo it cannot open
+  (415) or a body a proxy refuses (413) — is skipped until the file changes, and the
+  other photos go on. A hash mismatch (422) on the bytes is hashed again; a 404 on
+  the body means the receipt is gone and ends the pass.
+- **An answer that is not the app's.** A success answer that is not the app's JSON
+  (a wrong `--url`, a captive portal) stops the command with exit 1 and names the
+  stage.
+- **Accounts (§3.2).** With `--login` the command asks for the password (no echo)
+  and posts the `/login` form; without it, the first 401 asks for the login and the
+  password once. The session cookie lives only in memory. A refused login, a session
+  that ends later and a 403 stop the command with exit 1.
+- **Progress and stop.** It logs the scan, hash and upload stages with `done/total`
+  and a percentage, and says that it waits and that Ctrl-C stops it. Ctrl-C exits
+  with 130.
 
 Originals are kept. They are written through the `Storage` interface under a
 content-addressed key and are needed for full-resolution viewing and for
@@ -886,7 +930,7 @@ flowchart TB
     subgraph machine["Your machine"]
         disk[("Photos on disk<br/>sources — the app never writes here")]
         browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>/map: GPS photos as clusters on the bundled world map (MapLibre + PMTiles, all files from /static/map)<br/>status.js: update notice banner"]
-        sync["ivms777-sync CLI<br/>apply · undo · verify<br/>reads the downloaded plan document"]
+        sync["ivms777-sync CLI<br/>watch: uploads new photos (reads folders only)<br/>apply · undo · verify: reads the downloaded plan document"]
     end
 
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
@@ -920,6 +964,8 @@ flowchart TB
     player -->|"read-only: share_links · the memory · its films · its photos"| db
     player -->|"read WAVs + detail thumbnails"| store
     disk -.->|"you save the plan into the folder"| sync
+    disk -.->|"watch: scan + read new photos"| sync
+    sync -->|"watch: login · probe hashes + send new bytes"| app
     sync -->|"apply / undo — the ONLY writer to disk"| disk
 
     app <-->|"reads · small short writes"| db
@@ -971,9 +1017,11 @@ player is its own process over the same database (read-only) and data folder, so
 opens while `app`, `worker` and `models` are down. `app` keeps serving the same pages on
 the LAN.
 
-`ivms777-sync` is not part of the deployment. It executes a plan document the
-browser downloaded — `apply` needs no network at all, and only `verify` calls
-`app` — and it is the only component that ever writes to your disk.
+`ivms777-sync` is not part of the deployment. `watch` uploads new photos from your
+folders through the same upload routes as the browser and only reads them (§3.2b).
+The other commands execute a plan document the browser downloaded — `apply` needs no
+network at all, and only `verify` calls `app` — and `apply`/`undo` are the only
+writers to your disk.
 
 Vector search uses `sqlite-vec`, which ships prebuilt wheels for arm64 and
 x86_64, so the same code works on Mac, Jetson, and cloud. At 5,000 photos a
@@ -4407,7 +4455,8 @@ safety rules live in [`docs/sync-cli.md`](sync-cli.md).** The design:
   export resolves it: the **event** memory owns the file, and a **theme** memory
   becomes a folder holding `description.txt` plus a `photos.txt` listing where its
   photos actually live (§11). Photos no album claims go to `_unsorted/`.
-- **The CLI is `apply` / `undo` / `verify`.** It matches files by content hash,
+- **The stage-2 CLI is `apply` / `undo` / `verify`.** (`watch` belongs to stage 1:
+  it only uploads, §3.2b.) It matches files by content hash,
   never by path, so a library reorganized since upload still matches. `apply` needs
   no network — the plan document is self-contained.
 - **Safety is paranoid:** nothing is ever deleted (redundant copies move to
@@ -5080,6 +5129,11 @@ on:
   no database, no Pillow, no models, only the stdlib plus `httpx` — so it installs
   on a user's machine in seconds and runs anywhere Python does.
 
+The `ivms777-sync` entry point is `ivms777_sync.cli:main`. Today it ships the `watch`
+command: `cli.py` parses the arguments and owns the login, and `watch.py` holds the
+`Watcher` that scans, hashes and uploads (§3.2b). The apply/undo/verify commands of §12
+are not shipped yet.
+
 ## 15. Testing
 
 The testing strategy — deterministic fakes, PIL-generated fixtures,
@@ -5104,7 +5158,7 @@ resumable indexing, HEIC/RAW handling, `sqlite-vec` portability, and
 
 The future-work backlog lives in [`docs/roadmap.md`](roadmap.md): auth/quotas
 (v02), object storage, XMP export, a read-only MCP server, video
-support, an `ivms777-sync` watch mode, and a browser-side apply wherever the File
+support, and a browser-side apply wherever the File
 System Access API is actually available (§3.2b) — plus the
-already-shipped retrieval-core, chat-degradation and search-and-chat-by-person items
-kept there for history.
+already-shipped retrieval-core, chat-degradation, search-and-chat-by-person and
+`ivms777-sync` watch items kept there for history.

@@ -49,3 +49,8 @@ serves links while the main app, the worker and the models service are all down.
 ## Private sharing
 
 - Private links give account-free, read-only access to one memory or album; preserve random tokens, optional expiry, active-link management, revoke, and metadata/name privacy in [docs/design.md §3.2](docs/design.md).
+
+## Watched-folder uploads
+
+- Watched-folder upload runs on the photo computer and uses the browser's existing hash-probe-then-send flow; the app never walks source folders.
+- Watch mode only reads source folders: never change, move, rename, delete, or add files there, including journals and caches; see [docs/sync-cli.md](docs/sync-cli.md).
