@@ -1,6 +1,8 @@
 import struct
+import subprocess
 import threading
 
+import imageio_ffmpeg
 import pytest
 
 from db.connection import connect
@@ -419,6 +421,36 @@ def _clip_declaring_weeks_of_video(path):
 def test_receive_file_refuses_a_clip_that_declares_weeks_of_video(conn, originals, tmp_path):
     # S3: a declared duration had no absolute cap, so its transcode deadline had none.
     clip = _clip_declaring_weeks_of_video(tmp_path / "src" / "clip.mp4")
+    upload_id = add_upload(conn)
+
+    with pytest.raises(ValueError) as refused:
+        receive_file(conn, originals, ReceiveFileParams(
+            owner_id=1, upload_id=upload_id, rel_path="Trip/clip.mp4",
+            declared_hash=sha(clip.read_bytes()), source=clip,
+        ))
+
+    assert not isinstance(refused.value, HashMismatchError)
+    assert conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 0
+    assert _stored_files(originals) == []
+
+
+OVERSIZED_FRAME = "8192x4352"  # 35.7 M pixels, above the 8K UHD frame of 33.2 M
+
+
+def _clip_with_an_oversized_frame(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi",
+         "-i", f"color=c=red:s={OVERSIZED_FRAME}:r=1:d=2", "-c:v", "libx264",
+         "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)],
+        check=True, capture_output=True,
+    )
+    return path
+
+
+def test_receive_file_refuses_a_clip_whose_frame_is_larger_than_8k(conn, originals, tmp_path):
+    # rv1-b4: a small file that declares a huge frame took gigabytes to decode.
+    clip = _clip_with_an_oversized_frame(tmp_path / "src" / "clip.mp4")
     upload_id = add_upload(conn)
 
     with pytest.raises(ValueError) as refused:

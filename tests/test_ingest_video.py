@@ -7,7 +7,9 @@ import pytest
 
 from ingest import video
 from ingest.video import VideoMetadata, probe_video
+from ingest.worker import drain
 from storage.local import LocalStorage
+from tests.factories import receive_clip
 from tests.fixtures import CLIP_CAMERA, CLIP_SIZE, make_clip, sha
 
 DURATION_TOLERANCE_S = 0.5
@@ -120,3 +122,30 @@ def test_a_stalled_transcode_is_stopped_at_its_deadline(tmp_path, monkeypatch):
     )
     assert outcome and outcome[0] is not None
     assert not derived.exists(video.playback_key(params.content_hash))
+
+
+def test_a_clip_transcode_that_reaches_its_deadline_fails_at_once_without_a_retry(
+    conn, tmp_path, monkeypatch
+):
+    # rv1-b5: a timed-out transcode went back to pending, so one clip held the shared
+    # worker for up to three deadlines.
+    originals = LocalStorage(tmp_path / "originals")
+    clip = make_clip(tmp_path / "src" / "clip.mp4", ("red",), 2.0)
+    photo_id = receive_clip(conn, originals, clip, rel_path="Trip/clip.mp4").photo_id
+    fake = tmp_path / "stalling-ffmpeg"
+    fake.write_text(f"#!{sys.executable}\n{STALLING_FFMPEG.format(stall=STALL_S)}")
+    fake.chmod(0o755)
+    monkeypatch.setenv("REAL_FFMPEG", imageio_ffmpeg.get_ffmpeg_exe())
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(fake))
+    monkeypatch.setattr(video, "TRANSCODE_MIN_TIMEOUT_S", 1)
+    monkeypatch.setattr(video, "TRANSCODE_SECONDS_PER_CLIP_SECOND", 1)
+    derived = LocalStorage(tmp_path / "derived")
+
+    drain(conn, {"video_prepare": video.video_prepare_handler(originals, derived, 320)})
+
+    job = conn.execute(
+        "SELECT status, attempts FROM jobs WHERE photo_id = ? AND stage = 'video_prepare'",
+        (photo_id,),
+    ).fetchone()
+    assert (job["status"], job["attempts"]) == ("failed", 1)
+    assert not derived.exists(video.playback_key(sha(clip.read_bytes())))

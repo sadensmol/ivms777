@@ -10,9 +10,11 @@ import hashlib
 import pytest
 
 from embedding.fakes import FakeEmbedder
+from ingest import video
 from ingest.jobs import reprocess
 from ingest.pipeline import drain_pass
-from ingest.vocab import load_vocab
+from ingest.vocab import load_vocab, seed_tags
+from search.keyword import keyword_search
 from search.semantic import search_photos
 from storage.keys import content_key
 from tests.factories import receive_clip
@@ -262,3 +264,51 @@ def test_reprocessing_a_clip_twice_keeps_one_frame_index_and_the_original(
     assert _frame_index(ctx, photo_id) == ([0, 1, 2], 3)
     assert search_photos(ctx.conn, FakeEmbedder(), 1, "blue", 5) == [photo_id]
     assert _original(ctx, photo_id) == original
+
+
+def test_a_clip_received_after_the_preparation_step_still_gets_its_tags_and_frame_captions(
+    ctx, color_models, tmp_path
+):
+    # rv1-b1: the app's inline pass (no clip preparation) completed taxonomy and caption
+    # before the clip had frames, and nothing ran them again once the frames came.
+    vocab = load_vocab(VOCAB_PATH)
+    seed_tags(ctx.conn, vocab)
+    photo_id, _ = _indexed_clip(ctx, tmp_path)
+
+    drain_pass(ctx, vocab, prepare_videos=False)
+    process_library(ctx)
+
+    tags = ctx.conn.execute(
+        "SELECT count(*) FROM photo_tags WHERE photo_id = ?", (photo_id,)
+    ).fetchone()[0]
+    assert tags > 0
+    assert keyword_search(ctx.conn, 1, "sea", 10) == [photo_id]
+
+
+def test_a_pass_makes_photo_thumbnails_before_clips_and_starts_no_clip_past_its_budget(
+    ctx, color_models, monkeypatch, tmp_path
+):
+    # rv1-b3: every pending clip transcode ran before the first photo thumbnail.
+    for name, color in (("a.mp4", "red"), ("b.mp4", "blue")):
+        clip = make_clip(tmp_path / "src" / name, (color,), 2.0)
+        receive_clip(ctx.conn, ctx.originals, clip, rel_path=f"Trip/{name}")
+    photo_id = _uploaded_photo(ctx)
+    monkeypatch.setattr("ingest.pipeline.CLIP_PREPARE_BUDGET_S", 0, raising=False)
+    photo_thumb_at_clip_start = []
+    prepare = video.prepare_video
+
+    def watching(*args, **kwargs):
+        photo_thumb_at_clip_start.append(ctx.conn.execute(
+            "SELECT thumb_key FROM photos WHERE id = ?", (photo_id,)
+        ).fetchone()["thumb_key"])
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(video, "prepare_video", watching)
+    process_library(ctx)
+
+    assert photo_thumb_at_clip_start
+    assert None not in photo_thumb_at_clip_start
+    prepared = ctx.conn.execute(
+        "SELECT count(*) FROM photos WHERE media_type = 'video' AND playback_key IS NOT NULL"
+    ).fetchone()[0]
+    assert prepared == 1

@@ -224,6 +224,29 @@ def test_cancelling_a_clip_stops_its_unfinished_work_and_keeps_the_original(
     assert _original(ctx, photo_id) == original
 
 
+def test_a_cancelled_clip_resumes_and_finishes_every_stage(client, color_models, tmp_path):
+    # rv1-b2: after a cancel only the account-wide single-stage reprocess existed, and
+    # the clip's later stages stayed cancelled with no thumbnail.
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+    client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+
+    response = client.post(f"/photo/{photo_id}/processing/resume", follow_redirects=False)
+    process_library(ctx)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/upload"
+    jobs = _clip_jobs(ctx, photo_id)
+    assert jobs
+    assert set(jobs.values()) == {"done"}
+    row = ctx.conn.execute(
+        "SELECT thumb_key, playback_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()
+    assert row["thumb_key"] is not None
+    assert row["playback_key"] is not None
+    assert _original(ctx, photo_id) == original
+
+
 def test_a_repeated_cancel_is_harmless_and_the_work_stays_cancelled(
     client, color_models, tmp_path
 ):
