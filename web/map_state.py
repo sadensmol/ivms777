@@ -36,7 +36,7 @@ def _cell(raw: str | None) -> str | None:
 
 
 def _scroll(raw: str | None) -> str | None:
-    return raw if raw is not None and raw.isdigit() else None
+    return raw if raw is not None and raw.isascii() and raw.isdigit() else None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

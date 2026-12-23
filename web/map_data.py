@@ -29,7 +29,7 @@ class MapCell:
     @classmethod
     def parse(cls, raw: str) -> "MapCell":
         parts = raw.split(":")
-        if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        if len(parts) != 3 or not all(part.isascii() and part.isdigit() for part in parts):
             raise InvalidCell(raw)
         zoom, x, y = (int(part) for part in parts)
         if not MIN_ZOOM <= zoom <= MAX_ZOOM:
