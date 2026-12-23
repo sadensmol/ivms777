@@ -29,6 +29,23 @@ serves links while the main app, the worker and the models service are all down.
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
 
+## Photo stacks
+
+- Keep near-duplicate stacks as reversible library presentation; never alter source folders or exact-copy identity.
+- Keep cover choices and removal exclusions through re-indexing; removed photos never automatically rejoin a stack.
+- Preserve viewer ancestry and grid state; long stacking jobs expose a named stage, percentage and Cancel. Follow [docs/design.md §6.3 and §13.1](docs/design.md).
+
+## Administrator and free tokens (TECH-22)
+
+- The first account (id 1) is the only administrator. Only it sees all accounts and grants tokens, on `/admin/accounts`.
+- A non-administrator spends one free token on each chat question and each film Prepare; with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
+
+## Map privacy and navigation
+
+- Serve map tiles, scripts, styles, fonts and icons from the app itself; never load third-party map resources while browsing.
+- Keep the map center, zoom, selected photo grid and its scroll when a photo leaf closes; follow [docs/design.md §13.1](docs/design.md).
+- Keep the Map view available on mac, jetson and cloud, with English and Russian interface text.
+
 ## Private sharing
 
 - Private links give account-free, read-only access to one memory or album; preserve random tokens, optional expiry, active-link management, revoke, and metadata/name privacy in [docs/design.md §3.2](docs/design.md).
