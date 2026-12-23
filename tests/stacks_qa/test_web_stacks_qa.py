@@ -303,3 +303,17 @@ def test_an_old_stack_link_to_a_member_keeps_the_filtered_library_order(client, 
     assert prev_target is not None
     assert prev_target[0] == 4
     assert 'class="photo-close" href="/library?date_from=2025-01-01"' in body
+
+
+def test_a_stack_origin_other_than_review_is_never_a_close_target(client, conn):
+    stack_id = _library(conn, cover_id=2)
+
+    body = client.get(
+        f"/photo/2?ctx=stack:{stack_id}&stack_origin=https://example.invalid/stacks"
+    ).text
+
+    assert 'class="photo-close" href="/library"' in body
+    assert "example.invalid" not in body
+    next_target = _nav_target(body, "next")
+    assert next_target is not None
+    assert "stack_origin" not in next_target[1]
