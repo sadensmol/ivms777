@@ -19,7 +19,9 @@ by design: one photo may sit in one event and several themes, which `group_photo
    embedding present) into coarse *sessions* by time and ~50 km region purely to
    bound context size — this is not the memory boundary, just a tractable batch the
    agent can read at once. Only processed photos participate, so composition is run
-   **after** captioning/embedding.
+   **after** captioning/embedding. Only still photos participate: an uploaded clip
+   (`media_type = 'video'`) is never pooled, offered by the "nearby" tool or counted
+   in the rebuild signature, so a film never opens a clip as an image.
 
    **A stay away from home is one session, not one per day.** The gap that ends a run
    is 6 h at home but **36 h while the region does not change and is not home**

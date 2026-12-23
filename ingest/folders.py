@@ -17,6 +17,7 @@ from ingest.duplicates import duplicate_group
 from ingest.people import prune_empty_groups
 from ingest.stacks import prune_small_stacks
 from ingest.thumbs import thumb_key
+from ingest.video import clear_frame_vectors, derived_video_keys
 from storage.base import Storage
 
 
@@ -173,15 +174,20 @@ def _delete_folder(
             upload_ids,
         )
     ]
-    # Drop the folder's uploads — cascades away its photo_sources rows.
-    conn.execute(f"DELETE FROM uploads WHERE id IN ({placeholders})", upload_ids)
-    # A photo with no source left belonged only to this folder -> delete it wholly.
-    # One still sourced from another folder is kept (only this path was dropped).
+    # A photo with no source outside this folder belonged only to it -> delete it
+    # wholly. One still sourced from another folder is kept (only this path goes).
+    # Photos go BEFORE the uploads: until the last file is removed the uploads still
+    # name every affected photo, so a cleanup that fails halfway is found again on
+    # the next pass from the outbox row it keeps.
     for photo_id in affected:
         if conn.execute(
-            "SELECT 1 FROM photo_sources WHERE photo_id = ? LIMIT 1", (photo_id,)
+            "SELECT 1 FROM photo_sources WHERE photo_id = ?"
+            f" AND upload_id NOT IN ({placeholders}) LIMIT 1",
+            (photo_id, *upload_ids),
         ).fetchone() is None:
             _delete_photo(conn, originals, derived, photo_id, grid_px, detail_px)
+    # Drop the folder's uploads — cascades away its remaining photo_sources rows.
+    conn.execute(f"DELETE FROM uploads WHERE id IN ({placeholders})", upload_ids)
     _prune_empty_memories(conn, owner_id)
     prune_empty_groups(conn, owner_id)
     prune_small_stacks(conn, owner_id)
@@ -216,7 +222,7 @@ def _delete_photo(
     detail_px: int,
 ) -> None:
     row = conn.execute(
-        "SELECT storage_key, content_hash FROM photos WHERE id = ?", (photo_id,)
+        "SELECT storage_key, content_hash, media_type FROM photos WHERE id = ?", (photo_id,)
     ).fetchone()
     if row is None:
         return
@@ -230,7 +236,12 @@ def _delete_photo(
         originals.delete(row["storage_key"])
         for px in (grid_px, detail_px):
             derived.delete(thumb_key(row["content_hash"], px))
+        if row["media_type"] == "video":
+            # A clip's sampled frames and browser copy (§8), made or not.
+            for key in derived_video_keys(row["content_hash"]):
+                derived.delete(key)
     # Virtual tables carry no foreign key, so clear them by rowid explicitly.
+    clear_frame_vectors(conn, photo_id)
     conn.execute("DELETE FROM photo_vec WHERE rowid = ?", (photo_id,))
     conn.execute("DELETE FROM photo_fts WHERE rowid = ?", (photo_id,))
     # The row itself cascades photo_tags, photo_facets, jobs, group_photos, sources, faces.

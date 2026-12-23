@@ -30,7 +30,8 @@ embedding/
   text_embedder.py     # in-process nomic text embedder (torch, models-service only)
   fakes.py             # deterministic hash-derived vectors for tests
 ingest/
-  receive.py           # verify hash, store original, create photo + source rows
+  receive.py           # verify hash, store original, create photo + source rows; receive_file for clips
+  video.py             # clips: ffmpeg probe, frame sampling, browser copy, video_prepare stage
   exif.py              # full EXIF capture
   facets.py            # EXIF -> queryable facets
   geocode.py           # offline reverse geocoding: GPS -> city/country

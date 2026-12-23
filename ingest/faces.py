@@ -53,7 +53,7 @@ def backfill_faces(conn: sqlite3.Connection, scan: str | None) -> int:
     photo whose `faces_scan` stamp is not `scan`; each queued photo gets the stamp. With
     no `scan` (no face model) only missing jobs are queued. Returns the number queued."""
     missing = [row["id"] for row in conn.execute(
-        "SELECT p.id FROM photos p WHERE NOT EXISTS"
+        "SELECT p.id FROM photos p WHERE p.media_type = 'image' AND NOT EXISTS"
         " (SELECT 1 FROM jobs j WHERE j.photo_id = p.id AND j.stage = 'faces')"
     )]
     for photo_id in missing:
@@ -61,7 +61,7 @@ def backfill_faces(conn: sqlite3.Connection, scan: str | None) -> int:
     if scan is None:
         return len(missing)
     stale = [row["id"] for row in conn.execute(
-        "SELECT id FROM photos WHERE faces_scan IS NOT ?", (scan,)
+        "SELECT id FROM photos WHERE media_type = 'image' AND faces_scan IS NOT ?", (scan,)
     )]
     for photo_id in stale:
         reprocess_one(conn, photo_id, "faces")

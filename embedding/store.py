@@ -15,6 +15,14 @@ def write_vector(conn: sqlite3.Connection, photo_id: int, vector: list[float]) -
         delete_setting(conn, row["owner_id"], "duplicates_signature")
 
 
+def write_frame_vector(conn: sqlite3.Connection, frame_id: int, vector: list[float]) -> None:
+    # rowid == video_frames.id, so a re-embed replaces the frame's vector.
+    conn.execute("DELETE FROM video_frame_vec WHERE rowid = ?", (frame_id,))
+    conn.execute(
+        "INSERT INTO video_frame_vec(rowid, embedding) VALUES (?, ?)", (frame_id, to_blob(vector))
+    )
+
+
 def read_vector(conn: sqlite3.Connection, photo_id: int) -> list[float] | None:
     row = conn.execute(
         "SELECT embedding FROM photo_vec WHERE rowid = ?", (photo_id,)
@@ -71,6 +79,11 @@ def knn(
 
     sqlite-vec's KNN is not itself owner-aware, so it over-fetches and the join to
     `photos` applies the owner filter. At this scale that is comfortably fast.
+
+    A clip is also found by any of its sampled frames (design §9): its distance is
+    its nearest frame's, and it takes one place in the result however many frames
+    match. Frames are scanned per owner, never through a global top-k, so another
+    account's many frames cannot crowd this owner's out before the owner filter.
     """
     rows = conn.execute(
         "SELECT v.rowid AS photo_id, v.distance AS distance"
@@ -78,5 +91,17 @@ def knn(
         " WHERE v.embedding MATCH ? AND k = ? AND p.owner_id = ?",
         (to_blob(vector), k + (1 if exclude_id else 0) + 32, owner_id),
     ).fetchall()
-    hits = [(row["photo_id"], row["distance"]) for row in rows if row["photo_id"] != exclude_id]
+    nearest: dict[int, float] = {row["photo_id"]: row["distance"] for row in rows}
+    for row in conn.execute(
+        "SELECT f.photo_id AS photo_id, MIN(vec_distance_l2(v.embedding, ?)) AS distance"
+        " FROM video_frame_vec v JOIN video_frames f ON f.id = v.rowid"
+        " JOIN photos p ON p.id = f.photo_id WHERE p.owner_id = ? GROUP BY f.photo_id",
+        (to_blob(vector), owner_id),
+    ):
+        if row["distance"] < nearest.get(row["photo_id"], float("inf")):
+            nearest[row["photo_id"]] = row["distance"]
+    hits = sorted(
+        ((pid, distance) for pid, distance in nearest.items() if pid != exclude_id),
+        key=lambda hit: (hit[1], hit[0]),
+    )
     return hits[:k]

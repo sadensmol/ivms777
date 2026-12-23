@@ -71,7 +71,7 @@ def seed_candidates(
     rows = conn.execute(
         "SELECT id, shot_at, gps_lat, gps_lon FROM photos"
         " WHERE owner_id = ? AND thumb_key IS NOT NULL AND duplicate_of IS NULL"
-        " AND shot_at IS NOT NULL AND caption IS NOT NULL"
+        " AND shot_at IS NOT NULL AND caption IS NOT NULL AND media_type = 'image'"
         " ORDER BY shot_at",
         (owner_id,),
     ).fetchall()
@@ -115,7 +115,7 @@ def _undated_runs(conn: sqlite3.Connection, owner_id: int) -> list[list[int]]:
         "              ORDER BY s.id LIMIT 1) AS rel_path"
         " FROM photos p"
         " WHERE p.owner_id = ? AND p.thumb_key IS NOT NULL AND p.duplicate_of IS NULL"
-        " AND p.shot_at IS NULL AND p.caption IS NOT NULL"
+        " AND p.shot_at IS NULL AND p.caption IS NOT NULL AND p.media_type = 'image'"
         " ORDER BY p.id",
         (owner_id,),
     ).fetchall()

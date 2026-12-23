@@ -1,4 +1,8 @@
-"""The `photo_vec` table's declared width, and how it changes (design §4.1, §6).
+"""The image-vector tables' declared width, and how it changes (design §4.1, §6).
+
+`video_frame_vec` holds the vectors of sampled clip frames from the same image model,
+so it always has the width of `photo_vec` and is rebuilt with it.
+
 
 `photo_vec` is a `sqlite-vec` virtual table with a FIXED width, and that width is
 the selected `image_embed` model's `dim`. Vectors from two different encoders are
@@ -14,10 +18,13 @@ import sqlite3
 _DECLARED = re.compile(r"float\[(\d+)\]")
 
 
-def vec_dim(conn: sqlite3.Connection) -> int | None:
-    """The width `photo_vec` is declared with, or None when it does not exist."""
+VECTOR_TABLES = ("photo_vec", "video_frame_vec")
+
+
+def vec_dim(conn: sqlite3.Connection, table: str = "photo_vec") -> int | None:
+    """The width `table` is declared with, or None when it does not exist."""
     row = conn.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'photo_vec'"
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
     ).fetchone()
     if row is None or not row["sql"]:
         return None
@@ -26,10 +33,17 @@ def vec_dim(conn: sqlite3.Connection) -> int | None:
 
 
 def ensure_vec_dim(conn: sqlite3.Connection, dim: int) -> bool:
-    """Make `photo_vec` `dim` wide. Returns True when it had to be rebuilt (and
-    every stored vector was therefore dropped)."""
-    if vec_dim(conn) == dim:
-        return False
-    conn.execute("DROP TABLE IF EXISTS photo_vec")
-    conn.execute(f"CREATE VIRTUAL TABLE photo_vec USING vec0(embedding float[{dim}])")
-    return True
+    """Make every image-vector table `dim` wide. Returns True when stored vectors were
+    dropped. An empty table made by the schema script at its default width is only
+    resized: nothing was indexed into it, so nothing needs embedding again."""
+    dropped = False
+    for table in VECTOR_TABLES:
+        current = vec_dim(conn, table)
+        if current == dim:
+            continue
+        if current is not None:
+            held = conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+            dropped = dropped or held or table == "photo_vec"
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
+        conn.execute(f"CREATE VIRTUAL TABLE {table} USING vec0(embedding float[{dim}])")
+    return dropped

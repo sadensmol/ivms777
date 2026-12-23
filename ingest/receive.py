@@ -9,11 +9,14 @@ from pathlib import Path, PurePosixPath
 
 from PIL import Image, UnidentifiedImageError
 
-from ingest.exif import read_exif
+from ingest.exif import ExifFacts, read_exif
 from ingest.facets import derive_facets, store_facets
-from ingest.jobs import enqueue
+from ingest.jobs import VIDEO_STAGES, enqueue
+from ingest.video import check_decodable, probe_video
 from storage.base import Storage
 from storage.keys import content_key, suffix_of
+
+HASH_CHUNK_BYTES = 1024 * 1024
 
 
 class HashMismatchError(ValueError):
@@ -185,7 +188,92 @@ def receive(
     )
 
 
+def _file_digest(source: Path) -> str:
+    digest = hashlib.sha256()
+    with source.open("rb") as data:
+        while chunk := data.read(HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _stored_key(conn: sqlite3.Connection, content_hash: str, rel_path: str) -> str:
+    """The key these bytes already live under in any account, else a new one."""
+    row = conn.execute(
+        "SELECT storage_key FROM photos WHERE content_hash = ? ORDER BY id LIMIT 1",
+        (content_hash,),
+    ).fetchone()
+    return row["storage_key"] if row is not None else content_key(content_hash, suffix_of(rel_path))
+
+
 def receive_file(
     conn: sqlite3.Connection, originals: Storage, params: ReceiveFileParams
 ) -> ReceiveResult:
-    return ReceiveResult(0, "", False, False)
+    """Turn an uploaded clip on disk into a library item, or another source for one
+    already held (design §3.2b).
+
+    The file is hashed and copied in bounded chunks, so a clip of any size never sits
+    in memory. It is checked for a decodable video stream before anything is stored.
+    The write lock is taken only for the short row insert, never while hashing,
+    probing or copying; a receipt of the same bytes that won the race meanwhile is
+    found again under the lock and becomes another source of that item.
+    """
+    digest = _file_digest(params.source)
+    if digest != params.declared_hash.lower():
+        raise HashMismatchError(f"declared {params.declared_hash!r}, received {digest!r}")
+
+    held = conn.execute(
+        "SELECT id FROM photos WHERE owner_id = ? AND content_hash = ?",
+        (params.owner_id, digest),
+    ).fetchone()
+    if held is not None:
+        photo_id = int(held["id"])
+        added = _add_source(conn, photo_id, params.upload_id, params.rel_path, params.mtime)
+        return ReceiveResult(
+            photo_id=photo_id, content_hash=digest, created=False, source_added=added
+        )
+
+    facts = probe_video(params.source)
+    check_decodable(params.source, facts)
+    key = _stored_key(conn, digest, params.rel_path)
+    if not originals.exists(key):
+        originals.write_file(key, params.source)
+
+    width, height = facts.upright_size
+    now = _now()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        existing = conn.execute(
+            "SELECT id FROM photos WHERE owner_id = ? AND content_hash = ?",
+            (params.owner_id, digest),
+        ).fetchone()
+        if existing is not None:
+            photo_id = int(existing["id"])
+            added = _add_source(conn, photo_id, params.upload_id, params.rel_path, params.mtime)
+            conn.execute("COMMIT")
+            return ReceiveResult(
+                photo_id=photo_id, content_hash=digest, created=False, source_added=added
+            )
+        cursor = conn.execute(
+            "INSERT INTO photos(owner_id, content_hash, storage_key, media_type,"
+            " duration_seconds, bytes, width, height, shot_at, camera, exif_json,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                params.owner_id, digest, key, "video", facts.seconds,
+                params.source.stat().st_size, width, height, facts.shot_at, facts.camera,
+                json.dumps(facts.raw), now, now,
+            ),
+        )
+        photo_id = int(cursor.lastrowid)
+        store_facets(conn, photo_id, derive_facets(
+            ExifFacts(shot_at=facts.shot_at, camera=facts.camera, width=width, height=height),
+            width=width, height=height,
+        ))
+        added = _add_source(conn, photo_id, params.upload_id, params.rel_path, params.mtime)
+        for stage in VIDEO_STAGES:
+            enqueue(conn, photo_id, stage)
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return ReceiveResult(photo_id=photo_id, content_hash=digest, created=True, source_added=added)
+

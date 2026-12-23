@@ -9,7 +9,7 @@ from inference.models_client import ModelsClient
 from ingest.jobs import complete, enqueue, record_done_at, reprocess_one
 from ingest.taxonomy import reindex_fts
 from ingest.thumbs import thumb_key
-from ingest.worker import StageHandler
+from ingest.worker import StageDeferred, StageHandler
 from storage.base import Storage
 
 
@@ -39,10 +39,13 @@ def caption_handler(
 
     def handle(conn: sqlite3.Connection, photo_id: int) -> None:
         row = conn.execute(
-            "SELECT content_hash, thumb_key FROM photos WHERE id = ?", (photo_id,)
+            "SELECT content_hash, thumb_key, media_type FROM photos WHERE id = ?", (photo_id,)
         ).fetchone()
         if row["thumb_key"] is None:
             return  # no thumbnail yet -> nothing to caption; skip cleanly, don't crash
+        if row["media_type"] == "video":
+            _caption_frames(conn, derived, models_client, photo_id)
+            return
         detail_key = thumb_key(row["content_hash"], detail_px)
         # Prefer the detail thumbnail; fall back to the grid one the photo already has.
         image_key = detail_key if derived.exists(detail_key) else row["thumb_key"]
@@ -60,6 +63,47 @@ def caption_handler(
         reprocess_one(conn, photo_id, "caption_embed")
 
     return handle
+
+
+def _clock(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def _caption_frames(
+    conn: sqlite3.Connection, derived: Storage, models_client: ModelsClient, photo_id: int
+) -> None:
+    """Caption every sampled frame of a clip, one `/caption` call each (design §8).
+
+    The clip's caption is its frames' captions in time order, each after its moment,
+    so keyword search and the caption vector see every scene. The poster's answer
+    gives the title and description. Every caption is asked for before any is
+    written, so a failure halfway leaves the old captions whole.
+    """
+    frames = conn.execute(
+        "SELECT id, at_seconds, storage_key FROM video_frames WHERE photo_id = ?"
+        " ORDER BY sample_index",
+        (photo_id,),
+    ).fetchall()
+    if not frames:
+        raise StageDeferred("the clip has no sampled frames yet")
+    results = [models_client.caption(derived.read(frame["storage_key"])) for frame in frames]
+    conn.executemany(
+        "UPDATE video_frames SET caption = ?, caption_model = ? WHERE id = ?",
+        [(result["caption"], result["model"], frame["id"])
+         for frame, result in zip(frames, results, strict=True)],
+    )
+    caption = "\n".join(
+        f"{_clock(frame['at_seconds'])} {result['caption']}"
+        for frame, result in zip(frames, results, strict=True)
+    )
+    poster = results[0]
+    conn.execute(
+        "UPDATE photos SET caption=?, caption_model=?, ai_title=?, ai_description=? WHERE id=?",
+        (caption, poster["model"], poster["title"], poster["description"], photo_id),
+    )
+    reindex_fts(conn, photo_id)
+    reprocess_one(conn, photo_id, "caption_embed")
 
 
 def backfill_caption_vectors(

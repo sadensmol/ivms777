@@ -35,6 +35,12 @@ The four candidate/contribution mechanisms:
 
 - **Semantic** — query text through the SigLIP text encoder, KNN via `sqlite-vec`,
   inside `candidates()`. Handles "dogs playing in snow" with no matching caption.
+  `embedding.store.knn` also scans the owner's `video_frame_vec` rows (an exact
+  `vec_distance_l2` scan joined through `video_frames` and `photos.owner_id`, never a
+  global top-k) and gives each clip the distance of its nearest sampled frame, so a
+  clip is found by a moment its poster does not show and takes one place in the
+  result. Keyword search finds a clip by its samples' captions, which make up its
+  caption.
 - **Keyword** — FTS5 BM25 over captions and tag text, fused into `candidates()`
   alongside semantic. Catches proper nouns, OCR'd text, and exact words embeddings
   smear over.

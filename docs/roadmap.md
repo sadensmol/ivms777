@@ -57,7 +57,8 @@ the disk matters more than chat does.
   "one call" rule (see §10). Still future here: multi-turn conversational memory and a
   learned reranker model.
 - Postgres and pgvector if concurrent writes become a real constraint.
-- Video support.
+- Video support beyond the shipped camera clips (MP4, MOV, M4V; design §3.2b, §8):
+  other containers, and search between sampled moments.
 - **Faster-than-realtime export.** Downloading a film is DONE (design §11.2), by
   recording the player's own canvas and audio bus with `MediaRecorder` — which
   keeps one renderer instead of two, but records in real time. Beating that means

@@ -8,7 +8,12 @@ how that design is verified.
   reproducible. The whole pipeline, search, grouping, and chat context assembly
   test in milliseconds with no model weights and no network.
 - Fixture images are generated with PIL at test time, including EXIF, so the
-  repository carries no binary test data.
+  repository carries no binary test data. Fixture clips are generated the same way
+  with the bundled ffmpeg (`tests/fixtures.py` `make_clip`): solid-colour scenes,
+  QuickTime date and camera tags, a display rotation, or audio only. A colour
+  embedder and caption backend (`ColorEmbedder`, `ColorCaptionBackend`) stand in for
+  the models service at its HTTP contract, so clip search and captions are tested
+  with no model.
 - Integration tests run the full pipeline over ~20 generated images against a
   temporary SQLite file with `sqlite-vec` loaded.
 - Repository tests assert that every user-scoped query filters on `owner_id`,

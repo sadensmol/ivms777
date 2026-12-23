@@ -5,8 +5,17 @@ from datetime import UTC, datetime
 # others — queued per photo, counted, reprocessable — but it is DRAINED IN ONE
 # BATCH (pipeline group 2c) rather than photo by photo, because the text embedder
 # loads once and embeds 50 captions in a single call.
-STAGES: tuple[str, ...] = ("thumbnail", "embed", "taxonomy", "caption", "caption_embed", "faces")
+# `video_prepare` (design §8) samples a clip's frames and makes its browser copy. It
+# comes first because every later stage of a clip reads its sampled frames; a photo
+# never gets it, and a clip never gets `faces`.
+STAGES: tuple[str, ...] = (
+    "video_prepare", "thumbnail", "embed", "taxonomy", "caption", "caption_embed", "faces",
+)
+VIDEO_STAGES: tuple[str, ...] = tuple(stage for stage in STAGES if stage != "faces")
+IMAGE_STAGES: tuple[str, ...] = tuple(stage for stage in STAGES if stage != "video_prepare")
 MAX_ATTEMPTS = 3
+# A cancelled job (design §8) stays out of every count here: it is not work left to do,
+# and only an explicit reprocess makes it pending again.
 STATUSES = ("pending", "running", "done", "failed")
 
 
@@ -55,8 +64,8 @@ def claim_next(
 
 def complete(conn: sqlite3.Connection, photo_id: int, stage: str) -> None:
     conn.execute(
-        "UPDATE jobs SET status = 'done', error = NULL, updated_at = ?"
-        " WHERE photo_id = ? AND stage = ?",
+        "UPDATE jobs SET status = 'done', error = NULL, progress = 1.0, updated_at = ?"
+        " WHERE photo_id = ? AND stage = ? AND status != 'cancelled'",
         (_now(), photo_id, stage),
     )
 
@@ -81,7 +90,7 @@ def fail(conn: sqlite3.Connection, photo_id: int, stage: str, error: str) -> Non
     conn.execute(
         "UPDATE jobs SET attempts = attempts + 1,"
         " status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'pending' END,"
-        " error = ?, updated_at = ? WHERE photo_id = ? AND stage = ?",
+        " error = ?, updated_at = ? WHERE photo_id = ? AND stage = ? AND status != 'cancelled'",
         (MAX_ATTEMPTS, error, _now(), photo_id, stage),
     )
 
@@ -116,6 +125,10 @@ def reprocess_library(
     return _requeue(conn, photo_ids, from_stage, to_stage)
 
 
+def stages_for(media_type: str) -> tuple[str, ...]:
+    return VIDEO_STAGES if media_type == "video" else IMAGE_STAGES
+
+
 def _requeue(
     conn: sqlite3.Connection, photo_ids: list[int], from_stage: str, to_stage: str | None
 ) -> int:
@@ -123,18 +136,66 @@ def _requeue(
         raise ValueError(f"unknown stage: {from_stage}")
     end = STAGES.index(to_stage) + 1 if to_stage in STAGES else len(STAGES)
     stages = STAGES[STAGES.index(from_stage):end]
-    for photo_id in photo_ids:
-        for stage in stages:
-            enqueue(conn, photo_id, stage)  # create a job row where one is missing
-    if photo_ids:
-        placeholders = ", ".join("?" for _ in photo_ids)
-        for stage in stages:
-            conn.execute(
-                "UPDATE jobs SET status = 'pending', attempts = 0, error = NULL, updated_at = ?"
-                f" WHERE stage = ? AND photo_id IN ({placeholders})",
-                (_now(), stage, *photo_ids),
-            )
+    by_media: dict[str, list[int]] = {}
+    for photo_id, media_type in _media_types(conn, photo_ids).items():
+        by_media.setdefault(media_type, []).append(photo_id)
+    for media_type, ids in by_media.items():
+        applicable = [stage for stage in stages if stage in stages_for(media_type)]
+        for photo_id in ids:
+            for stage in applicable:
+                enqueue(conn, photo_id, stage)  # create a job row where one is missing
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            for stage in applicable:
+                # A reprocess is the explicit retry that also resumes cancelled work (§8).
+                conn.execute(
+                    "UPDATE jobs SET status = 'pending', attempts = 0, error = NULL,"
+                    " progress = 0, cancel_requested = 0, updated_at = ?"
+                    f" WHERE stage = ? AND photo_id IN ({placeholders})",
+                    (_now(), stage, *chunk),
+                )
     return len(photo_ids)
+
+
+def _media_types(conn: sqlite3.Connection, photo_ids: list[int]) -> dict[int, str]:
+    found: dict[int, str] = {}
+    for start in range(0, len(photo_ids), 500):
+        chunk = photo_ids[start:start + 500]
+        placeholders = ", ".join("?" for _ in chunk)
+        for row in conn.execute(
+            f"SELECT id, media_type FROM photos WHERE id IN ({placeholders})", chunk
+        ):
+            found[int(row["id"])] = row["media_type"]
+    return found
+
+
+def cancel_unfinished(conn: sqlite3.Connection, photo_id: int) -> int:
+    """Cancel every pending or running stage of one item (design §8). A running stage
+    sees the request and stops; no backfill restarts a cancelled stage. Returns how
+    many stages were cancelled; a repeated cancel finds none and changes nothing."""
+    cursor = conn.execute(
+        "UPDATE jobs SET status = 'cancelled', cancel_requested = 1, updated_at = ?"
+        " WHERE photo_id = ? AND status IN ('pending', 'running')",
+        (_now(), photo_id),
+    )
+    return cursor.rowcount
+
+
+def cancel_requested(conn: sqlite3.Connection, photo_id: int, stage: str) -> bool:
+    row = conn.execute(
+        "SELECT cancel_requested FROM jobs WHERE photo_id = ? AND stage = ?", (photo_id, stage)
+    ).fetchone()
+    return row is None or bool(row["cancel_requested"])
+
+
+def record_progress(
+    conn: sqlite3.Connection, photo_id: int, stage: str, fraction: float
+) -> None:
+    conn.execute(
+        "UPDATE jobs SET progress = ? WHERE photo_id = ? AND stage = ? AND status = 'running'",
+        (max(0.0, min(1.0, fraction)), photo_id, stage),
+    )
 
 
 def reprocess_one(conn: sqlite3.Connection, photo_id: int, stage: str) -> None:
@@ -148,8 +209,8 @@ def reprocess_one(conn: sqlite3.Connection, photo_id: int, stage: str) -> None:
         raise ValueError(f"unknown stage: {stage}")
     enqueue(conn, photo_id, stage)
     conn.execute(
-        "UPDATE jobs SET status = 'pending', attempts = 0, error = NULL, updated_at = ?"
-        " WHERE photo_id = ? AND stage = ?",
+        "UPDATE jobs SET status = 'pending', attempts = 0, error = NULL, progress = 0,"
+        " cancel_requested = 0, updated_at = ? WHERE photo_id = ? AND stage = ?",
         (_now(), photo_id, stage),
     )
 

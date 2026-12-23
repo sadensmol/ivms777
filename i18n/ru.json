@@ -407,7 +407,7 @@
  "Year, oldest first": "Год, сначала старые",
  "Your edited narration is spoken as written: the idea changes none of its words.": "Ваш изменённый рассказ звучит так, как написан: замысел не меняет в нём ни слова.",
  "Your edited narration. ↻ Regenerate speaks it as written.": "Ваш исправленный текст. ↻ Пересоздать прочитает его как написано.",
- "Your library is made of the folders below. Add a folder to upload its photos; every photo format is accepted and videos are skipped. Deleting a folder removes its photos from the library only — the folder on your disk is never touched.": "Ваша библиотека состоит из папок ниже. Добавьте папку, чтобы загрузить её фотографии: принимается любой формат фотографий, видео пропускаются. Удаление папки убирает её фотографии только из библиотеки — папка на вашем диске не меняется.",
+ "Your library is made of the folders below. Add a folder to upload its photos and videos; every photo format and MP4, MOV and M4V videos are accepted. Deleting a folder removes its photos and videos from the library only — the folder on your disk is never touched.": "Ваша библиотека состоит из папок ниже. Добавьте папку, чтобы загрузить её фотографии и видео: принимается любой формат фотографий и видео MP4, MOV и M4V. Удаление папки убирает её фотографии и видео только из библиотеки — папка на вашем диске не меняется.",
  "another account's film": "фильм другого аккаунта",
  "another film": "другой фильм",
  "auto": "авто",
@@ -1045,5 +1045,16 @@
  "Open": "Открыть",
  "Login (optional)": "Логин (необязательно)",
  "Password (optional)": "Пароль (необязательно)",
- "with a login and password": "с логином и паролем"
+ "with a login and password": "с логином и паролем",
+ "stage\u0004video prepare": "подготовка видео",
+ "stage\u0004video_prepare": "подготовка видео",
+ "video, {length}": "видео, {length}",
+ "The video is still being prepared for playback.": "Видео ещё готовится к просмотру.",
+ "Video": "Видео",
+ "Length": "Длительность",
+ "Recorded": "Снято",
+ "Camera": "Камера",
+ "Size": "Размер",
+ "Cancel processing": "Отменить обработку",
+ "Videos in progress": "Видео в обработке"
 }

@@ -4,7 +4,8 @@ app's best-effort inline drain after an upload (`web.app`).
 The pass is split into two groups by dependency, so a failure of the heavy
 backend never blocks the light stage (§8, stages are independent):
 
-1. **GPU/inference-free** — thumbnails, EXIF place facets, folder deletions,
+1. **GPU/inference-free** — clip preparation (sampled frames and the browser copy,
+   ffmpeg only), thumbnails, EXIF place facets, folder deletions,
    photo removals, saved-voice deletions, perceptual hashes and near-duplicate
    groups (§6.1). These are what make an uploaded photo *appear in the library*
    (the grid shows photos with a `thumb_key`), so they must run even when the
@@ -42,13 +43,14 @@ from ingest.jobs import stage_counts
 from ingest.stacks import params_from, run_stacking, stacking_due
 from ingest.taxonomy import backfill_taxonomy, taxonomy_handler
 from ingest.thumbs import backfill_thumbnails
+from ingest.video import video_prepare_handler
 from ingest.worker import Preempted, drain, thumbnail_handler
 from models.catalog import face_model_for
 
 logger = logging.getLogger("ivms777.pipeline")
 
 
-def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
+def drain_pass(context, vocab, should_preempt=lambda: False, *, prepare_videos=True) -> None:
     """Run one drain pass over `context`'s library. Never raises for a backend
     outage: the embedder/inference stages are guarded so the GPU-free thumbnail
     stage always runs (see module docstring).
@@ -57,7 +59,10 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
     conveyor (plan 18): every embed/taxonomy/caption call goes through its
     scheduler over HTTP, so the pipeline itself takes no lease and needs no
     cross-process coordinator. `should_preempt` is retained as a soft cancel hook
-    for the worker; it defaults to no-op."""
+    for the worker; it defaults to no-op.
+
+    `prepare_videos=False` leaves clip preparation for the worker: a request that
+    drains inline must never hold itself open for a transcode (§8)."""
     settings = context.settings
     conn = context.conn
 
@@ -77,12 +82,17 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
         )
     # The saved-voice deletion outbox (D33). Never raises for one row (it logs it).
     process_all_voice_deletions(conn, context.voices)
-    drain(conn, {
+    handlers = {
         "thumbnail": thumbnail_handler(
             context.originals, context.derived,
             settings.thumb_grid_px, settings.thumb_detail_px,
         ),
-    })
+    }
+    if prepare_videos:
+        handlers["video_prepare"] = video_prepare_handler(
+            context.originals, context.derived, settings.thumb_detail_px,
+        )
+    drain(conn, handlers)
     backfill_phashes(conn, context.derived, settings.thumb_detail_px)
     # Near-duplicate groups never cross accounts (§6.1): each account is grouped alone.
     rule = DuplicateRule(
@@ -108,7 +118,7 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
             # actually selected, not the env override / profile default (§4.1).
             embedder, model_name = settings.build_embedder(conn)
             drain(conn, {
-                "embed": embed_handler(context.originals, embedder, model_name),
+                "embed": embed_handler(context.originals, embedder, model_name, context.derived),
                 "taxonomy": taxonomy_handler(context.derived, embedder, vocab),
             }, should_preempt=should_preempt)
         except Preempted:
