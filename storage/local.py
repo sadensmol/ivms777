@@ -34,6 +34,9 @@ class LocalStorage:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    def write_file(self, key: str, source: Path) -> None:
+        return None
+
     def delete(self, key: str) -> None:
         """Remove a stored object. A no-op if it is already gone, so a partial
         prior delete still converges (used by folder deletion, §3.2c)."""

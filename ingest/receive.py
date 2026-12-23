@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from PIL import Image, UnidentifiedImageError
 
@@ -30,6 +30,16 @@ class ReceiveResult:
     content_hash: str
     created: bool
     source_added: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReceiveFileParams:
+    owner_id: int
+    upload_id: int
+    rel_path: str
+    declared_hash: str
+    source: Path
+    mtime: float | None = None
 
 
 def _now() -> str:
@@ -173,3 +183,9 @@ def receive(
     return ReceiveResult(
         photo_id=photo_id, content_hash=digest, created=True, source_added=added
     )
+
+
+def receive_file(
+    conn: sqlite3.Connection, originals: Storage, params: ReceiveFileParams
+) -> ReceiveResult:
+    return ReceiveResult(0, "", False, False)
