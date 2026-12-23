@@ -8,7 +8,18 @@ from fastapi.testclient import TestClient
 
 from db.connection import connect, migrate
 from ingest.folders import enqueue_folder_deletion, process_folder_deletions
-from ingest.stacks import StackState, job_status, list_stacks, stack_membership
+from ingest.stacks import (
+    StackOutcome,
+    StackParams,
+    StackState,
+    job_status,
+    list_stacks,
+    request_cancel,
+    request_run,
+    run_stacking,
+    stack_membership,
+    stacking_due,
+)
 from storage.local import LocalStorage
 from tests.factories import add_upload
 from tests.stacks_qa.support import (
@@ -26,6 +37,7 @@ STACK_TABLES = {"stacks", "stack_photos", "stack_runs"}
 STACK_COLUMNS = {"stack_choice", "stack_choice_at"}
 RUN_DEADLINE_SECONDS = 10.0
 POLL_SECONDS = 0.05
+PARAMS = StackParams(min_cosine=0.92, max_gap_seconds=60.0)
 
 
 def _tables(conn) -> set[str]:
@@ -111,3 +123,33 @@ def test_deleting_a_folder_drops_a_stack_it_leaves_with_one_photo(conn, tmp_path
 
     assert [row["id"] for row in conn.execute("SELECT id FROM stacks")] == [kept]
     assert set(stack_membership(conn, OWNER)) == {4, 5}
+
+
+def _queued_run_over_a_changed_library(conn) -> None:
+    """A stored stack {1, 2}, a new look-alike photo 3, and "Find stacks again" queued."""
+    add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+    add_indexed_photo(conn, 2, vector=look_alike(0.97, 2), shot_at=shot(5))
+    assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+    add_indexed_photo(conn, 3, vector=look_alike(0.97, 3), shot_at=shot(10))
+    request_run(conn, OWNER)
+    assert job_status(conn, OWNER).state == StackState.QUEUED
+
+
+def test_cancel_of_a_queued_run_keeps_the_job_from_starting(conn):
+    _queued_run_over_a_changed_library(conn)
+
+    request_cancel(conn, OWNER)
+
+    assert not stacking_due(conn, OWNER, PARAMS)
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
+
+
+def test_a_run_started_after_a_queued_cancel_keeps_the_stored_stacks(conn):
+    _queued_run_over_a_changed_library(conn)
+    assert stacking_due(conn, OWNER, PARAMS)
+
+    request_cancel(conn, OWNER)
+    outcome = run_stacking(conn, OWNER, PARAMS)
+
+    assert outcome != StackOutcome.DONE
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}

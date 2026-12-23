@@ -1,7 +1,10 @@
 import sqlite3
+import uuid
 
-from db.settings import delete_setting
+from db.settings import delete_setting, get_setting, set_setting
 from embedding.vectors import from_blob, to_blob
+
+_REVISION_KEY = "image_vectors_revision"
 
 
 def write_vector(conn: sqlite3.Connection, photo_id: int, vector: list[float]) -> None:
@@ -13,6 +16,13 @@ def write_vector(conn: sqlite3.Connection, photo_id: int, vector: list[float]) -
     row = conn.execute("SELECT owner_id FROM photos WHERE id = ?", (photo_id,)).fetchone()
     if row is not None:
         delete_setting(conn, row["owner_id"], "duplicates_signature")
+        set_setting(conn, row["owner_id"], _REVISION_KEY, uuid.uuid4().hex)
+
+
+def vectors_revision(conn: sqlite3.Connection, owner_id: int) -> str | None:
+    """A token that changes on every image-vector write of the owner, so a caller notices
+    a re-embed without reading the vectors. None until the owner's first write."""
+    return get_setting(conn, owner_id, _REVISION_KEY)
 
 
 def read_vector(conn: sqlite3.Connection, photo_id: int) -> list[float] | None:
