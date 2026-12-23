@@ -191,6 +191,63 @@ def test_watch_rejects_invalid_arguments(tmp_path: Path, invalid: str) -> None:
     assert refused.value.code == 2
 
 
+@pytest.mark.parametrize("stage", ["start", "probe"])
+def test_watch_stops_on_an_answer_that_is_not_from_the_app(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, stage: str
+) -> None:
+    # Regression: a 200 answer that was not app JSON (wrong --url, captive portal) crashed the command.
+    root = tmp_path / "Pictures"
+    root.mkdir()
+    (root / "photo.jpg").write_bytes(jpeg_bytes())
+    before = source_snapshot(root)
+    requests = []
+
+    def portal(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if stage == "probe" and request.url.path == "/api/upload/start":
+            return httpx.Response(200, json={"upload_id": 1})
+        if stage == "probe" and request.url.path == "/api/upload/probe":
+            return httpx.Response(200, json=["not", "an", "answer"])
+        return httpx.Response(200, html="<html><body>Sign in to the network</body></html>")
+
+    client = httpx.Client(base_url=APP_URL, transport=httpx.MockTransport(portal))
+    with (
+        patch("httpx.Client", autospec=True, return_value=client),
+        patch("time.sleep", autospec=True, side_effect=[None, None, KeyboardInterrupt]),
+        caplog.at_level(logging.INFO),
+    ):
+        result = main(["watch", str(root), "--url", APP_URL])
+
+    assert result == 1
+    assert stage in caplog.text.lower()
+    assert not any(request.url.path == "/api/upload/file" for request in requests)
+    assert client.is_closed
+    assert source_snapshot(root) == before
+
+
+@pytest.mark.parametrize("nesting", ["outer-first", "inner-first", "symlinked-inner"])
+def test_watch_refuses_a_folder_inside_another(tmp_path: Path, nesting: str) -> None:
+    # Regression: nested roots shared per-path state, so a photo was sent after one scan.
+    outer = tmp_path / "Pictures"
+    inner = outer / "2024"
+    inner.mkdir(parents=True)
+    link = tmp_path / "recent"
+    link.symlink_to(inner, target_is_directory=True)
+    folders = {
+        "outer-first": [outer, inner],
+        "inner-first": [inner, outer],
+        "symlinked-inner": [outer, link],
+    }[nesting]
+
+    with (
+        patch("time.sleep", autospec=True, side_effect=KeyboardInterrupt),
+        pytest.raises(SystemExit) as refused,
+    ):
+        main(["watch", *map(str, folders), "--url", APP_URL])
+
+    assert refused.value.code == 2
+
+
 @pytest.mark.parametrize(
     "args",
     [pytest.param(["--help"], id="command"), pytest.param(["watch", "--help"], id="watch")],

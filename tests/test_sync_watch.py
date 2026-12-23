@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -461,6 +462,7 @@ def test_invalid_image_does_not_block_valid_photos_and_retries_after_change(
     [
         pytest.param("a-refused.jpg", id="probe-refused"),
         pytest.param(os.fsdecode(b"a-\xff.jpg"), id="undecodable-name"),
+        pytest.param("a-too-large.jpg", id="upload-413"),
     ],
 )
 def test_one_unsendable_path_does_not_block_other_photos(
@@ -469,7 +471,7 @@ def test_one_unsendable_path_does_not_block_other_photos(
     upload_transport: tuple[httpx.MockTransport, list[httpx.Request]],
     bad_name: str,
 ) -> None:
-    # Regression: a probe 422 for one path (rel_path over 1024 chars) or a non-UTF-8 name ended every pass.
+    # Regression: a probe 422, an upload 413 or a non-UTF-8 name for one path ended every pass.
     roots = [tmp_path / "Pictures", tmp_path / "Backup"]
     for root in roots:
         root.mkdir()
@@ -486,6 +488,8 @@ def test_one_unsendable_path_does_not_block_other_photos(
                 return httpx.Response(
                     422, json={"detail": [{"type": "string_too_long", "loc": ["rel_path"]}]}
                 )
+        if request.url.path == "/api/upload/file" and b"Pictures/a-too-large.jpg" in request.read():
+            return httpx.Response(413, text="Request Entity Too Large")
         return transport.handle_request(request)
 
     with httpx.Client(base_url=APP_URL, transport=httpx.MockTransport(refuse_one_path)) as client:
@@ -498,6 +502,79 @@ def test_one_unsendable_path_does_not_block_other_photos(
         row[0] for row in conn.execute("SELECT content_hash FROM photos")
     }
     assert [source_snapshot(root) for root in roots] == before
+
+
+def test_aliased_roots_count_as_one_folder(
+    tmp_path: Path,
+    server: TestClient,
+    upload_transport: tuple[httpx.MockTransport, list[httpx.Request]],
+) -> None:
+    # Regression: a root named through ".." or a symlink became a second root with a wrong label.
+    root = tmp_path / "Pictures"
+    (root / "year").mkdir(parents=True)
+    data = jpeg_bytes(color="red")
+    (root / "photo.jpg").write_bytes(data)
+    link = tmp_path / "link"
+    link.symlink_to(root, target_is_directory=True)
+    before = source_snapshot(root)
+    transport, requests = upload_transport
+
+    with httpx.Client(base_url=APP_URL, transport=transport) as client:
+        watcher = Watcher([root, root / "year" / "..", link], client)
+        for _ in range(3):
+            watcher.poll()
+
+    conn = server.app.state.context.conn
+    assert {
+        tuple(row)
+        for row in conn.execute(
+            "SELECT p.content_hash, s.rel_path FROM photos p JOIN photo_sources s ON s.photo_id = p.id"
+        )
+    } == {(sha(data), "Pictures/photo.jpg")}
+    assert {row[0] for row in conn.execute("SELECT root_label FROM uploads")} == {"Pictures"}
+    assert len([r for r in requests if r.url.path == "/api/upload/file"]) == 1
+    assert source_snapshot(root) == before
+
+
+def test_unreadable_folder_is_reported_and_uploads_once_readable(
+    tmp_path: Path,
+    server: TestClient,
+    upload_transport: tuple[httpx.MockTransport, list[httpx.Request]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Regression: a subfolder the user could not read was skipped without any report.
+    root = tmp_path / "Pictures"
+    locked = root / "locked"
+    locked.mkdir(parents=True)
+    (locked / "hidden.jpg").write_bytes(jpeg_bytes(color="blue"))
+    (root / "open.jpg").write_bytes(jpeg_bytes(color="red"))
+    transport, _ = upload_transport
+
+    locked.chmod(0)
+    try:
+        with (
+            httpx.Client(base_url=APP_URL, transport=transport) as client,
+            caplog.at_level(logging.WARNING, logger="ivms777_sync.watch"),
+        ):
+            watcher = Watcher([root], client)
+            watcher.poll()
+            watcher.poll()
+            reports = [
+                record
+                for record in caplog.records
+                if record.levelno >= logging.WARNING and str(locked) in record.getMessage()
+            ]
+            locked.chmod(0o755)
+            watcher.poll()
+            watcher.poll()
+    finally:
+        locked.chmod(0o755)
+
+    assert reports
+    conn = server.app.state.context.conn
+    assert {row[0] for row in conn.execute("SELECT content_hash FROM photos")} == {
+        sha(jpeg_bytes(color=color)) for color in ("red", "blue")
+    }
 
 
 @pytest.mark.parametrize("failure", ["timeout", "probe-503", "finish-503"])
