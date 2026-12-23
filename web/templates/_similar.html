@@ -12,7 +12,7 @@
        A loose thumbnail carries `:more` so prev/next pages the set the user can
        actually SEE, instead of stopping at the strict strip. Colon, not `+`: a `+`
        in a query string decodes to a space and breaks the lookup. #}
-    <a class="similar-item" href="/photo/{{ s.id }}?ctx=similar:{{ photo['id'] }}{% if loose %}:more{% endif %}"
+    <a class="similar-item" href="/photo/{{ s.id }}?ctx=similar:{{ photo['id'] }}{% if loose %}:more{% endif %}{% if map_return %}&{{ map_return }}{% endif %}"
        onclick="location.replace(this.href);return false;">
       <img src="/thumb/{{ s.id }}?size=detail" loading="lazy" alt="">
       <div class="similar-why">

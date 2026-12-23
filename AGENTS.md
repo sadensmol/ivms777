@@ -39,3 +39,9 @@ serves links while the main app, the worker and the models service are all down.
 
 - The first account (id 1) is the only administrator. Only it sees all accounts and grants tokens, on `/admin/accounts`.
 - A non-administrator spends one free token on each chat question and each film Prepare; with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
+
+## Map privacy and navigation
+
+- Serve map tiles, scripts, styles, fonts and icons from the app itself; never load third-party map resources while browsing.
+- Keep the map center, zoom, selected photo grid and its scroll when a photo leaf closes; follow [docs/design.md §13.1](docs/design.md).
+- Keep the Map view available on mac, jetson and cloud, with English and Russian interface text.

@@ -885,7 +885,7 @@ source of truth").
 flowchart TB
     subgraph machine["Your machine"]
         disk[("Photos on disk<br/>sources — the app never writes here")]
-        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>status.js: update notice banner"]
+        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>/map: GPS photos as clusters on the bundled world map (MapLibre + PMTiles, all files from /static/map)<br/>status.js: update notice banner"]
         sync["ivms777-sync CLI<br/>apply · undo · verify<br/>reads the downloaded plan document"]
     end
 
@@ -906,6 +906,7 @@ flowchart TB
     disk -.->|user selects| browser
     browser -->|"upload: probe hashes + send new bytes"| app
     browser -->|"read UI · SSE chat"| app
+    browser -->|"Map: GET /api/map/clusters · /api/map/photos (owner-scoped, no-store) · map files and world.pmtiles byte ranges from /static/map — never another host"| app
     browser -->|"login · session cookie"| app
     browser -->|"every 3 s: GET /api/status → update notice (§13)"| app
     notice["python -m web.notice · run by make run-jetson<br/>posts the planned update before the restart"] -->|"app scope row"| db
@@ -2685,7 +2686,8 @@ of the GPS, **never raw coordinates**. A bundled GeoNames dataset (`reverse_geoc
 resolves each point on the box, with no network, so one city is one album. Only
 photos carrying GPS appear. Coordinates are a technical detail, shown only on
 `/photo` (§13) and never in Organize — bare lat/long is not a place a person
-recognizes. The library also filters by place: the facets stage reverse-geocodes
+recognizes. The Map (§13) places each photo by its GPS position but shows no
+coordinate text either. The library also filters by place: the facets stage reverse-geocodes
 GPS into `place_city`/`place_country` facets (§6.2), shown as a "Place" group in
 the `/library` sidebar.
 
@@ -4419,8 +4421,42 @@ The app is a **persistent HTMX-boosted shell** — a fixed full-width nav with a
 resource bar (RAM/CPU always, GPU and board temperatures where readable), the ⚙
 **Settings** button and the **EN / RU** language switch right after it, over a
 single scrolling `<main>`
-that the six top-level links swap without re-rendering the nav. The routes:
+that the seven top-level links swap without re-rendering the nav. The routes:
 
+- **`/map`** — the owner's photos with GPS as clusters on a world map, the nav link
+  after Library. **Every map resource is a file of the app** (`web/static/map/`, its
+  versions, licenses and digests in `web/static/map/NOTICE.md`): the MapLibre GL renderer
+  and its worker, the PMTiles reader, the Protomaps `light` style layers, their glyphs
+  and sprites, and `world.pmtiles`, a world overview of tile zoom 0–5 (about 15 MB). The
+  browser reads that archive by byte ranges through `/static`; there is no tile server,
+  no API key and no download step, and the page loads nothing from another host. The
+  overview shows countries and large cities, not streets; the markers zoom on to 20 over
+  it. Map labels follow the UI language. The data comes from two private JSON routes
+  (`Cache-Control: no-store`), owner-scoped by the session, never by a parameter:
+  - `GET /api/map/clusters?zoom=&offset=&limit=` → `{"items": [{"cell", "lat", "lon",
+    "count"}], "excluded_count", "next_offset"}`. A **cell** is a 64-pixel square of the
+    512 × 2^zoom pixel Web Mercator world, keyed `zoom:x:y`; +180° longitude counts as
+    −180°, and latitude is clamped to the Mercator limit only to place a point, so a polar
+    photo sits in the edge row. A cluster sits at its members' projected centroid; one
+    photo is a cluster of one. Clusters come by column, then row. `excluded_count` is the
+    number of the owner's photos with no usable GPS: a missing, partial, non-numeric or
+    non-finite coordinate, or one outside ±90° / ±180° (0 is a position).
+  - `GET /api/map/photos?cell=&offset=&limit=` → `{"photo_ids", "next_offset"}`: the
+    owner's photos in that cell, newest capture first (`COALESCE(shot_at, created_at)
+    DESC, id DESC`). A valid cell with none of the owner's photos is an empty list.
+  - Every stored photo of the owner counts: duplicate members, stack members and photos
+    still waiting for their thumbnail too (a missing preview shows "Preview not ready
+    yet" in the grid). Nothing is stored; each answer is computed from the photo rows,
+    with no model call. Zoom 0–20, offset ≥ 0 and limit 1–500 (500 clusters, 100 photos by
+    default); anything else, and a malformed or out-of-range cell, answers 422 with a
+    translated `detail`.
+
+  The page asks for every cluster page of the current whole zoom before it draws them
+  and ignores the answer of an older zoom. A click on a cluster opens its photos as a
+  grid beside the map, in pages with **Load more**; it is the map's own state, not a new
+  level (§13.1). The page heads with the number of photos on the map and the number left
+  out for lack of GPS, and says so when the library is empty or no photo has GPS. A map
+  file that does not load shows a translated error and never falls back to a public server.
 - **`/login`, `/signup`** — the only pages open without a session (§3.2): a login and
   a password. They have no app nav. The nav of every other page shows the logged-in
   login name and a **Log out** button. While no account exists, `/signup` says that
@@ -4757,9 +4793,10 @@ submit on "no". No template writes a text — least of all a folder or person na
 into an inline `on…` handler, where a quote in it would run as code.
 
 **Per-route detail — the resource-bar internals, the full `/photo` panel, the feed
-player's controls, throughput readouts — is in [`docs/ui.md`](ui.md).** The nav order **Upload → Library → Chat →
+player's controls, throughput readouts — is in [`docs/ui.md`](ui.md).** The nav order **Upload → Library → Map → Chat →
 Organize → People → Voices** follows the workflow: bring photos in, browse, understand, then
-reorganize — Organize feeds stage 2. People and their voices are resources of their own,
+reorganize — Organize feeds stage 2. Map sits beside Library because it browses the same
+photos by place. People and their voices are resources of their own,
 so they sit last: People first, because a voice belongs to a person and the faces in
 the photos are named there.
 
@@ -4833,7 +4870,7 @@ The UI is **grids** and **leaves**. A *grid* is a browsable list — the library
 view (`/photo/{id}`). The rules below are absolute; every current and future
 drill-down follows them exactly.
 
-**The persistent shell does not touch this model.** Only the six top-level nav
+**The persistent shell does not touch this model.** Only the seven top-level nav
 links are HTMX-boosted (§13); every grid↔leaf move here is a plain `<a href>` full
 navigation, so the `history.back()` + bfcache behaviour rules 3–4 rely on is
 unchanged. Never boost a drill-down link — doing so would put htmx's history cache
@@ -4919,6 +4956,29 @@ in front of bfcache and break the `[grid, leaf]` invariant.
      library. This one grid is itself a leaf of `/people`, so its history is three
      deep (People → person → photo); every close still goes up one level and no photo
      is ever replayed, because every move at the photo level still replaces.
+   - `ctx=map:<cell>` → the grid is the **selected cluster of the Map** (§13): the leaf
+     pages within the owner's photos of that cell in the grid's order, titled "Map" with
+     `N / M`. The map's place travels beside it — `map_lat`, `map_lon`, `map_zoom`,
+     `map_cell`, `map_scroll` — and close returns to `/map` with exactly those values. A
+     camera value that is missing, non-finite or out of range becomes the world view
+     (0, 0, zoom 0), and a bad cell or a negative scroll is dropped, so the return target
+     is always a safe map URL. A photo no longer in that cell (or a malformed cell) falls
+     back to the library, and no `ctx` or map value is carried on its links. The Map and
+     its selected grid are one layer: panning, zooming, choosing a cluster, closing its
+     grid and scrolling it replace the URL (`replaceState`), never push; a thumbnail is a
+     plain link (the one push), carrying the current place. Close and Esc run
+     `history.back()` only when the tab marked the leaf as opened from `/map` — set at
+     mount when `document.referrer` is this origin's `/map`, kept in session storage while
+     the leaf replaces itself (paging, a similar or duplicates detour) and dropped on a
+     cold open — and the tab has an entry to go back to (`history.length > 1`; a tile
+     opened in a new tab carries the referrer but has none). Else close and Esc run
+     `location.replace` of the full map URL, so they never do nothing. The mark alone
+     decides that the entry below is the map; `history.length` only rules out a tab with
+     nothing below. A
+     similar or duplicates detour from a map leaf carries the same map values, so its
+     first close returns to the origin photo inside the cluster and the next to the map.
+     A map rebuilt from a cold link restores the camera, reloads the selected grid page by
+     page until its scroll position exists, and scrolls there.
    - `ctx=chat` → the grid is the **conversation**; close returns to `/chat`. A
      cited thumbnail carries this ctx, and it pages within the photos the current
      chat session cited (its evidence set), never the wider library.

@@ -14,7 +14,7 @@
      switch in another tab moves to the current one (StalePageLanguage, §13.2). #}
   <body hx-headers='{"X-UI-Language": "{{ ui_language }}"}'>
     <div id="update-notice" class="update-notice" hidden></div>
-    {# The persistent app shell: only the six nav links are HTMX-boosted, and they
+    {# The persistent app shell: only the seven nav links are HTMX-boosted, and they
        swap ONLY <main>. So <nav> — and the live resource bar's polling — stay in the
        DOM across top-level navigation; the menu never re-renders and the resbar never
        blanks. Boost is scoped to these links on purpose: photo/grid drill-downs are
@@ -22,6 +22,7 @@
     <nav class="nav" hx-boost="true" hx-target="main" hx-select="main" hx-swap="outerHTML show:window:top">
       <a href="/upload">{{ t("Upload") }}</a>
       <a href="/library">{{ t("Library") }}</a>
+      <a href="/map">{{ t("Map") }}</a>
       <a href="/chat">{{ t("Chat") }}</a>
       <a href="/organize">{{ t("Organize") }}</a>
       <a href="/people">{{ t("People") }}</a>
@@ -40,7 +41,7 @@
           <button type="submit">{{ t("Log out") }}</button>
         </form>
       {% endif %}
-      {# Settings is an OVERLAY, not a seventh nav destination: a <button>, never an
+      {# Settings is an OVERLAY, not an eighth nav destination: a <button>, never an
          <a href>, so it pushes no history entry and changes no URL (§13.1).
          hx-select is INHERITED from the nav, and the popup fragment carries no
          <main> — without the unset htmx filters the response to nothing and the
