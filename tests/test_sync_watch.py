@@ -456,6 +456,50 @@ def test_invalid_image_does_not_block_valid_photos_and_retries_after_change(
     assert len([r for r in requests if r.url.path == "/api/upload/file"]) == 3
 
 
+@pytest.mark.parametrize(
+    "bad_name",
+    [
+        pytest.param("a-refused.jpg", id="probe-refused"),
+        pytest.param(os.fsdecode(b"a-\xff.jpg"), id="undecodable-name"),
+    ],
+)
+def test_one_unsendable_path_does_not_block_other_photos(
+    tmp_path: Path,
+    server: TestClient,
+    upload_transport: tuple[httpx.MockTransport, list[httpx.Request]],
+    bad_name: str,
+) -> None:
+    # Regression: a probe 422 for one path (rel_path over 1024 chars) or a non-UTF-8 name ended every pass.
+    roots = [tmp_path / "Pictures", tmp_path / "Backup"]
+    for root in roots:
+        root.mkdir()
+    (roots[0] / bad_name).write_bytes(jpeg_bytes(color="green"))
+    (roots[0] / "z-valid.jpg").write_bytes(jpeg_bytes(color="red"))
+    (roots[1] / "valid.jpg").write_bytes(jpeg_bytes(color="blue"))
+    before = [source_snapshot(root) for root in roots]
+    transport, _ = upload_transport
+
+    def refuse_one_path(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/upload/probe":
+            files = json.loads(request.read())["files"]
+            if [item["rel_path"] for item in files] == ["Pictures/a-refused.jpg"]:
+                return httpx.Response(
+                    422, json={"detail": [{"type": "string_too_long", "loc": ["rel_path"]}]}
+                )
+        return transport.handle_request(request)
+
+    with httpx.Client(base_url=APP_URL, transport=httpx.MockTransport(refuse_one_path)) as client:
+        watcher = Watcher(roots, client)
+        for _ in range(4):
+            watcher.poll()
+
+    conn = server.app.state.context.conn
+    assert {sha(jpeg_bytes(color=color)) for color in ("red", "blue")} <= {
+        row[0] for row in conn.execute("SELECT content_hash FROM photos")
+    }
+    assert [source_snapshot(root) for root in roots] == before
+
+
 @pytest.mark.parametrize("failure", ["timeout", "probe-503", "finish-503"])
 def test_temporary_outage_recovers_pending_work_and_preserves_sources(
     tmp_path: Path,
