@@ -1,3 +1,4 @@
+import struct
 import threading
 
 import pytest
@@ -392,6 +393,38 @@ def test_receive_file_refuses_a_concat_script_named_like_a_clip(conn, originals,
         receive_file(conn, originals, ReceiveFileParams(
             owner_id=1, upload_id=upload_id, rel_path="Trip/clip.mov",
             declared_hash=sha(script.read_bytes()), source=script,
+        ))
+
+    assert not isinstance(refused.value, HashMismatchError)
+    assert conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 0
+    assert _stored_files(originals) == []
+
+
+DECLARED_SECONDS_PER_FRAME = 200_000
+
+
+def _clip_declaring_weeks_of_video(path):
+    data = bytearray(make_clip(path, ("red", "blue"), 2.0).read_bytes())
+    frames = struct.unpack_from(">I", data, data.find(b"stts") + 12)[0]
+    total = frames * DECLARED_SECONDS_PER_FRAME
+    struct.pack_into(">II", data, data.find(b"mvhd") + 16, 1, total)
+    struct.pack_into(">I", data, data.find(b"tkhd") + 24, total)
+    struct.pack_into(">II", data, data.find(b"mdhd") + 16, 1, total)
+    struct.pack_into(">I", data, data.find(b"stts") + 16, DECLARED_SECONDS_PER_FRAME)
+    struct.pack_into(">I", data, data.find(b"elst") + 12, total)
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_receive_file_refuses_a_clip_that_declares_weeks_of_video(conn, originals, tmp_path):
+    # S3: a declared duration had no absolute cap, so its transcode deadline had none.
+    clip = _clip_declaring_weeks_of_video(tmp_path / "src" / "clip.mp4")
+    upload_id = add_upload(conn)
+
+    with pytest.raises(ValueError) as refused:
+        receive_file(conn, originals, ReceiveFileParams(
+            owner_id=1, upload_id=upload_id, rel_path="Trip/clip.mp4",
+            declared_hash=sha(clip.read_bytes()), source=clip,
         ))
 
     assert not isinstance(refused.value, HashMismatchError)
