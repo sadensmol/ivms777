@@ -14,6 +14,15 @@ STAGES: tuple[str, ...] = (
 VIDEO_STAGES: tuple[str, ...] = tuple(stage for stage in STAGES if stage != "faces")
 IMAGE_STAGES: tuple[str, ...] = tuple(stage for stage in STAGES if stage != "video_prepare")
 MAX_ATTEMPTS = 3
+# What each later clip stage reads (design §8). A clip stage whose input stage failed
+# for good can never run, so it fails too instead of waiting forever.
+CLIP_STAGE_INPUTS: dict[str, tuple[str, ...]] = {
+    "thumbnail": ("video_prepare",),
+    "embed": ("video_prepare",),
+    "taxonomy": ("embed", "thumbnail"),
+    "caption": ("video_prepare",),
+    "caption_embed": ("caption",),
+}
 # A cancelled job (design §8) stays out of every count here: it is not work left to do,
 # and only an explicit reprocess makes it pending again.
 STATUSES = ("pending", "running", "done", "failed")
@@ -103,6 +112,45 @@ def fail_for_good(conn: sqlite3.Connection, photo_id: int, stage: str, error: st
         " WHERE photo_id = ? AND stage = ? AND status != 'cancelled'",
         (error, _now(), photo_id, stage),
     )
+
+
+def runnable_count(conn: sqlite3.Connection, stage: str) -> int:
+    """Pending jobs of `stage` that can run now: a clip's job counts only once the
+    clip is prepared. A clip still waiting for `video_prepare` must not make a pass
+    load models for work that would only wait again (design §8)."""
+    return conn.execute(
+        "SELECT count(*) FROM jobs j JOIN photos p ON p.id = j.photo_id"
+        " WHERE j.stage = ? AND j.status = 'pending' AND (p.media_type != 'video'"
+        "   OR EXISTS (SELECT 1 FROM jobs v WHERE v.photo_id = j.photo_id"
+        "              AND v.stage = 'video_prepare' AND v.status = 'done'))",
+        (stage,),
+    ).fetchone()[0]
+
+
+def fail_blocked_clip_stages(conn: sqlite3.Connection) -> int:
+    """Fail every waiting clip stage whose input stage failed for good (design §8).
+
+    A failed `video_prepare` leaves no frames, so the clip's later stages would wait
+    forever: always pending, never resumable, and keeping the model stages busy for
+    nothing. Failing them makes the clip stopped, so Resume is offered. Repeats until
+    no stage changes, so a failure flows down the whole chain. Returns how many
+    stages failed."""
+    total = 0
+    while True:
+        changed = 0
+        for stage, inputs in CLIP_STAGE_INPUTS.items():
+            placeholders = ", ".join("?" for _ in inputs)
+            changed += conn.execute(
+                "UPDATE jobs SET status = 'failed', error = ?, updated_at = ?"
+                " WHERE stage = ? AND status = 'pending' AND photo_id IN ("
+                "   SELECT j.photo_id FROM jobs j JOIN photos p ON p.id = j.photo_id"
+                f"  WHERE p.media_type = 'video' AND j.status = 'failed'"
+                f"  AND j.stage IN ({placeholders}))",
+                (f"{stage} needs {' and '.join(inputs)}, which failed", _now(), stage, *inputs),
+            ).rowcount
+        total += changed
+        if changed == 0:
+            return total
 
 
 def reprocess(

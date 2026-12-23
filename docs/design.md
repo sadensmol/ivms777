@@ -1897,7 +1897,10 @@ The design decisions that matter:
   writes the clip's caption as the frames' captions in time order (`m:ss caption`
   per line), with the poster's title and description. A stage that needs frames
   that do not exist yet (`thumbnail`, `embed`, `taxonomy`, `caption`) waits with no
-  attempt counted. A request that drains
+  attempt counted. When the stage it reads fails for good (`video_prepare` for
+  thumbnail, embed and caption; embed or thumbnail for taxonomy; caption for
+  caption_embed), the waiting stage fails too, so no clip waits forever and the
+  stopped clip is offered Resume. A request that drains
   inline (upload finish) never prepares a clip; the worker does. Clips never reach
   the face stage, perceptual hashing, near-duplicate stacks or the memory pools.
 - **A long clip can be cancelled.** `POST /photo/{id}/processing/cancel` marks every

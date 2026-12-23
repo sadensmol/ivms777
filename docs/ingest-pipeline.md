@@ -41,6 +41,12 @@ by stage. Killing the container and restarting resumes exactly where it stopped.
    A pass drains `thumbnail` first, then prepares clips and starts none after 60 s
    (`CLIP_PREPARE_BUDGET_S`; the clip running then finishes), then drains `thumbnail`
    again for the new posters.
+   After these drains, `fail_blocked_clip_stages` fails each pending clip stage whose
+   input stage failed for good (`jobs.CLIP_STAGE_INPUTS`), down the whole chain, so a
+   clip whose preparation failed ends `failed` with Resume and no stage left pending.
+   The SigLIP group runs only for `embed` or `taxonomy` jobs that can run now
+   (`jobs.runnable_count`): a clip not yet prepared never makes a pass build the
+   embedder and embed the vocabulary.
 2. **thumbnail** — two sizes (320 px grid, 1600 px detail) written to storage. HEIC
    via `pillow-heif`. A clip's thumbnails are cut from its poster, sample 0; until
    it exists the job waits with no attempt counted.

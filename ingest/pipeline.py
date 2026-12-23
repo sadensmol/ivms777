@@ -39,7 +39,7 @@ from ingest.faces import (
 )
 from ingest.facets import backfill_place_facets
 from ingest.folders import process_folder_deletions, process_photo_removals
-from ingest.jobs import stage_counts
+from ingest.jobs import fail_blocked_clip_stages, runnable_count, stage_counts
 from ingest.stacks import params_from, run_stacking, stacking_due
 from ingest.taxonomy import backfill_taxonomy, taxonomy_handler
 from ingest.thumbs import backfill_thumbnails
@@ -104,6 +104,8 @@ def drain_pass(context, vocab, should_preempt=lambda: False, *, prepare_videos=T
             ),
         }, budget_s=CLIP_PREPARE_BUDGET_S)
         drain(conn, thumbnails)  # the clip just prepared shows its poster at once
+    # A clip stage whose input failed for good fails too: it never waits forever (§8).
+    fail_blocked_clip_stages(conn)
     backfill_phashes(conn, context.derived, settings.thumb_detail_px)
     # Near-duplicate groups never cross accounts (§6.1): each account is grouped alone.
     rule = DuplicateRule(
@@ -123,7 +125,9 @@ def drain_pass(context, vocab, should_preempt=lambda: False, *, prepare_videos=T
     # Naming a model costs no model: repairing the legacy stamps must happen on a
     # pass that has no embed work left, so it is here and not inside the branch.
     relabel_legacy_embeds(conn, settings.embed_model_key(conn))
-    if stage_counts(conn, "embed")["pending"] or stage_counts(conn, "taxonomy")["pending"]:
+    # A clip that is not prepared yet has nothing to embed or tag: it never makes a pass
+    # build the embedder, whose taxonomy handler embeds the whole vocabulary (§8).
+    if runnable_count(conn, "embed") or runnable_count(conn, "taxonomy"):
         try:
             # `conn` so the stamped `embedding_model` names the model the user
             # actually selected, not the env override / profile default (§4.1).
