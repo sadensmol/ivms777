@@ -7,6 +7,7 @@ import math
 from fastapi.testclient import TestClient
 
 from db.connection import connect
+from embedding.store import write_vector
 from ingest.stacks import (
     StackOutcome,
     StackParams,
@@ -206,3 +207,56 @@ def test_a_bridge_photo_removed_while_a_run_compares_splits_the_burst(settings, 
         run_stacking(conn, OWNER, PARAMS)
     assert list_stacks(conn, OWNER) == []
     assert conn.execute("SELECT count(*) AS n FROM photos").fetchone()["n"] == 3
+
+
+def _vector_reads_while(conn, action) -> list[str]:
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        action()
+    finally:
+        conn.set_trace_callback(None)
+    return [statement for statement in statements if "photo_vec" in statement]
+
+
+def _reindexed_library(conn) -> None:
+    for photo_id in (1, 2):
+        add_indexed_photo(conn, photo_id, vector=unit_vector(0), shot_at=shot(5 * photo_id))
+    assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+    write_vector(conn, 2, look_alike(0.97, 2))
+
+
+def test_the_due_check_reads_no_image_vector(conn):
+    _reindexed_library(conn)
+    due: list[bool] = []
+
+    reads = _vector_reads_while(conn, lambda: due.append(stacking_due(conn, OWNER, PARAMS)))
+
+    assert due == [True]
+    assert reads == []
+
+
+def test_cancel_reads_no_image_vector(conn):
+    _reindexed_library(conn)
+    request_run(conn, OWNER)
+
+    reads = _vector_reads_while(conn, lambda: request_cancel(conn, OWNER))
+
+    assert reads == []
+    assert not stacking_due(conn, OWNER, PARAMS)
+
+
+def test_saving_stacks_reads_no_image_vector_while_it_holds_the_write_lock(conn):
+    _reindexed_library(conn)
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        outcome = run_stacking(conn, OWNER, PARAMS)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert outcome == StackOutcome.DONE
+    begin = statements.index("BEGIN IMMEDIATE")
+    end = next(index for index in range(begin, len(statements))
+               if statements[index] in ("COMMIT", "ROLLBACK"))
+    assert [s for s in statements[begin:end] if "photo_vec" in s] == []
