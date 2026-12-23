@@ -451,7 +451,9 @@ re-processing the library when a better model arrives.
 body to a temporary file in the data folder in 1 MB chunks, hashes it in chunks,
 and checks with the bundled ffmpeg (`imageio-ffmpeg`) that it holds a decodable
 video stream; a truncated, unreadable or audio-only file is refused (415) and leaves
-no item and no stored file. Only then is it copied, in chunks, under its content
+no item and no stored file. Every ffmpeg call that reads an upload forces the
+QuickTime/MP4 demuxer and the local-file protocol, so a playlist or concat script
+named like a clip never makes ffmpeg open another file or a URL. Only then is it copied, in chunks, under its content
 key (`Storage.write_file`, a temporary name renamed into place). Bytes already held
 by any account keep their existing key, whatever the suffix. The row is written in
 one short write transaction, which also finds a copy of the same bytes that arrived
@@ -1875,7 +1877,9 @@ The design decisions that matter:
   most the detail-thumbnail edge, then makes the browser copy — H.264 + AAC (when the
   clip has sound) in a fast-start MP4, upright, at most 1280 px on its longer edge
   and 30 fps, never upscaled, with the source metadata dropped. ffmpeg uses two
-  threads, writes to temporary files and publishes each file whole under
+  threads and the browser copy has a wall-clock deadline (at least 10 minutes, 20 s
+  per clip second) that kills a stalled ffmpeg and publishes no copy; ffmpeg
+  writes to temporary files and publishes each file whole under
   `video/<hash>/` in derived storage; decoded frames and encoded video never pass
   through Python. Its progress feeds `jobs.progress`. The first frame is the poster:
   `thumbnail` cuts the grid and detail thumbnails from it. `embed` sends the frames

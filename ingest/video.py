@@ -13,6 +13,8 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -133,6 +135,17 @@ def _ffmpeg() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
+def _input(source: Path) -> list[str]:
+    """The input arguments of every ffmpeg call that reads an upload.
+
+    The uploaded bytes are untrusted, so ffmpeg never guesses what they are: the
+    QuickTime/MP4 demuxer is forced and only the local-file protocol is allowed. A
+    guessed demuxer could read a playlist or a concat script, which opens other local
+    files or URLs and turns an upload into a read of the server's disk.
+    """
+    return ["-protocol_whitelist", "file", "-f", "mov", "-i", f"file:{source}"]
+
+
 def _container_metadata(report: str) -> dict[str, str]:
     """The container-level `Metadata:` block of `ffmpeg -i`, before the first stream."""
     raw: dict[str, str] = {}
@@ -185,7 +198,7 @@ def _rotation(report: str) -> int:
 def probe_video(source: Path) -> VideoMetadata:
     """Duration, size, rotation, capture date and camera of a clip on disk."""
     report = subprocess.run(
-        [_ffmpeg(), "-hide_banner", "-nostdin", "-i", str(source)],
+        [_ffmpeg(), "-hide_banner", "-nostdin", *_input(source)],
         capture_output=True, text=True, errors="replace", timeout=PROBE_TIMEOUT_S,
         check=False,
     ).stderr
@@ -216,7 +229,7 @@ def check_decodable(source: Path, metadata: VideoMetadata) -> None:
         raise UnreadableVideoError(f"{source.name}: no duration or size")
     result = subprocess.run(
         [_ffmpeg(), "-v", "error", "-nostdin", "-xerror", "-threads", str(FFMPEG_THREADS),
-         "-i", str(source), "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
+         *_input(source), "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
         capture_output=True, text=True, errors="replace", timeout=FRAME_TIMEOUT_S,
         check=False,
     )
@@ -232,7 +245,7 @@ def _fit(edge: int) -> str:
 def _sample(source: Path, at_seconds: float, edge: int, target: Path) -> None:
     subprocess.run(
         [_ffmpeg(), "-v", "error", "-nostdin", "-y", "-threads", str(FFMPEG_THREADS),
-         "-ss", f"{at_seconds:.3f}", "-i", str(source), "-map", "0:v:0",
+         "-ss", f"{at_seconds:.3f}", *_input(source), "-map", "0:v:0",
          "-frames:v", "1", "-vf", _fit(edge), "-q:v", "3", "-f", "image2", str(target)],
         capture_output=True, timeout=FRAME_TIMEOUT_S, check=True,
     )
@@ -246,7 +259,7 @@ def _transcode(params: PrepareParams, target: Path, on_progress: Callable[[float
     seconds = params.metadata.seconds
     command = [
         _ffmpeg(), "-v", "error", "-nostdin", "-y", "-threads", str(FFMPEG_THREADS),
-        "-i", str(params.source), "-map", "0:v:0", "-map", "0:a:0?",
+        *_input(params.source), "-map", "0:v:0", "-map", "0:a:0?",
         "-map_metadata", "-1", "-map_chapters", "-1",
         "-vf", _fit(PLAYBACK_MAX_EDGE), "-fpsmax", str(PLAYBACK_MAX_FPS),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
@@ -254,11 +267,23 @@ def _transcode(params: PrepareParams, target: Path, on_progress: Callable[[float
         "-progress", "pipe:1", "-nostats", "-f", "mp4", str(target),
     ]
     timeout = max(TRANSCODE_MIN_TIMEOUT_S, seconds * TRANSCODE_SECONDS_PER_CLIP_SECOND)
+    deadline = time.monotonic() + timeout
     with subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
     ) as process:
         if process.stdout is None:
             raise RuntimeError("ffmpeg gave no progress pipe")
+        # The deadline covers the whole run, the progress read included: a stalled
+        # ffmpeg writes no line, so a check inside the loop would never run.
+        expired = threading.Event()
+
+        def stop_at_deadline() -> None:
+            expired.set()
+            process.kill()
+
+        timer = threading.Timer(timeout, stop_at_deadline)
+        timer.daemon = True
+        timer.start()
         try:
             for line in process.stdout:
                 if params.should_stop():
@@ -267,10 +292,14 @@ def _transcode(params: PrepareParams, target: Path, on_progress: Callable[[float
                 match = _OUT_TIME_US.match(line.strip())
                 if match is not None and seconds > 0:
                     on_progress(min(1.0, int(match.group(1)) / 1_000_000 / seconds))
-            process.wait(timeout=timeout)
+            process.wait(timeout=max(0.0, deadline - time.monotonic()))
         except BaseException:
             process.kill()
             raise
+        finally:
+            timer.cancel()
+    if expired.is_set():
+        raise TimeoutError(f"{params.source.name}: transcode passed its {timeout:.0f} s deadline")
     if process.returncode != 0:
         raise RuntimeError(f"{params.source.name}: transcode failed ({process.returncode})")
 
