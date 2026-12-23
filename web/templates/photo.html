@@ -187,7 +187,8 @@
   // A map leaf goes back only when the map grid is the entry below it: the tab marks
   // that at mount when the referrer is this app's /map, keeps the mark while the leaf
   // replaces itself (paging, a similar or duplicates detour), and drops it on a cold
-  // open. Otherwise close replaces the leaf with the full map URL (§13.1).
+  // open. A tile opened in a new tab carries the mark but has nothing to go back to.
+  // Otherwise close replaces the leaf with the full map URL (§13.1).
   var ivmsMapLeaf = {{ map_leaf|tojson }};
   var ivmsFromMap = false;
   if (ivmsMapLeaf || {{ (map_return != "")|tojson }}) {
@@ -205,7 +206,7 @@
   function ivmsClose(e) {
     if (e) e.preventDefault();
     if (ivmsCloseReplaces) location.replace(ivmsOrigin);
-    else if (ivmsMapLeaf && ivmsFromMap) history.back();
+    else if (ivmsMapLeaf && ivmsFromMap && history.length > 1) history.back();
     else if (ivmsMapLeaf) location.replace(ivmsOrigin);
     else if (history.length > 1) history.back();
     else window.location.href = ivmsOrigin;

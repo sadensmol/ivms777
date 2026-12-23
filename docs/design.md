@@ -4900,7 +4900,11 @@ in front of bfcache and break the `[grid, leaf]` invariant.
      `history.back()` only when the tab marked the leaf as opened from `/map` — set at
      mount when `document.referrer` is this origin's `/map`, kept in session storage while
      the leaf replaces itself (paging, a similar or duplicates detour) and dropped on a
-     cold open — else `location.replace` of the full map URL; never `history.length`. A
+     cold open — and the tab has an entry to go back to (`history.length > 1`; a tile
+     opened in a new tab carries the referrer but has none). Else close and Esc run
+     `location.replace` of the full map URL, so they never do nothing. The mark alone
+     decides that the entry below is the map; `history.length` only rules out a tab with
+     nothing below. A
      similar or duplicates detour from a map leaf carries the same map values, so its
      first close returns to the origin photo inside the cluster and the next to the map.
      A map rebuilt from a cold link restores the camera, reloads the selected grid page by
