@@ -8,6 +8,9 @@ Stage 1 learns what the photos are. Stage 2 acts on it, on the machine that hold
 them. The whole contract between the two is one JSON document you download from
 Organize.
 
+The same CLI also has one stage-1 command, `watch`, which uploads new photos
+(*Watch: upload new photos* below). It only reads your folders.
+
 ## The organizer is the layout
 
 There is no layout picker and no `Layout` protocol. The principle selected in
@@ -111,7 +114,41 @@ to one folder. The plan resolves the clash and the app keeps its overlap:
 `_unsorted/` is also where every other organizer puts what it cannot place: a photo
 with no capture date, no camera, or no GPS.
 
-## The CLI
+## Watch: upload new photos
+
+```
+ivms777-sync watch <folder> [<folder> ...] --url http://<app>:8000 [--login <account>]
+```
+
+`watch` uploads every photo in the folders that the app does not hold yet, then
+keeps checking every 2 seconds for new ones, until Ctrl-C (exit 130). It uses the
+browser's upload steps (design §3.2b): hash locally, probe each path, send only the
+bytes the app asks for.
+
+- **Which files.** Files in the folders and in all their subfolders whose names
+  match the browser's still-image list (JPEG, PNG, GIF, BMP, WebP, TIFF, HEIC/HEIF,
+  AVIF, JPEG XL and camera RAW). Videos and other files are skipped. Symlinks are
+  not followed.
+- **Only finished files.** A photo is sent only after two scans in a row see the same
+  size and modification time. A file that changes while it is hashed or sent waits for
+  the next scan.
+- **Restart.** Nothing is stored on your machine. After a restart the command hashes
+  the folders again and the app's probe answer decides what is still missing, so only
+  the missing photos are sent.
+- **Failures.** When the app is down or slow, the pending photos wait for the next
+  scan; the command keeps running. A file the app cannot open is skipped until it
+  changes.
+- **Login.** On an app with accounts (§3.2), `--login` names the account and the
+  password is asked for without echo. Without `--login`, the command asks for both
+  when the app first asks to log in. Nothing is saved. A wrong password, an ended
+  session or a refusal stops the command with exit 1.
+
+Install and run it from a checkout with `uv sync`, then
+`uv run ivms777-sync watch ~/Pictures --url http://<app>:8000`.
+
+## Stage-2 commands
+
+The commands below are the stage-2 contract; they are not shipped yet.
 
 ```
 ivms777-sync apply  ivms777-plan.json [--root .] [--allow-incomplete] [--yes]
@@ -175,3 +212,5 @@ The tool moves other people's photographs, so its defaults are paranoid.
   being processed (§8); `apply` stops unless `--allow-incomplete` is passed.
 - **The source folder is never read by the app.** Only this CLI, on your machine,
   ever touches it (§3.2b).
+- **`watch` never writes into the folders.** It creates, changes, moves, renames and
+  deletes nothing there — no journal, cache or `.ivms777-sync/` folder.

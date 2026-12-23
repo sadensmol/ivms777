@@ -202,6 +202,22 @@ export CLOUDFLARED_COMMAND='tunnel --no-autoupdate --metrics 0.0.0.0:20250 run'
 docker compose -f compose.yaml -f compose.cloud.yaml up --build -d
 ```
 
+## Upload new photos automatically
+
+`ivms777-sync watch` runs on the computer that holds the photos. It uploads every
+photo the app does not have yet, then keeps uploading new ones as they appear —
+for example a phone folder that the phone vendor's app syncs to this computer.
+
+```bash
+uv sync
+uv run ivms777-sync watch ~/Pictures ~/Phone --url http://<app>:8000 --login <account>
+```
+
+It only reads the folders and never changes them. It asks for the password when the
+app has accounts, checks for new photos every 2 seconds, and stops on Ctrl-C. After a
+restart it sends only the photos that are still missing. Details:
+[`docs/sync-cli.md`](docs/sync-cli.md).
+
 ## Run on a Jetson Orin Nano (8 GB)
 
 Fully containerised — the NVIDIA container runtime hands the Orin iGPU to

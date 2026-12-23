@@ -117,10 +117,10 @@ vocab.yaml                                                    (plan 04)
 scripts/               # voice_*: manual checks against the user's running stack
   voice_check.py       # voice copy of one clip: fresh vs restored conditioning, blind pairs
   voice_bake_check.py  # bake one saved voice into a LoRA adapter and judge it blind
-ivms777_sync/          # stage 2 — separate package, separate entry point (plan 22)
-  cli.py               # apply | undo | verify
-  plan.py              # read + validate the downloaded plan document
-  scan.py / match.py / apply.py / journal.py / client.py
+ivms777_sync/          # the source-side CLI — separate package, entry point ivms777-sync
+  cli.py               # argument parsing, login, exit codes; ships `watch` today
+  watch.py             # Watcher: scan folders, hash stable photos, probe + upload (design §3.2b)
+                       # planned for stage 2 (plan 22): plan.py, apply.py, journal.py — apply | undo | verify
 compose.yaml           # jetson/cloud only — mac is host-native (design §3.1)
 compose.jetson.yaml    # profile overrides
 compose.cloud.yaml
