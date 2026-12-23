@@ -69,3 +69,17 @@ def test_a_gone_memory_link_leaves_the_similar_strip_whole(client):
 
     assert 'href="/photo/2?ctx=similar:1"' in body
     assert 'href="/photo/4?ctx=similar:1"' in body
+
+
+@pytest.mark.parametrize("kind", ["stack", "similar", "duplicates"])
+def test_a_ctx_id_past_the_sqlite_integer_range_falls_back_like_an_unknown_id(client, kind):
+    # An id past SQLite's 64-bit integer raised OverflowError, so the photo page answered 500.
+    lenient = TestClient(client.app, raise_server_exceptions=False)
+
+    for huge_id in ("9" * 40, str(2**63)):
+        response = lenient.get(f"/photo/2?ctx={kind}:{huge_id}&{FILTER}")
+
+        assert response.status_code == 200, (huge_id, response.status_code)
+        assert "In</span> <strong>Library</strong>" in response.text, huge_id
+        assert _close_href(response.text) == f"/library?{FILTER}", huge_id
+        assert f"ctx={kind}" not in response.text, huge_id
