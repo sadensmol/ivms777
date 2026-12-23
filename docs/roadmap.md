@@ -28,7 +28,9 @@ the disk matters more than chat does.
 
 ## Future work
 
-- Authentication, signup, and per-user quotas for public access (v02).
+- Authentication, signup, and per-user quotas for public access (v02). **Accounts
+  (plan 30) and free tokens with an administrator (plan 39) are done**; paid tokens
+  and signup control stay future work.
 - **Face detection and person clustering (done, plan 27).** The `faces` stage finds
   the faces of each photo with InsightFace `buffalo_l` in the models service, groups
   them by nearest group mean, and the owner names each group as a person (design §4.1,

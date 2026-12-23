@@ -30,9 +30,9 @@ API.
 
 ## 2. Non-goals (v1)
 
-- Per-user quotas, an admin role, password change or reset, account deletion and
-  login rate limits (§3.2), and a rate limit on a share link's password form
-  (§11.4). HTTPS for the app (it stays on plain HTTP on the LAN, §3.2b); only the
+- Password change or reset, account deletion, promoting a second administrator,
+  paid tokens and login rate limits (§3.2), and a rate limit on a share link's password
+  form (§11.4). HTTPS for the app (it stays on plain HTTP on the LAN, §3.2b); only the
   player of share links is reached over HTTPS, through the Cloudflare tunnel (§11.4).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
@@ -247,9 +247,10 @@ services. Neither needs a GPU or a model.
 ### 3.2 Multi-tenancy
 
 The app has **accounts**: a login and a password, kept in the same SQLite file
-(`accounts`, `account_sessions`, §6). There is no admin role and no quota: anyone
-who reaches the app can create an account, and each account sees only its own
-library.
+(`accounts`, `account_sessions`, §6). Anyone who reaches the app can create an
+account, and each account sees only its own library. The first account is the
+**administrator**; every other account has an allowance of **free tokens** that the
+costly model actions spend.
 
 - **The owner is the account.** Every user-scoped row carries `owner_id`, and every
   query filters on it. An account's id is that `owner_id`, so the split needs no new
@@ -303,8 +304,48 @@ library.
   Cancel and a failed tribute's note show and act only on the account's own job. The
   review page's **suggestion job** is one per account too: a new request of the account
   cancels its old one, and its progress, stories and Cancel answer only for the account.
+- **The administrator** is the first account (id 1, the owner of the library already
+  on the device). It is the only one, and no other account can be made one. Only it
+  opens **`/admin/accounts`**: every account with its login, its creation date and its
+  tokens left ("unlimited" for the administrator), and a form per account to add 1 to
+  10 000 tokens (`POST /admin/accounts/{id}/tokens`, `amount` and the hidden `csrf`
+  same-origin marker below; 303 back to the page). A bad amount is a 400, an unknown
+  account a 404, any other account gets 403, a missing or wrong marker or a cross-site
+  request gets 403 and grants nothing, and with login off the page is a 404.
+- **Free tokens.** Every account but the administrator has **`IVMS777_FREE_TOKENS`**
+  free tokens (default 100, at least 0) plus what the administrator granted, minus what
+  it spent (`accounts.tokens_granted`, `tokens_spent`, §6). The setting applies to every
+  account at once, also to accounts from before tokens. A token buys ONE of these
+  actions, and only these: a **chat question** (§10; every question, also one answered
+  straight from the database) and an accepted **film Prepare** (§11.1; a Prepare refused
+  for an unknown memory or a too-long idea costs nothing). The token is spent when the
+  action is accepted, before any model work, in one database statement, so two actions
+  racing for the last token never both get it. A spent token is never refunded, also
+  when the action then fails or is cancelled. With no token left, the chat answers "You
+  have no free tokens left. Ask the administrator for more." without asking a model and
+  saves no turn, and a Prepare is refused with **402** and the same text: no film starts
+  or waits in line. Another site must not spend a token: the session cookie
+  (SameSite=Lax) rides along on a top-level GET from another site, and on plain HTTP
+  a browser sends no `Sec-Fetch-Site` and, on a GET, no `Origin`. So both charged
+  routes, for every logged-in account, need the session's **same-origin marker**
+  `csrf`: the HMAC-SHA256 of the session token (the cookie, which another site can
+  neither read nor guess) over `ivms777 csrf`, as hex. The page gets it from the
+  server — the chat form's `data-csrf`, a hidden `csrf` field in each Prepare form —
+  and sends it as the `csrf` query parameter (`/chat/stream`, an `EventSource` cannot
+  set a header), the `csrf` form field (Prepare) or the `X-CSRF-Token` header. A
+  missing or wrong marker, or a request a browser marks as cross-site (`Sec-Fetch-Site`
+  other than `same-origin` or `none`, or an `Origin` of another host), gets **403**
+  before anything is stored, any token spent or any model asked. With login off there
+  is no session and no marker: nothing costs a token. The nav shows a
+  non-administrator its tokens left, and stays current while the chat page is open:
+  every chat `done` event of such an account (the answer, the refusal, an error)
+  carries `tokens_left` (the number after the question) and `tokens_label` (the nav
+  text, "98 tokens", in the UI language), and the page writes the label into the nav.
+  The administrator's and the login-off `done` events carry neither. The nav shows a non-administrator its tokens left. A new model
+  action a user starts says here whether it costs a token.
 - **`IVMS777_REQUIRE_LOGIN=false`** turns the gate off: no login, and every request
-  is `config.owner_id`, exactly the single-owner app from before accounts.
+  is `config.owner_id`, exactly the single-owner app from before accounts. Nothing
+  costs a token and there is no `/admin/accounts`.
 
 Two more things keep the multi-user bones cheap:
 
@@ -888,7 +929,7 @@ source of truth").
 flowchart TB
     subgraph machine["Your machine"]
         disk[("Photos on disk<br/>sources — the app never writes here")]
-        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>status.js: update notice banner"]
+        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>/map: GPS photos as clusters on the bundled world map (MapLibre + PMTiles, all files from /static/map)<br/>status.js: update notice banner"]
         sync["ivms777-sync CLI<br/>watch: uploads new photos (reads folders only)<br/>apply · undo · verify: reads the downloaded plan document"]
     end
 
@@ -909,6 +950,7 @@ flowchart TB
     disk -.->|user selects| browser
     browser -->|"upload: probe hashes + send new bytes"| app
     browser -->|"read UI · SSE chat"| app
+    browser -->|"Map: GET /api/map/clusters · /api/map/photos (owner-scoped, no-store) · map files and world.pmtiles byte ranges from /static/map — never another host"| app
     browser -->|"login · session cookie"| app
     browser -->|"every 3 s: GET /api/status → update notice (§13)"| app
     notice["python -m web.notice · run by make run-jetson<br/>posts the planned update before the restart"] -->|"app scope row"| db
@@ -1431,8 +1473,9 @@ The library is one SQLite file. **The full DDL — every table and index, the
   each with a `score` (0..1) and a `source`, so the UI can show why a tag is present.
 - **`jobs`** — one row per (photo, stage): the resumable ingest queue (§8).
 - **`accounts` / `account_sessions`** — the logins (login unique case-blind, scrypt
-  hash) and their sessions (SHA-256 of the cookie token, expiry); an account's id is
-  the `owner_id` of what it owns (§3.2).
+  hash, `tokens_granted` and `tokens_spent` of the free tokens) and their sessions
+  (SHA-256 of the cookie token, expiry); an account's id is the `owner_id` of what it
+  owns (§3.2).
 - **`app_settings`** — one key/value row per setting the UI can change. Rows of an
   account hold its own settings; rows of the app scope (`owner_id = 0`) hold the
   app-wide ones: the model-slot choices (§4.1) and the planned-update notice (§13).
@@ -1804,19 +1847,33 @@ library with its best shot, the **cover**, on top.
 - **The stacking job** runs in the `worker`'s drain pass right after the embed group
   (§8), once for each account that has photos or a stacking job row (each account has
   its own stacks and its own job state, §3.2), when no `embed` job is pending or
-  running and either the owner asked for a run or the library signature (the
-  stackable photos, their capture times and vector models, and both bounds) differs
-  from the one the stored stacks were built from. It reads the photos in capture-time
-  order with a sliding window, so it holds only a few vectors at once. Its stages are
+  running and either the owner asked for a run or the library signature differs from
+  the one the stored stacks were built from. The signature covers the library
+  fingerprint (the stackable photos, their capture times, their vector models and the
+  owner's vector revision) and both bounds. The vector revision is a token in
+  `app_settings` (`image_vectors_revision`) that every image-vector write of the owner
+  replaces (`embedding.store.write_vector`, beside the `duplicates_signature` it clears),
+  so a re-index that writes new vectors under the same model name makes the job due.
+  The fingerprint reads no vector, so the due check, Cancel and the save transaction stay
+  cheap. The run reads the photos in capture-time
+  order with a sliding window, so it holds only a few vectors at once; it takes the
+  fingerprint before it reads them, so a vector written meanwhile changes the
+  revision. Its stages are
   **Reading photos**, **Comparing photos** and
   **Saving stacks**; it writes the stage, the progress and its state to `stack_runs`,
   and checks the cancel flag there at every progress step. It replaces the owner's
   stacks in one transaction at the end, so a cancel or a crash leaves the old stacks.
+  Inside that transaction it first checks that the library fingerprint still matches
+  the one it compared: when the owner removed a photo, a photo was deleted or a vector
+  changed meanwhile, it publishes nothing, keeps the stored stacks (with the owner's
+  change already applied) and queues a new run on the current library.
   A run whose row was not updated for 120 s is dead, and the next pass takes it over.
-- **Cancel** sets the cancel flag; the run stops at its next step, writes nothing, and
-  remembers the signature it was cancelled at, so it does not start again by itself
-  until the library changes or the owner clicks **Find stacks again**. Find stacks
-  again while a run is going cancels it and queues a new one.
+- **Cancel** sets the cancel flag and remembers the library fingerprint it was pressed
+  at; a running run stops at its next step and writes nothing, and a queued run is
+  dropped. No run publishes stacks for that remembered library by itself, so the job
+  does not start again until the library changes or the owner clicks **Find stacks
+  again**, which forgets the cancel. Cancel is offered while a run is queued and while it
+  runs. Find stacks again while a run is going cancels it and queues a new one.
 - **The cover** is the photo the owner chose (`stack_choice = cover`; the most recent
   choice wins when a run joins two chosen covers), else the sharpest photo (the
   `quality` tag score of `sharp` minus `blurry`, §7), then the one with the most pixels,
@@ -2284,8 +2341,9 @@ generation and contributions of the one core:
 - **Person** — `person=<id>` (one or more ids of the owner's people, §6) is a hard
   filter too: a photo is in only when it holds a face whose face group is attached to
   **every** named person. `search/people.py` builds the one clause; the library's
-  filter clause and the core's `_hard_filter` both use it. A non-numeric, unknown or
-  another owner's id is ignored.
+  filter clause and the core's `_hard_filter` both use it. A non-numeric (ASCII digits
+  only), out-of-range (past SQLite's 64-bit integer), unknown or another owner's id is
+  ignored.
 - **Tag facets** — model-derived tag filters are no longer a pre-ranking SQL
   narrow; a sidebar/planner tag hint is a **soft** contribution
   (`_soft_tag_contributions`, §9.2) scored by `refine()`, never a gate.
@@ -2602,7 +2660,11 @@ semantic tail degrades to plain fusion at every stage.
 
 ```mermaid
 flowchart TB
-    quest["User question · /chat"] --> dpref{"chat_prefs.direct_answers?"}
+    quest["User question · /chat"] --> site{"Sent by another site? (§3.2)<br/>no or wrong csrf marker · Sec-Fetch-Site · Origin"}
+    site -->|yes| crossref["403 · NO token spent · NO model call"]
+    site -->|no| token{"Spend one free token (§3.2)<br/>administrator or login off: free"}
+    token -->|"none left"| notoken["Refuse — fixed NO_TOKENS text<br/>NO model call · NO search · NOT persisted"]
+    token -->|spent| dpref{"chat_prefs.direct_answers?"}
     dpref -->|on| direct{"Direct-DB answerable?<br/>direct_answer — total · subject FTS · person count · memory count · memory show/list · periods<br/>conservative: declines when unsure"}
     dpref -->|off| lease2["Take CHAT lease"]
     direct -->|yes| dbans["Answer straight from SQLite<br/>NO model call · memory-show also renders the Organize card(s) (event: memory)<br/>covers link ctx=chat-memory:key → page within the memory, close → /chat"]
@@ -2672,7 +2734,8 @@ of the GPS, **never raw coordinates**. A bundled GeoNames dataset (`reverse_geoc
 resolves each point on the box, with no network, so one city is one album. Only
 photos carrying GPS appear. Coordinates are a technical detail, shown only on
 `/photo` (§13) and never in Organize — bare lat/long is not a place a person
-recognizes. The library also filters by place: the facets stage reverse-geocodes
+recognizes. The Map (§13) places each photo by its GPS position but shows no
+coordinate text either. The library also filters by place: the facets stage reverse-geocodes
 GPS into `place_city`/`place_country` facets (§6.2), shown as a "Place" group in
 the `/library` sidebar.
 
@@ -4407,12 +4470,51 @@ The app is a **persistent HTMX-boosted shell** — a fixed full-width nav with a
 resource bar (RAM/CPU always, GPU and board temperatures where readable), the ⚙
 **Settings** button and the **EN / RU** language switch right after it, over a
 single scrolling `<main>`
-that the six top-level links swap without re-rendering the nav. The routes:
+that the seven top-level links swap without re-rendering the nav. The routes:
 
+- **`/map`** — the owner's photos with GPS as clusters on a world map, the nav link
+  after Library. **Every map resource is a file of the app** (`web/static/map/`, its
+  versions, licenses and digests in `web/static/map/NOTICE.md`): the MapLibre GL renderer
+  and its worker, the PMTiles reader, the Protomaps `light` style layers, their glyphs
+  and sprites, and `world.pmtiles`, a world overview of tile zoom 0–5 (about 15 MB). The
+  browser reads that archive by byte ranges through `/static`; there is no tile server,
+  no API key and no download step, and the page loads nothing from another host. The
+  overview shows countries and large cities, not streets; the markers zoom on to 20 over
+  it. Map labels follow the UI language. The data comes from two private JSON routes
+  (`Cache-Control: no-store`), owner-scoped by the session, never by a parameter:
+  - `GET /api/map/clusters?zoom=&offset=&limit=` → `{"items": [{"cell", "lat", "lon",
+    "count"}], "excluded_count", "next_offset"}`. A **cell** is a 64-pixel square of the
+    512 × 2^zoom pixel Web Mercator world, keyed `zoom:x:y`; +180° longitude counts as
+    −180°, and latitude is clamped to the Mercator limit only to place a point, so a polar
+    photo sits in the edge row. A cluster sits at its members' projected centroid; one
+    photo is a cluster of one. Clusters come by column, then row. `excluded_count` is the
+    number of the owner's photos with no usable GPS: a missing, partial, non-numeric or
+    non-finite coordinate, or one outside ±90° / ±180° (0 is a position).
+  - `GET /api/map/photos?cell=&offset=&limit=` → `{"photo_ids", "next_offset"}`: the
+    owner's photos in that cell, newest capture first (`COALESCE(shot_at, created_at)
+    DESC, id DESC`). A valid cell with none of the owner's photos is an empty list.
+  - Every stored photo of the owner counts: duplicate members, stack members and photos
+    still waiting for their thumbnail too (a missing preview shows "Preview not ready
+    yet" in the grid). Nothing is stored; each answer is computed from the photo rows,
+    with no model call. Zoom 0–20, offset ≥ 0 and limit 1–500 (500 clusters, 100 photos by
+    default); anything else, and a malformed or out-of-range cell, answers 422 with a
+    translated `detail`.
+
+  The page asks for every cluster page of the current whole zoom before it draws them
+  and ignores the answer of an older zoom. A click on a cluster opens its photos as a
+  grid beside the map, in pages with **Load more**; it is the map's own state, not a new
+  level (§13.1). The page heads with the number of photos on the map and the number left
+  out for lack of GPS, and says so when the library is empty or no photo has GPS. A map
+  file that does not load shows a translated error and never falls back to a public server.
 - **`/login`, `/signup`** — the only pages open without a session (§3.2): a login and
   a password. They have no app nav. The nav of every other page shows the logged-in
   login name and a **Log out** button. While no account exists, `/signup` says that
-  the first account takes over the library already on the device.
+  the first account takes over the library already on the device. Beside the login
+  the nav shows a non-administrator its tokens left ("100 tokens"), and the
+  administrator an **Accounts** link.
+- **`/admin/accounts`** — the administrator's **Accounts** page (§3.2): every account,
+  its creation date and tokens left, and a form to add tokens. A top-level page, not a
+  grid with leaves.
 - **The update notice** — one bar over every page, the login pages too.
   `web/static/status.js` polls `GET /api/status` (`{"version", "update_at"}`, open
   without a session) every 3 s and shows: a planned update → "A new version will be
@@ -4461,10 +4563,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   one photo says so. An action names its photo and acts on the stack that holds the
   photo now, so a card shown before a stacking run renumbered the stacks still works
   and answers with the photo's current stack. A photo in no stack of the owner answers
-  404 with the "no longer a stack" card, swapped in place like any other answer. A thumbnail opens the photo leaf with `ctx=stack:<id>`. The
+  404 with the "no longer a stack" card, swapped in place like any other answer. A thumbnail opens the photo leaf with `ctx=stack:<id>&stack_origin=review`, so its
+  close returns to `/stacks`. The
   stacking job line sits on top: while a run goes, its stage, a bar with the
-  percentage and **Cancel**, polled every 1.5 s; else the state and **Find stacks
-  again**. The same job line sits on `/upload`, under the stage progress.
+  percentage and **Cancel**, polled every 1.5 s; while a run is queued, its state and
+  **Cancel**; else the state and **Find stacks again**. The same job line sits on `/upload`, under the stage progress.
 - **`/photo/{id}`** — the one **leaf** view: the photo shown inside the collection it
   was opened from (`ctx`), its AI title/description, tags, full EXIF (incl. the GPS
   coordinates, which live only here), source paths, the **People** line — the names of
@@ -4739,9 +4842,10 @@ submit on "no". No template writes a text — least of all a folder or person na
 into an inline `on…` handler, where a quote in it would run as code.
 
 **Per-route detail — the resource-bar internals, the full `/photo` panel, the feed
-player's controls, throughput readouts — is in [`docs/ui.md`](ui.md).** The nav order **Upload → Library → Chat →
+player's controls, throughput readouts — is in [`docs/ui.md`](ui.md).** The nav order **Upload → Library → Map → Chat →
 Organize → People → Voices** follows the workflow: bring photos in, browse, understand, then
-reorganize — Organize feeds stage 2. People and their voices are resources of their own,
+reorganize — Organize feeds stage 2. Map sits beside Library because it browses the same
+photos by place. People and their voices are resources of their own,
 so they sit last: People first, because a voice belongs to a person and the faces in
 the photos are named there.
 
@@ -4815,7 +4919,7 @@ The UI is **grids** and **leaves**. A *grid* is a browsable list — the library
 view (`/photo/{id}`). The rules below are absolute; every current and future
 drill-down follows them exactly.
 
-**The persistent shell does not touch this model.** Only the six top-level nav
+**The persistent shell does not touch this model.** Only the seven top-level nav
 links are HTMX-boosted (§13); every grid↔leaf move here is a plain `<a href>` full
 navigation, so the `history.back()` + bfcache behaviour rules 3–4 rely on is
 unchanged. Never boost a drill-down link — doing so would put htmx's history cache
@@ -4870,8 +4974,11 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    - `ctx=stack:<id>` → the library grid (plus its `q`/`f_`/… parameters), with the
      near-duplicate stack `<id>` (§6.3) as the collection: the leaf pages within the
      stack's photos, cover first, shows the whole stack as a collage, and close returns
-     to the library. A stack that no longer exists (a new stacking run renumbers them)
-     falls back to the library.
+     to the library. Opened from the Review stacks page it also carries
+     `stack_origin=review` (the only value it takes; never a URL), and close returns to
+     `/stacks` instead. A stack that no longer exists (a new stacking run renumbers them)
+     falls back to the library with its filters; a photo that is now in a stack but is
+     not its tile takes that tile's place in the grid's order.
    - `ctx=similar:<id>` → the library grid, with the origin photo `<id>` as an
      intermediate **step on the way up**: it is shown as clickable context (a
      thumbnail in the header) AND it is what close returns to first. Close from
@@ -4898,6 +5005,29 @@ in front of bfcache and break the `[grid, leaf]` invariant.
      library. This one grid is itself a leaf of `/people`, so its history is three
      deep (People → person → photo); every close still goes up one level and no photo
      is ever replayed, because every move at the photo level still replaces.
+   - `ctx=map:<cell>` → the grid is the **selected cluster of the Map** (§13): the leaf
+     pages within the owner's photos of that cell in the grid's order, titled "Map" with
+     `N / M`. The map's place travels beside it — `map_lat`, `map_lon`, `map_zoom`,
+     `map_cell`, `map_scroll` — and close returns to `/map` with exactly those values. A
+     camera value that is missing, non-finite or out of range becomes the world view
+     (0, 0, zoom 0), and a bad cell or a negative scroll is dropped, so the return target
+     is always a safe map URL. A photo no longer in that cell (or a malformed cell) falls
+     back to the library, and no `ctx` or map value is carried on its links. The Map and
+     its selected grid are one layer: panning, zooming, choosing a cluster, closing its
+     grid and scrolling it replace the URL (`replaceState`), never push; a thumbnail is a
+     plain link (the one push), carrying the current place. Close and Esc run
+     `history.back()` only when the tab marked the leaf as opened from `/map` — set at
+     mount when `document.referrer` is this origin's `/map`, kept in session storage while
+     the leaf replaces itself (paging, a similar or duplicates detour) and dropped on a
+     cold open — and the tab has an entry to go back to (`history.length > 1`; a tile
+     opened in a new tab carries the referrer but has none). Else close and Esc run
+     `location.replace` of the full map URL, so they never do nothing. The mark alone
+     decides that the entry below is the map; `history.length` only rules out a tab with
+     nothing below. A
+     similar or duplicates detour from a map leaf carries the same map values, so its
+     first close returns to the origin photo inside the cluster and the next to the map.
+     A map rebuilt from a cold link restores the camera, reloads the selected grid page by
+     page until its scroll position exists, and scrolls there.
    - `ctx=chat` → the grid is the **conversation**; close returns to `/chat`. A
      cited thumbnail carries this ctx, and it pages within the photos the current
      chat session cited (its evidence set), never the wider library.
@@ -5027,7 +5157,8 @@ resumable indexing, HEIC/RAW handling, `sqlite-vec` portability, and
 ## 18. Future work
 
 The future-work backlog lives in [`docs/roadmap.md`](roadmap.md): auth/quotas
-(v02), search and chat by person, object storage, XMP export, a read-only MCP server, video
+(v02), object storage, XMP export, a read-only MCP server, video
 support, and a browser-side apply wherever the File
 System Access API is actually available (§3.2b) — plus the
-already-shipped retrieval-core, chat-degradation and `ivms777-sync` watch items kept there for history.
+already-shipped retrieval-core, chat-degradation, search-and-chat-by-person and
+`ivms777-sync` watch items kept there for history.

@@ -132,7 +132,10 @@ function askLibrary(event) {
   let buffer = "";
   let started = false;
 
-  source = new EventSource("/chat/stream?q=" + encodeURIComponent(question));
+  // The session's same-origin marker (design §3.2): without it the question is refused.
+  const csrf = document.getElementById("chat-form").dataset.csrf || "";
+  source = new EventSource("/chat/stream?q=" + encodeURIComponent(question)
+                           + "&csrf=" + encodeURIComponent(csrf));
 
   source.onmessage = (e) => {
     if (!started) {
@@ -178,12 +181,16 @@ function askLibrary(event) {
     } catch (_) { /* the timing line is best-effort */ }
   });
 
-  // The done event carries the model's decode speed — show it in the header.
+  // The done event carries the model's decode speed — show it in the header — and,
+  // for an account with a token count, the tokens left: the nav is never re-rendered
+  // by a boosted link, so the count is written into it here (design §3.2).
   source.addEventListener("done", (e) => {
     try {
       const stats = JSON.parse(e.data || "{}");
       const tps = document.getElementById("chat-tps");
       if (tps && stats.tok_per_sec != null) tps.textContent = " · " + stats.tok_per_sec + " tok/s";
+      const tokens = document.querySelector(".nav-tokens");
+      if (tokens && stats.tokens_label != null) tokens.textContent = stats.tokens_label;
     } catch (_) { /* stats are best-effort */ }
     finish();
   });

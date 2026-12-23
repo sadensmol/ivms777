@@ -16,6 +16,9 @@ _FILLER = frozenset({
     "мои", "все", "с", "и",
 })
 
+_MAX_SQLITE_INT = 2**63 - 1
+_MAX_ID_DIGITS = len(str(_MAX_SQLITE_INT))
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class NamedPeople:
@@ -66,12 +69,16 @@ def person_filter(
     conn: sqlite3.Connection, owner_id: int, params: Mapping[str, str]
 ) -> list[int]:
     """The owner's person ids in the `person` param (`"<id>,<id>"`), each once; a
-    non-numeric, unknown or another owner's id is dropped."""
+    non-numeric, out-of-range, unknown or another owner's id is dropped."""
     wanted: list[int] = []
     for part in (params.get("person") or "").split(","):
         part = part.strip()
-        if part.isdigit() and int(part) not in wanted:
-            wanted.append(int(part))
+        # isdigit() alone accepts "²", and SQLite raises on an int past its 64-bit range.
+        if not (part.isascii() and part.isdigit()) or len(part) > _MAX_ID_DIGITS:
+            continue
+        person_id = int(part)
+        if person_id <= _MAX_SQLITE_INT and person_id not in wanted:
+            wanted.append(person_id)
     if not wanted:
         return []
     placeholders = ", ".join("?" for _ in wanted)
