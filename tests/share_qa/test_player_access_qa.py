@@ -185,6 +185,24 @@ def test_an_audio_kind_other_than_music_or_narration_answers_404(
     assert player.get(f"/s/{token}/audio/music?lang=en").status_code == 200
 
 
+def test_a_viewer_who_opened_a_link_reaches_no_owner_route_on_the_player(
+    settings, conn, library, player,
+):
+    _, token = open_link(conn, settings, library.film)
+    assert player.get(f"/s/{token}").status_code == 200
+
+    answers = {
+        path: player.get(path)
+        for path in ("/", "/library", "/organize", "/shares", "/login", "/photo/1", "/thumb/1")
+    }
+    made = player.post("/shares", data={"by": "memories", "key": "memory-0"})
+
+    for path, answer in [*answers.items(), ("POST /shares", made)]:
+        assert answer.status_code == 404, path
+        assert answer.content != detail_bytes(1), path
+    assert share_rows(conn) == 1
+
+
 # --- AC5: a link with a login and a password -----------------------------------------
 
 

@@ -45,3 +45,7 @@ serves links while the main app, the worker and the models service are all down.
 - Serve map tiles, scripts, styles, fonts and icons from the app itself; never load third-party map resources while browsing.
 - Keep the map center, zoom, selected photo grid and its scroll when a photo leaf closes; follow [docs/design.md §13.1](docs/design.md).
 - Keep the Map view available on mac, jetson and cloud, with English and Russian interface text.
+
+## Private sharing
+
+- Private links give account-free, read-only access to one memory or album; preserve random tokens, optional expiry, active-link management, revoke, and metadata/name privacy in [docs/design.md §3.2](docs/design.md).
