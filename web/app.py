@@ -2268,7 +2268,7 @@ def create_app(settings: Settings) -> FastAPI:
             stack = None
             try:
                 stack = get_stack(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             if stack is not None:
                 return {"ids": list(stack.photo_ids),
@@ -2283,7 +2283,7 @@ def create_app(settings: Settings) -> FastAPI:
             person = None
             try:
                 person = get_person(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             if person is not None:
                 return {
@@ -2397,7 +2397,7 @@ def create_app(settings: Settings) -> FastAPI:
                 " WHERE id = ? AND owner_id = ?",
                 (int(raw_id), owner_id),
             ).fetchone()
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return None
 
     def _origin_url(ctx_param: str | None, params: dict[str, str]) -> str:
