@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from ingest import video
 from ingest.jobs import (
     MAX_ATTEMPTS,
     claim_next,
@@ -16,7 +17,6 @@ from ingest.jobs import (
     stage_counts,
     stage_speed,
 )
-from ingest.video import playback_key, video_prepare_handler
 from ingest.worker import drain
 from storage.local import LocalStorage
 from tests.factories import add_photo, receive_clip
@@ -259,11 +259,11 @@ def test_a_cancel_that_arrives_after_preparation_finished_records_nothing(
         "SELECT content_hash FROM photos WHERE id = ?", (photo_id,)
     ).fetchone()["content_hash"]
     derived = _CancelOnPublish(
-        ctx.derived.root, playback_key(content_hash),
+        ctx.derived.root, video.playback_key(content_hash),
         lambda: client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False),
     )
 
-    drain(ctx.conn, {"video_prepare": video_prepare_handler(ctx.originals, derived, 320)},
+    drain(ctx.conn, {"video_prepare": video.video_prepare_handler(ctx.originals, derived, 320)},
           ("video_prepare",))
 
     row = ctx.conn.execute(

@@ -6,7 +6,7 @@ import imageio_ffmpeg
 import pytest
 
 from ingest import video
-from ingest.video import PrepareParams, UnreadableVideoError, VideoMetadata, probe_video
+from ingest.video import VideoMetadata, probe_video
 from storage.local import LocalStorage
 from tests.fixtures import CLIP_CAMERA, CLIP_SIZE, make_clip, sha
 
@@ -80,7 +80,7 @@ def test_probe_refuses_a_concat_script_that_reads_a_neighbouring_file(tmp_path):
     script = tmp_path / "clip.mov"
     script.write_text("ffconcat version 1.0\nfile neighbour.mp4\nduration 2.0\n")
 
-    with pytest.raises(UnreadableVideoError):
+    with pytest.raises(video.UnreadableVideoError):
         probe_video(script)
 
 
@@ -95,7 +95,7 @@ def test_a_stalled_transcode_is_stopped_at_its_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(video, "TRANSCODE_MIN_TIMEOUT_S", 1)
     monkeypatch.setattr(video, "TRANSCODE_SECONDS_PER_CLIP_SECOND", 1)
     derived = LocalStorage(tmp_path / "derived")
-    params = PrepareParams(
+    params = video.PrepareParams(
         source=clip,
         content_hash=sha(clip.read_bytes()),
         metadata=VideoMetadata(seconds=2.0, width=CLIP_SIZE[0], height=CLIP_SIZE[1]),

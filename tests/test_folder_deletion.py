@@ -5,13 +5,13 @@ from albums.memory_store import Memory, read_memories, replace_memories
 from db.connection import connect
 from embedding.fakes import FakeEmbedder
 from embedding.store import read_caption_vector, write_caption_vector, write_vector
+from ingest import video
 from ingest.folders import (
     enqueue_folder_deletion,
     list_folders,
     process_folder_deletions,
 )
 from ingest.thumbs import thumb_key
-from ingest.video import playback_key, video_prepare_handler
 from ingest.worker import drain
 from search.semantic import search_photos
 from storage.keys import content_key
@@ -280,11 +280,11 @@ def test_a_folder_deleted_while_its_clip_was_prepared_leaves_no_clip_files_or_fr
         other.close()
 
     derived = _DeleteFolderOnPublish(
-        media_ctx.derived.root, playback_key(content_hash), delete_folder
+        media_ctx.derived.root, video.playback_key(content_hash), delete_folder
     )
     drain(
         media_ctx.conn,
-        {"video_prepare": video_prepare_handler(media_ctx.originals, derived, 320)},
+        {"video_prepare": video.video_prepare_handler(media_ctx.originals, derived, 320)},
         ("video_prepare",),
     )
 
