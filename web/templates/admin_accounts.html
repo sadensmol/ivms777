@@ -16,6 +16,7 @@
         <td>
           {% if not account.is_admin %}
             <form method="post" action="/admin/accounts/{{ account.id }}/tokens">
+              {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
               <input type="number" name="amount" min="1" max="{{ max_grant }}" step="1" required
                      aria-label="{{ t("Add tokens") }}">
               <button type="submit">{{ t("Add") }}</button>

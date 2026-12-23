@@ -284,8 +284,11 @@ def register(
             "max_grant": MAX_GRANT})
 
     @app.post("/admin/accounts/{account_id}/tokens")
-    def admin_grant_tokens(account_id: int, amount: str = Form(default="")) -> Response:
+    def admin_grant_tokens(request: Request, account_id: int, amount: str = Form(default=""),
+                           csrf: str = Form(default="")) -> Response:
         _require_admin()
+        if is_cross_site(request) or lacks_same_origin_marker(request, csrf):
+            raise HTTPException(status_code=403)
         given = amount.strip()
         if not _AMOUNT.fullmatch(given) or not 1 <= int(given) <= MAX_GRANT:
             raise HTTPException(status_code=400, detail=UserMessage(

@@ -307,9 +307,10 @@ costly model actions spend.
   on the device). It is the only one, and no other account can be made one. Only it
   opens **`/admin/accounts`**: every account with its login, its creation date and its
   tokens left ("unlimited" for the administrator), and a form per account to add 1 to
-  10 000 tokens (`POST /admin/accounts/{id}/tokens`, `amount`; 303 back to the page).
-  A bad amount is a 400, an unknown account a 404, any other account gets 403, and with
-  login off the page is a 404.
+  10 000 tokens (`POST /admin/accounts/{id}/tokens`, `amount` and the hidden `csrf`
+  same-origin marker below; 303 back to the page). A bad amount is a 400, an unknown
+  account a 404, any other account gets 403, a missing or wrong marker or a cross-site
+  request gets 403 and grants nothing, and with login off the page is a 404.
 - **Free tokens.** Every account but the administrator has **`IVMS777_FREE_TOKENS`**
   free tokens (default 100, at least 0) plus what the administrator granted, minus what
   it spent (`accounts.tokens_granted`, `tokens_spent`, §6). The setting applies to every
