@@ -248,7 +248,10 @@ Then open `http://<jetson>:8000/upload`.
 account first, right after the first deploy with accounts**: the first account created
 takes over the library already on the device. Anyone on the network can create an
 account; each account sees only its own library, and the model choices are shared by
-all accounts. `IVMS777_REQUIRE_LOGIN=false` turns login off (one owner, as before).
+all accounts. The first account is the administrator: its **Accounts** page shows every
+account's free tokens and adds more. Every other account gets `IVMS777_FREE_TOKENS`
+(default 100) free tokens; a chat question or a film Prepare costs one.
+`IVMS777_REQUIRE_LOGIN=false` turns login off (one owner, as before).
 
 **Redeploys are announced.** A later `make run-jetson` builds the images, tells every
 open page that a new version is coming, waits 20 s (`UPDATE_NOTICE_S`), and only then

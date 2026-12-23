@@ -34,3 +34,8 @@ serves links while the main app, the worker and the models service are all down.
 - Keep near-duplicate stacks as reversible library presentation; never alter source folders or exact-copy identity.
 - Keep cover choices and removal exclusions through re-indexing; removed photos never automatically rejoin a stack.
 - Preserve viewer ancestry and grid state; long stacking jobs expose a named stage, percentage and Cancel. Follow [docs/design.md §6.3 and §13.1](docs/design.md).
+
+## Administrator and free tokens (TECH-22)
+
+- The first account (id 1) is the only administrator. Only it sees all accounts and grants tokens, on `/admin/accounts`.
+- A non-administrator spends one free token on each chat question and each film Prepare; with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
