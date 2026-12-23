@@ -184,6 +184,8 @@ from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
 from web.map_api import register as register_map_api
+from web.map_data import InvalidCell, MapCell, cell_photo_ids
+from web.map_state import MapState
 from web.notice import clear_update, planned_update
 from web.people_api import newest_shot_first
 from web.people_api import register as register_people_api
@@ -2334,6 +2336,17 @@ def create_app(settings: Settings) -> FastAPI:
                     "origin_id": origin["id"],
                 }
             # The origin is gone — fall back to the library.
+        if ctx_param and ctx_param.startswith("map:"):
+            # A photo opened from a selected map cluster (§13.1): the grid is that cluster,
+            # in the order its grid shows; close returns to the map at the same place.
+            try:
+                cell = MapCell.parse(ctx_param.split(":", 1)[1])
+            except InvalidCell:
+                cell = None
+            if cell is not None:
+                return {"ids": cell_photo_ids(ctx.conn, owner, cell),
+                        "title": translate(language, "Map"), "description": None}
+            # A malformed cell — fall back to the library.
         if ctx_param == "chat":
             # A cited photo's grid IS the conversation (§13.1): page within the
             # photos this chat session actually cited, and "close" returns to /chat.
@@ -2402,8 +2415,21 @@ def create_app(settings: Settings) -> FastAPI:
         except (ValueError, TypeError):
             return None
 
+    def _map_return(ctx_param: str | None, params: dict[str, str]) -> dict[str, str]:
+        # The map place a map leaf, or its similar/duplicates detour, returns to (§13.1).
+        # Empty for every other leaf, and when the selected cluster is not a valid cell.
+        if not ctx_param or not ctx_param.startswith(("map:", "similar:", "duplicates:")):
+            return {}
+        state = MapState.parse(params)
+        if state.cell is None:
+            return {}
+        return state.as_dict()
+
     def _origin_url(ctx_param: str | None, params: dict[str, str]) -> str:
         # ONE level up from this leaf — where "close" goes (§13.1 rule 4).
+        map_return = _map_return(ctx_param, params)
+        if ctx_param and ctx_param.startswith("map:"):
+            return f"/map?{urlencode(MapState.parse(params).as_dict())}"
         if ctx_param == "chat" or (ctx_param and ctx_param.startswith("chat-memory:")):
             # A memory shown in chat pages within the memory, but "close" goes back
             # UP to the conversation it was surfaced in, not to Organize (§13.1).
@@ -2423,6 +2449,9 @@ def create_app(settings: Settings) -> FastAPI:
             # still lands on the filtered grid), and closing there goes up to the grid.
             origin_id = (_parse_similar_ctx(ctx_param)[0] if ctx_param.startswith("similar:")
                          else ctx_param.split(":", 1)[1])
+            if map_return:
+                origin_query = urlencode({"ctx": f"map:{map_return['map_cell']}", **map_return})
+                return f"/photo/{origin_id}?{origin_query}"
             sep = "&" if library_query else ""
             return f"/photo/{origin_id}?ctx=library{sep}{library_query}"
         return library_url
@@ -2525,11 +2554,16 @@ def create_app(settings: Settings) -> FastAPI:
                 language=ui_language(),
             )
 
-        keep = {
-            k: v for k, v in params.items()
-            if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
-            or k in KEEP_KEYS
-        }
+        map_return = _map_return(ctx_param, params)
+        if ctx_param and ctx_param.startswith("map:"):
+            keep = {"ctx": ctx_param, **MapState.parse(params).as_dict()}
+        else:
+            keep = {
+                k: v for k, v in params.items()
+                if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
+                or k in KEEP_KEYS
+            }
+            keep.update(map_return)
         return templates.TemplateResponse(
             request,
             "photo.html",
@@ -2550,6 +2584,8 @@ def create_app(settings: Settings) -> FastAPI:
                 "position": index + 1 if index >= 0 else None,
                 "total": len(ids),
                 "close_replaces": steps_up,
+                "map_leaf": bool(ctx_param and ctx_param.startswith("map:")),
+                "map_return": urlencode(map_return),
                 "duplicates": _duplicates_view(ctx, photo_id),
             },
         )
@@ -2582,9 +2618,11 @@ def create_app(settings: Settings) -> FastAPI:
         ]
 
     def _duplicates_response(request: Request, photo_id: int) -> HTMLResponse:
+        state = MapState.parse(_params(request))
         return templates.TemplateResponse(
             request, "_duplicates.html",
-            {"photo_id": photo_id, "duplicates": _duplicates_view(context(), photo_id)},
+            {"photo_id": photo_id, "duplicates": _duplicates_view(context(), photo_id),
+             "map_return": urlencode(state.as_dict()) if state.cell else ""},
         )
 
     def _owned_photo_or_404(ctx: AppContext, photo_id: int) -> None:
@@ -2639,6 +2677,7 @@ def create_app(settings: Settings) -> FastAPI:
         loose = params.get("loose") == "1"
         similar = _similar_strip(ctx, photo_id, loose=loose)
         ctx_param = params.get("ctx")
+        map_return = _map_return(ctx_param, params)
         _collection, ctx_param, ids = _collection_for_photo(ctx_param, params, photo_id)
         collection_grid = ids if _has_member_collage(ctx_param) else None
         if collection_grid:
@@ -2652,7 +2691,8 @@ def create_app(settings: Settings) -> FastAPI:
              # Offer "Show more" only when the strict pass did not fill the strip —
              # a full strip already has more than anyone scrolls.
              "can_widen": not loose and len(similar) < SIMILAR_K,
-             "ctx_query": urlencode({k: v for k, v in params.items() if k != "loose"})},
+             "ctx_query": urlencode({k: v for k, v in params.items() if k != "loose"}),
+             "map_return": urlencode(map_return)},
         )
 
     def progress_payload() -> dict:

@@ -184,9 +184,29 @@
   // Close goes THERE first, by replacing this history entry (never pushing), so depth
   // stays two and the next close still back()s to the grid: similar -> origin -> grid.
   var ivmsCloseReplaces = {{ close_replaces|tojson }};
+  // A map leaf goes back only when the map grid is the entry below it: the tab marks
+  // that at mount when the referrer is this app's /map, keeps the mark while the leaf
+  // replaces itself (paging, a similar or duplicates detour), and drops it on a cold
+  // open. Otherwise close replaces the leaf with the full map URL (§13.1).
+  var ivmsMapLeaf = {{ map_leaf|tojson }};
+  var ivmsFromMap = false;
+  if (ivmsMapLeaf || {{ (map_return != "")|tojson }}) {
+    try {
+      var ivmsReferrer = document.referrer ? new URL(document.referrer) : null;
+      var ivmsSameOrigin = ivmsReferrer && ivmsReferrer.origin === location.origin;
+      if (ivmsSameOrigin && ivmsReferrer.pathname === "/map") {
+        sessionStorage.setItem("ivms-map-grid", "1");
+      } else if (!(ivmsSameOrigin && ivmsReferrer.pathname.indexOf("/photo/") === 0)) {
+        sessionStorage.removeItem("ivms-map-grid");
+      }
+      ivmsFromMap = sessionStorage.getItem("ivms-map-grid") === "1";
+    } catch (ignored) {}
+  }
   function ivmsClose(e) {
     if (e) e.preventDefault();
     if (ivmsCloseReplaces) location.replace(ivmsOrigin);
+    else if (ivmsMapLeaf && ivmsFromMap) history.back();
+    else if (ivmsMapLeaf) location.replace(ivmsOrigin);
     else if (history.length > 1) history.back();
     else window.location.href = ivmsOrigin;
     return false;

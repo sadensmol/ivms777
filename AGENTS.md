@@ -28,3 +28,9 @@ serves links while the main app, the worker and the models service are all down.
 ## Memory language
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
+
+## Map privacy and navigation
+
+- Serve map tiles, scripts, styles, fonts and icons from the app itself; never load third-party map resources while browsing.
+- Keep the map center, zoom, selected photo grid and its scroll when a photo leaf closes; follow [docs/design.md §13.1](docs/design.md).
+- Keep the Map view available on mac, jetson and cloud, with English and Russian interface text.

@@ -9,8 +9,8 @@ model; this file is the per-route detail. Section references point into
 
 - **Persistent app shell** — the nav is a **full-width fixed header**; the content
   region **below it is the only scroll container** (the window never scrolls), so the
-  page scrollbar starts under the menu and never crosses it. The six nav links
-  (Upload/Library/Chat/Organize/People/Voices) are **HTMX-boosted** and swap **only `<main>`**, so
+  page scrollbar starts under the menu and never crosses it. The seven nav links
+  (Upload/Library/Map/Chat/Organize/People/Voices) are **HTMX-boosted** and swap **only `<main>`**, so
   the nav and its resource-bar polling stay resident across top-level navigation —
   the menu never re-renders and the resource bar never blanks. Boost is **scoped to
   these links only**: every grid↔leaf drill-down (photo, similar, prev/next) is a
@@ -108,6 +108,21 @@ and Esc/backdrop/× just closes it.
 
 ## Routes
 
+- `/map` — the bundled world map with one blue circle per cluster, its photo count
+  inside (design §13). The head says how many photos are on the map and how many have
+  no location and are not shown ("No photos yet…" for an empty library, "None of your
+  photos has a location yet." when none has GPS), and that the built-in map has no
+  street detail and loads nothing from the internet. Clicking a circle — a single photo
+  too — turns it orange and opens its photos as a grid on the right (under the map on a
+  narrow screen): "N photos here", the tiles in capture order, **Load more** while more
+  pages exist, × to close the grid. A photo whose preview is not made yet shows "Preview
+  not ready yet" in its tile and still opens. A tile opens the photo leaf with
+  `ctx=map:<cell>` and the map values; close returns to the same center, zoom, cluster
+  and grid scroll (§13.1). The zoom buttons, the credits button and the scroll hints
+  are in the UI language, and so are the map's own place labels where the tiles have
+  them. A failed cluster load shows "Your photos could not be loaded on the map." with
+  **Try again**; a failed map file says the built-in world map could not load. The
+  language switch reloads `/map` at the same place: the URL always holds it.
 - `/upload` — leads with the **folder list**: every folder in the library (§3.2c)
   with its photo count and a confirm-guarded **Delete from library** button (a folder
   mid-deletion shows "deleting…"). Below it, a **directory-only** picker adds a new
@@ -934,8 +949,8 @@ and Esc/backdrop/× just closes it.
 
 ## Nav order
 
-The nav order is **Upload → Library → Chat → Organize → People → Voices**: bring photos in,
-browse and search them, ask about them to understand the collection, then — once you
+The nav order is **Upload → Library → Map → Chat → Organize → People → Voices**: bring
+photos in, browse and search them (Map browses the same photos by place), ask about them to understand the collection, then — once you
 know what you have — group and reorganize them. Organize is the final stage of the
 process (it feeds stage 2, the on-disk reorg); chat is a review-and-understand tool, so
 it sits before it. People and their voices are resources of their own, so they sit
