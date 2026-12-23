@@ -8,7 +8,7 @@
   <div class="stack-photos">
     {% for pid in stack.photo_ids %}
       <figure class="stack-photo{% if pid == stack.cover_id %} cover{% endif %}">
-        <a href="/photo/{{ pid }}?ctx=stack:{{ stack.stack_id }}"><img src="/thumb/{{ pid }}" loading="lazy" alt=""></a>
+        <a href="/photo/{{ pid }}?ctx=stack:{{ stack.stack_id }}&amp;stack_origin=review"><img src="/thumb/{{ pid }}" loading="lazy" alt=""></a>
         <figcaption>
           {% if pid == stack.cover_id %}
             <strong class="stack-cover-mark">{{ t("Cover", context="stack") }}</strong>

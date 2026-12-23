@@ -508,8 +508,8 @@ stack_runs (
   stage               TEXT,                   -- Reading photos | Comparing photos | Saving stacks
   done                INTEGER NOT NULL DEFAULT 0,
   total               INTEGER NOT NULL DEFAULT 0,
-  signature           TEXT,                   -- the library signature the stored stacks were built from
-  cancelled_signature TEXT,                   -- the signature a cancelled run was built for
+  signature           TEXT,                   -- the library signature (fingerprint + both bounds) the stored stacks were built from
+  cancelled_signature TEXT,                   -- the library fingerprint (photos, times, models, vector bytes) the owner cancelled at
   requested_at        TEXT,                   -- the owner asked for a run (Find stacks again)
   cancel_requested_at TEXT,                   -- the owner asked the running job to stop
   started_at          TEXT,

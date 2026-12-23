@@ -279,3 +279,27 @@ def test_the_stack_tile_and_the_stack_photo_page_in_russian(client, conn):
     collection = body[body.index('<div class="photo-collection"'):]
     collection = collection[:collection.index("</div>")]
     assert _LATIN_WORD.findall(visible_text(collection)) == [], collection
+
+
+def test_a_stack_photo_opened_from_the_review_page_closes_to_it(client, conn):
+    stack_id = _library(conn, cover_id=2)
+
+    body = client.get(f"/photo/2?ctx=stack:{stack_id}&stack_origin=review").text
+
+    assert 'class="photo-close" href="/stacks"' in body
+    next_target = _nav_target(body, "next")
+    assert next_target is not None
+    assert next_target[1].get("stack_origin") == ["review"]
+
+
+def test_an_old_stack_link_to_a_member_keeps_the_filtered_library_order(client, conn):
+    stack_id = _library(conn, cover_id=1)
+
+    body = client.get(f"/photo/3?ctx=stack:{stack_id + 1}&{FILTER}").text
+
+    assert 'class="collection-collage"' not in body
+    assert "2 / 2" in body
+    prev_target = _nav_target(body, "prev")
+    assert prev_target is not None
+    assert prev_target[0] == 4
+    assert 'class="photo-close" href="/library?date_from=2025-01-01"' in body

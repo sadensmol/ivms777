@@ -26,11 +26,17 @@ def read_vectors(conn: sqlite3.Connection, ids: list[int]) -> dict[int, list[flo
     """Every listed photo's image vector, batched — mirrors `all_caption_vectors`
     so a caller scoring several candidates (e.g. `similar_photos`) never issues
     one query per id."""
+    return {photo_id: from_blob(blob) for photo_id, blob in read_vector_blobs(conn, ids).items()}
+
+
+def read_vector_blobs(conn: sqlite3.Connection, ids: list[int]) -> dict[int, bytes]:
+    """Every listed photo's image vector as its stored bytes, batched, for a caller that
+    fingerprints the vectors it reads."""
     if not ids:
         return {}
     placeholders = ", ".join("?" for _ in ids)
     return {
-        row["rowid"]: from_blob(row["embedding"])
+        row["rowid"]: row["embedding"]
         for row in conn.execute(
             f"SELECT rowid, embedding FROM photo_vec WHERE rowid IN ({placeholders})", ids
         )
