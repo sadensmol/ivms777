@@ -95,6 +95,16 @@ def fail(conn: sqlite3.Connection, photo_id: int, stage: str, error: str) -> Non
     )
 
 
+def fail_for_good(conn: sqlite3.Connection, photo_id: int, stage: str, error: str) -> None:
+    """Fail one job at once, with no attempt left: a retry would only repeat the same
+    long failure (a transcode that ran to its deadline, design §8)."""
+    conn.execute(
+        "UPDATE jobs SET attempts = attempts + 1, status = 'failed', error = ?, updated_at = ?"
+        " WHERE photo_id = ? AND stage = ? AND status != 'cancelled'",
+        (error, _now(), photo_id, stage),
+    )
+
+
 def reprocess(
     conn: sqlite3.Connection, owner_id: int, from_stage: str, to_stage: str | None = None
 ) -> int:
@@ -180,6 +190,13 @@ def cancel_unfinished(conn: sqlite3.Connection, photo_id: int) -> int:
         (_now(), photo_id),
     )
     return cursor.rowcount
+
+
+def resume_clip(conn: sqlite3.Connection, photo_id: int) -> None:
+    """Start one clip's processing again after a cancel or a failure (design §8): its
+    preparation and every later clip stage become pending with no attempts, because
+    each later stage reads the frames that preparation makes."""
+    _requeue(conn, [photo_id], VIDEO_STAGES[0], None)
 
 
 def cancel_requested(conn: sqlite3.Connection, photo_id: int, stage: str) -> bool:

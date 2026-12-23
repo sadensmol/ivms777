@@ -41,11 +41,12 @@ def caption_handler(
         row = conn.execute(
             "SELECT content_hash, thumb_key, media_type FROM photos WHERE id = ?", (photo_id,)
         ).fetchone()
-        if row["thumb_key"] is None:
-            return  # no thumbnail yet -> nothing to caption; skip cleanly, don't crash
         if row["media_type"] == "video":
+            # A clip is captioned from its sampled frames; it waits until they exist.
             _caption_frames(conn, derived, models_client, photo_id)
             return
+        if row["thumb_key"] is None:
+            return  # no thumbnail yet -> nothing to caption; skip cleanly, don't crash
         detail_key = thumb_key(row["content_hash"], detail_px)
         # Prefer the detail thumbnail; fall back to the grid one the photo already has.
         image_key = detail_key if derived.exists(detail_key) else row["thumb_key"]

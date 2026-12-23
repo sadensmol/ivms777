@@ -451,10 +451,11 @@ re-processing the library when a better model arrives.
 body to a temporary file in the data folder in 1 MB chunks, hashes it in chunks,
 and checks with the bundled ffmpeg (`imageio-ffmpeg`) that it holds a decodable
 video stream; a truncated, unreadable or audio-only file, or one that declares more
-than 3 hours, is refused (415) and leaves
+than 3 hours or a frame larger than 8K UHD (7680 × 4320 pixels), is refused (415) and leaves
 no item and no stored file. Every ffmpeg call that reads an upload forces the
 QuickTime/MP4 demuxer and the local-file protocol, so a playlist or concat script
-named like a clip never makes ffmpeg open another file or a URL. Only then is it copied, in chunks, under its content
+named like a clip never makes ffmpeg open another file or a URL, and sets
+`-max_pixels` to the 8K UHD limit, so decode memory stays bounded. Only then is it copied, in chunks, under its content
 key (`Storage.write_file`, a temporary name renamed into place). Bytes already held
 by any account keep their existing key, whatever the suffix. The row is written in
 one short write transaction, which also finds a copy of the same bytes that arrived
@@ -1881,8 +1882,11 @@ The design decisions that matter:
   threads. The browser copy has a wall-clock deadline (20 s per clip second, at
   least 10 minutes, at most 12 hours) that kills a stalled ffmpeg and publishes no
   copy, and its output stops at the declared length plus 2 s and at 64 MB plus 4 MB
-  per clip second. `video_prepare` refuses a stored clip that declares more than 3
-  hours, as receipt does. ffmpeg
+  per clip second. A run that reaches its deadline fails at once, with no retry.
+  `video_prepare` refuses a stored clip that declares more than 3 hours or a frame
+  larger than 8K UHD, as receipt does. A drain pass makes the thumbnails first and
+  starts no further clip once it has spent a minute preparing clips, so a long
+  transcode holds back photos, deletions and other clips for one clip at most. ffmpeg
   writes to temporary files and publishes each file whole under
   `video/<hash>/` in derived storage; decoded frames and encoded video never pass
   through Python. Its progress feeds `jobs.progress`. The first frame is the poster:
@@ -1892,15 +1896,18 @@ The design decisions that matter:
   taxonomy treat it like a photo. `caption` calls `/caption` once per frame and
   writes the clip's caption as the frames' captions in time order (`m:ss caption`
   per line), with the poster's title and description. A stage that needs frames
-  that do not exist yet waits with no attempt counted. A request that drains
+  that do not exist yet (`thumbnail`, `embed`, `taxonomy`, `caption`) waits with no
+  attempt counted. A request that drains
   inline (upload finish) never prepares a clip; the worker does. Clips never reach
   the face stage, perceptual hashing, near-duplicate stacks or the memory pools.
 - **A long clip can be cancelled.** `POST /photo/{id}/processing/cancel` marks every
   pending or running stage of the clip `cancelled`; a running `video_prepare` stops
   its ffmpeg, and a result that arrives after the cancel or a deletion is never
-  recorded. No backfill restarts a cancelled stage; a Reprocess does. The original
-  stays. `/upload` lists each clip in progress with its stage, a percentage and
-  Cancel.
+  recorded. No backfill restarts a cancelled stage. `POST
+  /photo/{id}/processing/resume` makes the clip's preparation and every later clip
+  stage pending again, for that clip only. The original stays. `/upload` lists each
+  clip in progress with its stage, a percentage and Cancel, and each stopped clip
+  (cancelled or failed) with Resume; the clip's own page shows the same button.
 - **Stages drain library-wide in order, not per photo** — every photo is embedded
   and tagged before any is captioned. On the 8 GB Jetson this is what keeps SigLIP
   and the captioner from being needed at once, and it means search + "similar" work

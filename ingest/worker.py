@@ -1,9 +1,18 @@
 import sqlite3
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from ingest.jobs import STAGES, claim_next, complete, defer, fail, requeue_running
+from ingest.jobs import (
+    STAGES,
+    claim_next,
+    complete,
+    defer,
+    fail,
+    fail_for_good,
+    requeue_running,
+)
 from ingest.thumbs import make_thumbnails
 from storage.base import Storage
 
@@ -25,13 +34,22 @@ class StageCancelled(Exception):
     """The owner cancelled the item while the stage ran; its job stays cancelled (§8)."""
 
 
+class StageFailedForGood(Exception):
+    """The stage failed in a way a retry would only repeat at the same cost; the job
+    fails at once with no further attempt (§8)."""
+
+
 def drain(
     conn: sqlite3.Connection,
     handlers: dict[str, StageHandler],
     stages: tuple[str, ...] = STAGES,
     *,
     should_preempt: Callable[[], bool] = lambda: False,
+    budget_s: float | None = None,
 ) -> dict[str, int]:
+    """Run each stage's pending jobs in order. With `budget_s`, a stage claims no
+    further job once it has run that many seconds in this call; it always runs at
+    least one. `None` drains the stage."""
     completed: dict[str, int] = {}
     for stage in stages:
         handler = handlers.get(stage)
@@ -39,9 +57,12 @@ def drain(
             continue
         done = 0
         attempted: set[int] = set()
+        started = time.monotonic()
         while True:
             if should_preempt():
                 raise Preempted()  # yield BEFORE claiming another photo (§8.1)
+            if budget_s is not None and attempted and time.monotonic() - started >= budget_s:
+                break
             photo_id = claim_next(conn, stage, exclude=attempted)
             if photo_id is None:
                 break
@@ -57,6 +78,8 @@ def drain(
                 defer(conn, photo_id, stage, str(waiting))
             except StageCancelled:
                 continue
+            except StageFailedForGood as error:
+                fail_for_good(conn, photo_id, stage, str(error))
             except Exception as error:  # noqa: BLE001 - one bad file must never stall the queue
                 fail(conn, photo_id, stage, str(error))
             else:

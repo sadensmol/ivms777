@@ -30,6 +30,19 @@
       {% endfor %}
     </ul>
   {% endif %}
+  {% if stopped_clips %}
+    <h3>{{ t("Stopped videos") }}</h3>
+    <ul class="clip-progress">
+      {% for clip in stopped_clips %}
+        <li>
+          <span>{{ clip['path'] }}</span>
+          <form method="post" action="/photo/{{ clip['id'] }}/processing/resume" class="reprocess-one">
+            <button type="submit" class="reprocess-btn">{{ t("Resume processing") }}</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
   {% if failures %}
     <h3 class="failed">{{ t("Failed files") }}</h3>
     <ul>

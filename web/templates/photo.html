@@ -167,6 +167,10 @@
         <form method="post" action="/photo/{{ photo['id'] }}/processing/cancel">
           <button type="submit" class="reprocess-btn danger">{{ t("Cancel processing") }}</button>
         </form>
+      {% elif clip_stopped %}
+        <form method="post" action="/photo/{{ photo['id'] }}/processing/resume">
+          <button type="submit" class="reprocess-btn">{{ t("Resume processing") }}</button>
+        </form>
       {% endif %}
     {% endif %}
 

@@ -4,8 +4,8 @@ app's best-effort inline drain after an upload (`web.app`).
 The pass is split into two groups by dependency, so a failure of the heavy
 backend never blocks the light stage (§8, stages are independent):
 
-1. **GPU/inference-free** — clip preparation (sampled frames and the browser copy,
-   ffmpeg only), thumbnails, EXIF place facets, folder deletions,
+1. **GPU/inference-free** — thumbnails, then clip preparation for at most a minute
+   of starts per pass (sampled frames and the browser copy, ffmpeg only), EXIF place facets, folder deletions,
    photo removals, saved-voice deletions, perceptual hashes and near-duplicate
    groups (§6.1). These are what make an uploaded photo *appear in the library*
    (the grid shows photos with a `thumb_key`), so they must run even when the
@@ -49,6 +49,10 @@ from models.catalog import face_model_for
 
 logger = logging.getLogger("ivms777.pipeline")
 
+# How long one pass keeps starting clip preparations; the clip that runs past it is
+# finished, and the next clip waits for the next pass.
+CLIP_PREPARE_BUDGET_S = 60.0
+
 
 def drain_pass(context, vocab, should_preempt=lambda: False, *, prepare_videos=True) -> None:
     """Run one drain pass over `context`'s library. Never raises for a backend
@@ -82,17 +86,24 @@ def drain_pass(context, vocab, should_preempt=lambda: False, *, prepare_videos=T
         )
     # The saved-voice deletion outbox (D33). Never raises for one row (it logs it).
     process_all_voice_deletions(conn, context.voices)
-    handlers = {
+    thumbnails = {
         "thumbnail": thumbnail_handler(
             context.originals, context.derived,
             settings.thumb_grid_px, settings.thumb_detail_px,
         ),
     }
+    # Photos get their thumbnails before any clip is prepared, and a pass starts no
+    # further clip once `CLIP_PREPARE_BUDGET_S` is spent: a transcode may take hours,
+    # and it must never hold back the photos, deletions and clips of other accounts
+    # until every clip is done (§8).
+    drain(conn, thumbnails)
     if prepare_videos:
-        handlers["video_prepare"] = video_prepare_handler(
-            context.originals, context.derived, settings.thumb_detail_px,
-        )
-    drain(conn, handlers)
+        drain(conn, {
+            "video_prepare": video_prepare_handler(
+                context.originals, context.derived, settings.thumb_detail_px,
+            ),
+        }, budget_s=CLIP_PREPARE_BUDGET_S)
+        drain(conn, thumbnails)  # the clip just prepared shows its poster at once
     backfill_phashes(conn, context.derived, settings.thumb_detail_px)
     # Near-duplicate groups never cross accounts (§6.1): each account is grouped alone.
     rule = DuplicateRule(

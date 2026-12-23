@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from ingest.jobs import cancel_requested, record_progress, reprocess_one
-from ingest.worker import StageCancelled, StageHandler
+from ingest.worker import StageCancelled, StageFailedForGood, StageHandler
 from storage.base import Storage
 
 CLIP_SUFFIXES = frozenset({".mp4", ".mov", ".m4v"})
@@ -37,6 +37,10 @@ FRAME_TIMEOUT_S = 120
 # A clip is a camera or phone recording. A container that declares more is refused:
 # its declared length would size every later limit.
 MAX_CLIP_SECONDS = 3 * 3600
+# The largest frame ffmpeg may decode: 8K UHD. A bigger frame is refused before decode,
+# so a small file that declares a huge frame cannot take gigabytes of the Jetson memory
+# the models service shares.
+MAX_FRAME_PIXELS = 7680 * 4320
 # A transcode may take a while on the Jetson CPU, but never forever.
 TRANSCODE_MIN_TIMEOUT_S = 600
 TRANSCODE_SECONDS_PER_CLIP_SECOND = 20
@@ -150,9 +154,13 @@ def _input(source: Path) -> list[str]:
     The uploaded bytes are untrusted, so ffmpeg never guesses what they are: the
     QuickTime/MP4 demuxer is forced and only the local-file protocol is allowed. A
     guessed demuxer could read a playlist or a concat script, which opens other local
-    files or URLs and turns an upload into a read of the server's disk.
+    files or URLs and turns an upload into a read of the server's disk. The decoder
+    refuses a frame larger than `MAX_FRAME_PIXELS`, so decode memory stays bounded.
     """
-    return ["-protocol_whitelist", "file", "-f", "mov", "-i", f"file:{source}"]
+    return [
+        "-protocol_whitelist", "file", "-max_pixels", str(MAX_FRAME_PIXELS),
+        "-f", "mov", "-i", f"file:{source}",
+    ]
 
 
 def _container_metadata(report: str) -> dict[str, str]:
@@ -233,9 +241,15 @@ def probe_video(source: Path) -> VideoMetadata:
 
 
 def check_length(source: Path, metadata: VideoMetadata) -> None:
-    """Refuse a clip with no duration or size, or one longer than `MAX_CLIP_SECONDS`."""
+    """Refuse a clip with no duration or size, a frame larger than `MAX_FRAME_PIXELS`,
+    or one longer than `MAX_CLIP_SECONDS`."""
     if metadata.seconds <= 0 or metadata.width <= 0 or metadata.height <= 0:
         raise UnreadableVideoError(f"{source.name}: no duration or size")
+    if metadata.width * metadata.height > MAX_FRAME_PIXELS:
+        raise UnreadableVideoError(
+            f"{source.name}: a {metadata.width}x{metadata.height} frame is larger than"
+            f" {MAX_FRAME_PIXELS} pixels"
+        )
     if metadata.seconds > MAX_CLIP_SECONDS:
         raise UnreadableVideoError(
             f"{source.name}: declares {metadata.seconds:.0f} s, more than {MAX_CLIP_SECONDS} s"
@@ -403,6 +417,10 @@ def video_prepare_handler(originals: Storage, derived: Storage, frame_edge: int)
             )
         except PreparationCancelled as cancelled:
             raise StageCancelled() from cancelled
+        except (TimeoutError, subprocess.TimeoutExpired) as expired:
+            # An ffmpeg run that reached its deadline would reach it again: one account's
+            # clip must not hold the shared worker for several deadlines (§8).
+            raise StageFailedForGood(str(expired)) from expired
         _record(conn, derived, photo_id, row["content_hash"], metadata, prepared)
 
     return handle

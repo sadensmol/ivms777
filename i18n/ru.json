@@ -1056,5 +1056,7 @@
  "Camera": "Камера",
  "Size": "Размер",
  "Cancel processing": "Отменить обработку",
- "Videos in progress": "Видео в обработке"
+ "Videos in progress": "Видео в обработке",
+ "Stopped videos": "Остановленные видео",
+ "Resume processing": "Возобновить обработку"
 }
