@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +16,9 @@ from ingest.jobs import (
     stage_counts,
     stage_speed,
 )
+from ingest.video import playback_key, video_prepare_handler
+from ingest.worker import drain
+from storage.local import LocalStorage
 from tests.factories import add_photo, receive_clip
 from tests.fixtures import make_clip, process_library
 from web.app import create_app
@@ -232,4 +236,42 @@ def test_a_repeated_cancel_is_harmless_and_the_work_stays_cancelled(
 
     assert (first.status_code, again.status_code) == (303, 303)
     assert set(_clip_jobs(ctx, photo_id).values()) == {"cancelled"}
+    assert _original(ctx, photo_id) == original
+
+
+class _CancelOnPublish(LocalStorage):
+    def __init__(self, root: Path, key: str, cancel) -> None:
+        super().__init__(root)
+        self.key = key
+        self.cancel = cancel
+
+    def write_file(self, key: str, source: Path) -> None:
+        super().write_file(key, source)
+        if key == self.key:
+            self.cancel()
+
+
+def test_a_cancel_that_arrives_after_preparation_finished_records_nothing(
+    client, tmp_path
+):
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+    content_hash = ctx.conn.execute(
+        "SELECT content_hash FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()["content_hash"]
+    derived = _CancelOnPublish(
+        ctx.derived.root, playback_key(content_hash),
+        lambda: client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False),
+    )
+
+    drain(ctx.conn, {"video_prepare": video_prepare_handler(ctx.originals, derived, 320)},
+          ("video_prepare",))
+
+    row = ctx.conn.execute(
+        "SELECT playback_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()
+    assert row["playback_key"] is None
+    assert ctx.conn.execute(
+        "SELECT count(*) FROM video_frames WHERE photo_id = ?", (photo_id,)
+    ).fetchone()[0] == 0
+    assert _clip_jobs(ctx, photo_id)["video_prepare"] == "cancelled"
     assert _original(ctx, photo_id) == original

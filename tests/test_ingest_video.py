@@ -1,7 +1,14 @@
+import sys
+import threading
+import time
+
+import imageio_ffmpeg
 import pytest
 
-from ingest.video import VideoMetadata, probe_video
-from tests.fixtures import CLIP_CAMERA, CLIP_SIZE, make_clip
+from ingest import video
+from ingest.video import PrepareParams, UnreadableVideoError, VideoMetadata, probe_video
+from storage.local import LocalStorage
+from tests.fixtures import CLIP_CAMERA, CLIP_SIZE, make_clip, sha
 
 DURATION_TOLERANCE_S = 0.5
 
@@ -54,3 +61,62 @@ def test_probe_reports_the_display_rotation_of_an_upright_phone_clip(tmp_path):
 
     assert facts.seconds > 0
     assert facts.rotation % 180 == 90
+
+
+STALL_S = 40
+DEADLINE_BOUND_S = 15
+STALLING_FFMPEG = """
+import os, sys, time
+if "-progress" in sys.argv:
+    time.sleep({stall})
+    sys.exit(0)
+os.execv(os.environ["REAL_FFMPEG"], [os.environ["REAL_FFMPEG"], *sys.argv[1:]])
+"""
+
+
+def test_probe_refuses_a_concat_script_that_reads_a_neighbouring_file(tmp_path):
+    # S1: ffmpeg auto-detected the concat demuxer and read another local file.
+    make_clip(tmp_path / "neighbour.mp4", ("blue",), 2.0)
+    script = tmp_path / "clip.mov"
+    script.write_text("ffconcat version 1.0\nfile neighbour.mp4\nduration 2.0\n")
+
+    with pytest.raises(UnreadableVideoError):
+        probe_video(script)
+
+
+def test_a_stalled_transcode_is_stopped_at_its_deadline(tmp_path, monkeypatch):
+    # S2: the progress read loop had no deadline, so a stalled transcode ran forever.
+    clip = make_clip(tmp_path / "clip.mp4", ("red",), 2.0)
+    fake = tmp_path / "stalling-ffmpeg"
+    fake.write_text(f"#!{sys.executable}\n{STALLING_FFMPEG.format(stall=STALL_S)}")
+    fake.chmod(0o755)
+    monkeypatch.setenv("REAL_FFMPEG", imageio_ffmpeg.get_ffmpeg_exe())
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(fake))
+    monkeypatch.setattr(video, "TRANSCODE_MIN_TIMEOUT_S", 1)
+    monkeypatch.setattr(video, "TRANSCODE_SECONDS_PER_CLIP_SECOND", 1)
+    derived = LocalStorage(tmp_path / "derived")
+    params = PrepareParams(
+        source=clip,
+        content_hash=sha(clip.read_bytes()),
+        metadata=VideoMetadata(seconds=2.0, width=CLIP_SIZE[0], height=CLIP_SIZE[1]),
+        frame_edge=320,
+    )
+    outcome: list[BaseException | None] = []
+
+    def prepare():
+        try:
+            video.prepare_video(params, derived)
+            outcome.append(None)
+        except BaseException as error:  # noqa: BLE001 - the test asserts on it
+            outcome.append(error)
+
+    started = time.monotonic()
+    worker = threading.Thread(target=prepare, daemon=True)
+    worker.start()
+    worker.join(timeout=DEADLINE_BOUND_S)
+
+    assert not worker.is_alive(), (
+        f"transcode still running after {time.monotonic() - started:.0f} s"
+    )
+    assert outcome and outcome[0] is not None
+    assert not derived.exists(video.playback_key(params.content_hash))

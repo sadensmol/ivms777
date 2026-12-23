@@ -379,3 +379,21 @@ def test_receive_file_leaves_absent_clip_facts_unknown(conn, originals, tmp_path
     ).fetchone()
     assert row["shot_at"] is None
     assert row["camera"] is None
+
+
+def test_receive_file_refuses_a_concat_script_named_like_a_clip(conn, originals, tmp_path):
+    # S1: a concat script passed as a .mov made ffmpeg read the file next to it.
+    make_clip(tmp_path / "src" / "neighbour.mp4", ("blue",), 2.0)
+    script = tmp_path / "src" / "clip.mov"
+    script.write_text("ffconcat version 1.0\nfile neighbour.mp4\nduration 2.0\n")
+    upload_id = add_upload(conn)
+
+    with pytest.raises(ValueError) as refused:
+        receive_file(conn, originals, ReceiveFileParams(
+            owner_id=1, upload_id=upload_id, rel_path="Trip/clip.mov",
+            declared_hash=sha(script.read_bytes()), source=script,
+        ))
+
+    assert not isinstance(refused.value, HashMismatchError)
+    assert conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 0
+    assert _stored_files(originals) == []
