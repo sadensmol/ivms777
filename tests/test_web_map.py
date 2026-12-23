@@ -269,3 +269,20 @@ def test_map_uses_the_session_owner_even_when_another_owner_is_requested(
     assert bob_members.json() == {"photo_ids": [2], "next_offset": None}
     assert foreign_cell.status_code == 200
     assert foreign_cell.json() == {"photo_ids": [], "next_offset": None}
+
+
+def test_map_refuses_a_cell_written_with_non_decimal_digits(settings: Settings) -> None:
+    # str.isdigit() accepts "²" but int() refuses it: the cell lookups answered 500.
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(settings)
+    add_photo(app.state.context.conn, photo_id=1, content_hash="digits", gps_lat=10, gps_lon=10)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        members = client.get("/api/map/photos", params={"cell": "0:²:3"})
+        page = client.get("/map", params={"map_cell": "0:²:3"})
+        leaf = client.get("/photo/1", params={"ctx": "map:0:²:3", "map_cell": "0:²:3"})
+
+    assert members.status_code == 422
+    assert isinstance(members.json().get("detail"), str)
+    assert page.status_code == 200
+    assert leaf.status_code == 200
+    assert leaf.context["collection"]["title"] == "Library"
