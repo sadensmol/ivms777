@@ -28,3 +28,7 @@ serves links while the main app, the worker and the models service are all down.
 ## Memory language
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
+
+## Private sharing
+
+- Private links give account-free, read-only access to one memory or album; preserve random tokens, optional expiry, active-link management, revoke, and metadata/name privacy in [docs/design.md §3.2](docs/design.md).
