@@ -128,7 +128,8 @@ bytes the app asks for.
 - **Which files.** Files in the folders and in all their subfolders whose names
   match the browser's still-image list (JPEG, PNG, GIF, BMP, WebP, TIFF, HEIC/HEIF,
   AVIF, JPEG XL and camera RAW). Videos and other files are skipped. Symlinks are
-  not followed.
+  not followed. A folder inside another folder you name is refused; name only the
+  outer one.
 - **Only finished files.** A photo is sent only after two scans in a row see the same
   size and modification time. A file that changes while it is hashed or sent waits for
   the next scan.
@@ -136,10 +137,11 @@ bytes the app asks for.
   the folders again and the app's probe answer decides what is still missing, so only
   the missing photos are sent.
 - **Failures.** When the app is down or slow, the pending photos wait for the next
-  scan; the command keeps running. A file the app cannot open, or a path the app
-  refuses (for example one longer than 1,024 characters), is skipped until it
-  changes; the other photos still go. A file name that is not valid UTF-8 is skipped
-  with one warning.
+  scan; the command keeps running. A photo the app refuses — it cannot open it, the
+  path is too long (over 1,024 characters), or a proxy refuses its size — is skipped
+  until it changes; the other photos still go. A file name that is not valid UTF-8,
+  and a subfolder that cannot be read, are each named in one warning. An answer that
+  is not from an ivms777 app (a wrong `--url`) stops the command with exit 1.
 - **Login.** On an app with accounts (§3.2), `--login` names the account and the
   password is asked for without echo. Without `--login`, the command asks for both
   when the app first asks to log in. Nothing is saved. A wrong password, an ended

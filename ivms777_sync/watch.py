@@ -50,6 +50,12 @@ class AccessRefused(WatchError):
         self.stage = stage
 
 
+class UnexpectedAnswer(WatchError):
+    def __init__(self, stage: str) -> None:
+        super().__init__(f"{stage}: the answer is not from an ivms777 app; check --url")
+        self.stage = stage
+
+
 class _PassFailed(WatchError):
     pass
 
@@ -86,11 +92,12 @@ def _signature(details: os.stat_result) -> _Signature:
 
 class Watcher:
     def __init__(self, roots: Sequence[Path], client: httpx.Client) -> None:
-        self._roots = list(dict.fromkeys(Path(root).absolute() for root in roots))
+        self._roots = list(dict.fromkeys(Path(root).resolve() for root in roots))
         self._client = client
         self._seen: dict[Path, _Signature] = {}
         self._settled: dict[Path, _Signature] = {}
         self._unsendable: set[Path] = set()
+        self._unreadable: set[str] = set()
         self._open_receipts: list[int] = []
         self._sent = 0
 
@@ -120,7 +127,13 @@ class Watcher:
 
     def _scan(self, root: Path) -> list[_Photo]:
         observed: dict[Path, _Photo] = {}
-        for folder, _, names in root.walk(follow_symlinks=False):
+
+        def unreadable(error: OSError) -> None:
+            if str(error.filename) not in self._unreadable:
+                logger.warning("scan %s: cannot read a folder: %s", root.name, error)
+                self._unreadable.add(str(error.filename))
+
+        for folder, _, names in root.walk(follow_symlinks=False, on_error=unreadable):
             for name in sorted(names):
                 path = folder / name
                 if path.suffix.lower() not in IMAGE_SUFFIXES:
@@ -188,7 +201,9 @@ class Watcher:
 
     def _upload(self, label: str, photos: list[_HashedPhoto]) -> None:
         response = self._post("start", "/api/upload/start", json={"root_label": label})
-        upload_id = int(self._checked("start", response).json()["upload_id"])
+        upload_id = self._field("start", response, "upload_id")
+        if not isinstance(upload_id, int):
+            raise UnexpectedAnswer("start")
         self._open_receipts.append(upload_id)
         try:
             for done, item in enumerate(photos, start=1):
@@ -219,7 +234,10 @@ class Watcher:
             )
             self._settled[photo.path] = photo.signature
             return
-        if item.content_hash not in self._checked("probe", response).json()["needed"]:
+        needed = self._field("probe", response, "needed")
+        if not isinstance(needed, list):
+            raise UnexpectedAnswer("probe")
+        if item.content_hash not in needed:
             self._settled[photo.path] = photo.signature
             return
         try:
@@ -255,6 +273,15 @@ class Watcher:
                 "upload: %s arrived with different bytes; it is hashed again next pass",
                 photo.rel_path,
             )
+            return
+        # A 404 means the receipt is gone, not that this photo is refused.
+        if response.is_client_error and response.status_code != 404:
+            logger.warning(
+                "upload: the app refused %s (%d); it is skipped until it changes",
+                photo.rel_path,
+                response.status_code,
+            )
+            self._settled[photo.path] = photo.signature
             return
         self._checked("upload", response)
         self._settled[photo.path] = photo.signature
@@ -296,6 +323,16 @@ class Watcher:
         if response.status_code == 403:
             raise AccessRefused(stage)
         return response
+
+    def _field(self, stage: str, response: httpx.Response, name: str) -> object:
+        try:
+            body = self._checked(stage, response).json()
+        except ValueError as error:
+            raise UnexpectedAnswer(stage) from error
+        if not isinstance(body, dict) or name not in body:
+            raise UnexpectedAnswer(stage)
+        field: object = body[name]
+        return field
 
     def _checked(self, stage: str, response: httpx.Response) -> httpx.Response:
         if not response.is_success:

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ivms777_sync.watch import AccessRefused, LoginRequired, Watcher
+from ivms777_sync.watch import LoginRequired, Watcher, WatchError
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ def _folder(value: str) -> Path:
         raise argparse.ArgumentTypeError(f"{value} is not a folder")
     if not os.access(path, os.R_OK | os.X_OK):
         raise argparse.ArgumentTypeError(f"{value} cannot be read")
-    return path.absolute()
+    return path.resolve()
 
 
 def _app_url(value: str) -> str:
@@ -95,13 +95,18 @@ def _watch(client: httpx.Client, folders: Sequence[Path], login: str | None) -> 
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    for folder in args.folders:
+        for other in args.folders:
+            if folder != other and folder.is_relative_to(other):
+                parser.error(f"{folder} is inside {other}; watch only the outer folder")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     with httpx.Client(base_url=args.url, timeout=_TIMEOUT, follow_redirects=False) as client:
         try:
             _watch(client, args.folders, args.login)
-        except (LoginRefused, AccessRefused) as refusal:
+        except (LoginRefused, WatchError) as refusal:
             logger.error("stopped: %s", refusal)
             return 1
         except KeyboardInterrupt:
