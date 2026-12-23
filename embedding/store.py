@@ -1,7 +1,10 @@
 import sqlite3
+import uuid
 
-from db.settings import delete_setting
+from db.settings import delete_setting, get_setting, set_setting
 from embedding.vectors import from_blob, to_blob
+
+_REVISION_KEY = "image_vectors_revision"
 
 
 def write_vector(conn: sqlite3.Connection, photo_id: int, vector: list[float]) -> None:
@@ -13,6 +16,13 @@ def write_vector(conn: sqlite3.Connection, photo_id: int, vector: list[float]) -
     row = conn.execute("SELECT owner_id FROM photos WHERE id = ?", (photo_id,)).fetchone()
     if row is not None:
         delete_setting(conn, row["owner_id"], "duplicates_signature")
+        set_setting(conn, row["owner_id"], _REVISION_KEY, uuid.uuid4().hex)
+
+
+def vectors_revision(conn: sqlite3.Connection, owner_id: int) -> str | None:
+    """A token that changes on every image-vector write of the owner, so a caller notices
+    a re-embed without reading the vectors. None until the owner's first write."""
+    return get_setting(conn, owner_id, _REVISION_KEY)
 
 
 def read_vector(conn: sqlite3.Connection, photo_id: int) -> list[float] | None:
@@ -26,17 +36,11 @@ def read_vectors(conn: sqlite3.Connection, ids: list[int]) -> dict[int, list[flo
     """Every listed photo's image vector, batched — mirrors `all_caption_vectors`
     so a caller scoring several candidates (e.g. `similar_photos`) never issues
     one query per id."""
-    return {photo_id: from_blob(blob) for photo_id, blob in read_vector_blobs(conn, ids).items()}
-
-
-def read_vector_blobs(conn: sqlite3.Connection, ids: list[int]) -> dict[int, bytes]:
-    """Every listed photo's image vector as its stored bytes, batched, for a caller that
-    fingerprints the vectors it reads."""
     if not ids:
         return {}
     placeholders = ", ".join("?" for _ in ids)
     return {
-        row["rowid"]: row["embedding"]
+        row["rowid"]: from_blob(row["embedding"])
         for row in conn.execute(
             f"SELECT rowid, embedding FROM photo_vec WHERE rowid IN ({placeholders})", ids
         )

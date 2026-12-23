@@ -21,8 +21,7 @@ from enum import StrEnum
 import numpy as np
 
 from config import Settings
-from embedding.store import read_vector_blobs
-from embedding.vectors import from_blob
+from embedding.store import read_vectors, vectors_revision
 from i18n import UserMessage
 
 logger = logging.getLogger(__name__)
@@ -182,12 +181,12 @@ def run_stacking(conn: sqlite3.Connection, owner_id: int, params: StackParams) -
         return StackOutcome.SKIPPED
     try:
         candidates = _candidates(conn, owner_id)
+        fingerprint = _fingerprint(candidates, vectors_revision(conn, owner_id))
         ordered = sorted(candidates, key=lambda pair: (pair[0].shot_at, pair[0].photo_id))
         _progress(conn, owner_id, STAGE_COMPARING, 0, len(ordered))
-        digests: dict[int, str] = {}
         try:
-            groups = find_stacks(_stream(conn, owner_id, ordered, digests), params)
-            _save(conn, owner_id, groups, _fingerprint(candidates, digests), params)
+            groups = find_stacks(_stream(conn, owner_id, ordered), params)
+            _save(conn, owner_id, groups, fingerprint, params)
         except _Cancelled:
             _finish(conn, owner_id, "cancelled")
             logger.info("stacking for owner %s cancelled", owner_id)
@@ -439,19 +438,13 @@ def _candidates(conn: sqlite3.Connection, owner_id: int) -> list[tuple[_Candidat
 
 
 def _library_fingerprint(conn: sqlite3.Connection, owner_id: int) -> str:
-    """The owner's stackable library as it is now, its image vectors read a chunk at a time."""
-    candidates = _candidates(conn, owner_id)
-    ids = [candidate.photo_id for candidate, _ in candidates]
-    digests: dict[int, str] = {}
-    for start in range(0, len(ids), _CHUNK_MAX):
-        blobs = read_vector_blobs(conn, ids[start:start + _CHUNK_MAX])
-        digests.update((photo_id, _digest(blob)) for photo_id, blob in blobs.items())
-    return _fingerprint(candidates, digests)
+    """The owner's stackable library as it is now; reads no vector."""
+    return _fingerprint(_candidates(conn, owner_id), vectors_revision(conn, owner_id))
 
 
-def _fingerprint(candidates: list[tuple[_Candidate, str]], digests: Mapping[int, str]) -> str:
-    payload = json.dumps([[c.photo_id, c.shot_at.isoformat(), model, digests.get(c.photo_id)]
-                          for c, model in candidates])
+def _fingerprint(candidates: list[tuple[_Candidate, str]], revision: str | None) -> str:
+    payload = json.dumps([revision, [[c.photo_id, c.shot_at.isoformat(), model]
+                                     for c, model in candidates]])
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -460,30 +453,23 @@ def _signature(fingerprint: str, params: StackParams) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _digest(blob: bytes) -> str:
-    return hashlib.sha256(blob).hexdigest()
-
-
 def _stream(
-    conn: sqlite3.Connection, owner_id: int, ordered: list[tuple[_Candidate, str]],
-    digests: dict[int, str],
+    conn: sqlite3.Connection, owner_id: int, ordered: list[tuple[_Candidate, str]]
 ) -> Iterator[StackPhoto]:
-    """The photos with their vectors in capture-time order, read a chunk at a time; the
-    digest of every vector read goes into `digests`. After each read it records the
-    progress and stops when the owner asked to cancel."""
+    """The photos with their vectors in capture-time order, read a chunk at a time. After
+    each read it records the progress and stops when the owner asked to cancel."""
     total = len(ordered)
     chunk = max(1, min(_CHUNK_MAX, total // 100 or 1))
     for start in range(0, total, chunk):
         part = [candidate for candidate, _ in ordered[start:start + chunk]]
-        blobs = read_vector_blobs(conn, [c.photo_id for c in part])
+        vectors = read_vectors(conn, [c.photo_id for c in part])
         if _cancel_requested(conn, owner_id):
             raise _Cancelled()
         for candidate in part:
-            blob = blobs.get(candidate.photo_id)
-            if blob is not None:
-                digests[candidate.photo_id] = _digest(blob)
+            vector = vectors.get(candidate.photo_id)
+            if vector is not None:
                 yield StackPhoto(photo_id=candidate.photo_id, shot_at=candidate.shot_at,
-                                 vector=from_blob(blob))
+                                 vector=vector)
         _progress(conn, owner_id, STAGE_COMPARING, start + len(part), total)
 
 

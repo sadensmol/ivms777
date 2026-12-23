@@ -1759,11 +1759,15 @@ library with its best shot, the **cover**, on top.
   running and either the owner asked for a run or the library signature differs from
   the one the stored stacks were built from. The signature covers the library
   fingerprint (the stackable photos, their capture times, their vector models and the
-  stored bytes of their image vectors) and both bounds, so a re-index that writes new
-  vectors under the same model name makes the job due. The fingerprint reads the vectors
-  in chunks and holds none of them. The run reads the photos in capture-time
-  order with a sliding window, so it holds only a few vectors at once, and it
-  fingerprints the very vectors it compares. Its stages are
+  owner's vector revision) and both bounds. The vector revision is a token in
+  `app_settings` (`image_vectors_revision`) that every image-vector write of the owner
+  replaces (`embedding.store.write_vector`, beside the `duplicates_signature` it clears),
+  so a re-index that writes new vectors under the same model name makes the job due.
+  The fingerprint reads no vector, so the due check, Cancel and the save transaction stay
+  cheap. The run reads the photos in capture-time
+  order with a sliding window, so it holds only a few vectors at once; it takes the
+  fingerprint before it reads them, so a vector written meanwhile changes the
+  revision. Its stages are
   **Reading photos**, **Comparing photos** and
   **Saving stacks**; it writes the stage, the progress and its state to `stack_runs`,
   and checks the cancel flag there at every progress step. It replaces the owner's

@@ -163,7 +163,9 @@ chat_messages (
 -- planned-update notice `notice.update_at` (design §13). A MISSING slot row means
 -- "env override, else profile default" — never a written-out default, so an untouched
 -- install and a fresh library resolve identically. Schema 17 moved the owner-1 slot
--- rows to the app scope.
+-- rows to the app scope. An account row `image_vectors_revision` holds a random token
+-- that every image-vector write of the account replaces; the stacking fingerprint
+-- (stack_runs) reads it instead of the vectors (design §6.3).
 app_settings (
   owner_id   INTEGER NOT NULL,
   key        TEXT NOT NULL,
@@ -509,7 +511,7 @@ stack_runs (
   done                INTEGER NOT NULL DEFAULT 0,
   total               INTEGER NOT NULL DEFAULT 0,
   signature           TEXT,                   -- the library signature (fingerprint + both bounds) the stored stacks were built from
-  cancelled_signature TEXT,                   -- the library fingerprint (photos, times, models, vector bytes) the owner cancelled at
+  cancelled_signature TEXT,                   -- the library fingerprint (photos, times, models, vector revision) the owner cancelled at
   requested_at        TEXT,                   -- the owner asked for a run (Find stacks again)
   cancel_requested_at TEXT,                   -- the owner asked the running job to stop
   started_at          TEXT,
