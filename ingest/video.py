@@ -34,9 +34,18 @@ PLAYBACK_MAX_FPS = 30
 FFMPEG_THREADS = 2
 PROBE_TIMEOUT_S = 60
 FRAME_TIMEOUT_S = 120
+# A clip is a camera or phone recording. A container that declares more is refused:
+# its declared length would size every later limit.
+MAX_CLIP_SECONDS = 3 * 3600
 # A transcode may take a while on the Jetson CPU, but never forever.
 TRANSCODE_MIN_TIMEOUT_S = 600
 TRANSCODE_SECONDS_PER_CLIP_SECOND = 20
+TRANSCODE_MAX_TIMEOUT_S = 12 * 3600
+# The browser copy never runs past the declared length plus this margin, and never
+# grows past a size far above what CRF 23 at 1280 px and 30 fps writes.
+PLAYBACK_EXTRA_SECONDS = 2
+PLAYBACK_BASE_BYTES = 64 * 1024 * 1024
+PLAYBACK_BYTES_PER_SECOND = 4 * 1024 * 1024
 
 _DURATION = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
 _VIDEO_STREAM = re.compile(r"Stream #\d+:\d+.*?: Video: .*?(\d{2,5})x(\d{2,5})")
@@ -223,10 +232,19 @@ def probe_video(source: Path) -> VideoMetadata:
     )
 
 
-def check_decodable(source: Path, metadata: VideoMetadata) -> None:
-    """Decode the first video frame; raise when the clip has none to give."""
+def check_length(source: Path, metadata: VideoMetadata) -> None:
+    """Refuse a clip with no duration or size, or one longer than `MAX_CLIP_SECONDS`."""
     if metadata.seconds <= 0 or metadata.width <= 0 or metadata.height <= 0:
         raise UnreadableVideoError(f"{source.name}: no duration or size")
+    if metadata.seconds > MAX_CLIP_SECONDS:
+        raise UnreadableVideoError(
+            f"{source.name}: declares {metadata.seconds:.0f} s, more than {MAX_CLIP_SECONDS} s"
+        )
+
+
+def check_decodable(source: Path, metadata: VideoMetadata) -> None:
+    """Decode the first video frame; raise when the clip has none to give."""
+    check_length(source, metadata)
     result = subprocess.run(
         [_ffmpeg(), "-v", "error", "-nostdin", "-xerror", "-threads", str(FFMPEG_THREADS),
          *_input(source), "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"],
@@ -264,9 +282,14 @@ def _transcode(params: PrepareParams, target: Path, on_progress: Callable[[float
         "-vf", _fit(PLAYBACK_MAX_EDGE), "-fpsmax", str(PLAYBACK_MAX_FPS),
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+        "-t", f"{seconds + PLAYBACK_EXTRA_SECONDS:.3f}",
+        "-fs", str(PLAYBACK_BASE_BYTES + math.ceil(seconds) * PLAYBACK_BYTES_PER_SECOND),
         "-progress", "pipe:1", "-nostats", "-f", "mp4", str(target),
     ]
-    timeout = max(TRANSCODE_MIN_TIMEOUT_S, seconds * TRANSCODE_SECONDS_PER_CLIP_SECOND)
+    timeout = min(
+        TRANSCODE_MAX_TIMEOUT_S,
+        max(TRANSCODE_MIN_TIMEOUT_S, seconds * TRANSCODE_SECONDS_PER_CLIP_SECOND),
+    )
     deadline = time.monotonic() + timeout
     with subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
@@ -367,6 +390,7 @@ def video_prepare_handler(originals: Storage, derived: Storage, frame_edge: int)
         if source is None or not source.is_file():
             raise FileNotFoundError(row["storage_key"])
         metadata = probe_video(source)
+        check_length(source, metadata)
         try:
             prepared = prepare_video(
                 PrepareParams(
