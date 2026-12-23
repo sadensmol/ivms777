@@ -152,6 +152,7 @@ from ingest.stacks import (
     job_status,
     list_stacks,
     stack_membership,
+    stack_of_photo,
 )
 from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
@@ -587,6 +588,8 @@ def create_app(settings: Settings) -> FastAPI:
         }
 
     KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned", "person")
+    # The one origin a stack leaf can name besides the library: the Review stacks page.
+    STACK_ORIGIN_REVIEW = "review"
 
     def _query_string(params: dict[str, str]) -> str:
         keep = {
@@ -2278,8 +2281,9 @@ def create_app(settings: Settings) -> FastAPI:
                             "notes": _memory_notes(ctx.conn, owner, key)}
             # The memory is gone (rebuilt) — fall back to the library.
         if ctx_param and ctx_param.startswith("stack:"):
-            # A near-duplicate stack opened from its library tile (§6.3, §13.1): the leaf
-            # pages within the stack, cover first; close returns to the library.
+            # A near-duplicate stack opened from its library tile or from the Review
+            # stacks page (§6.3, §13.1): the leaf pages within the stack, cover first;
+            # close returns to the page it was opened from (see _origin_url).
             stack = None
             try:
                 stack = get_stack(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
@@ -2386,9 +2390,19 @@ def create_app(settings: Settings) -> FastAPI:
             # its links, and close back to the library (§13.1).
             ctx_param = None
         if photo_id not in ids:
-            ids = _ordered_ids({})
-            collection = {"title": translate(ui_language(), "Library"), "description": None,
-                          "ids": ids}
+            # A stack member that is not its stack's tile (an old stack link) still pages
+            # from its stack's place in the filtered grid, never from the bare library.
+            library = collection if collection.get("is_library") else _photo_context(None, params)
+            stack = stack_of_photo(context().conn, current_owner(), photo_id)
+            members = set(stack.photo_ids) if stack is not None else set()
+            shown = [photo_id if tile_id in members else tile_id for tile_id in library["ids"]]
+            if photo_id in shown:
+                ids = shown
+                collection = {**library, "ids": ids}
+            else:
+                ids = _ordered_ids({})
+                collection = {"title": translate(ui_language(), "Library"),
+                              "description": None, "ids": ids}
             ctx_param = None
         return collection, ctx_param, ids
 
@@ -2428,6 +2442,9 @@ def create_app(settings: Settings) -> FastAPI:
                 return f"/organize?by={by}" + (f"&grain={grain}" if grain else "")
         if ctx_param and ctx_param.startswith("person:"):
             return f"/people/{ctx_param.split(':', 1)[1]}"
+        if (ctx_param and ctx_param.startswith("stack:")
+                and params.get("stack_origin") == STACK_ORIGIN_REVIEW):
+            return "/stacks"
         library_query = _query_string(params)
         library_url = "/library" + (f"?{library_query}" if library_query else "")
         if ctx_param and ctx_param.startswith(("similar:", "duplicates:")):
@@ -2542,6 +2559,8 @@ def create_app(settings: Settings) -> FastAPI:
             k: v for k, v in params.items()
             if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
             or k in KEEP_KEYS
+            or (k == "stack_origin" and v == STACK_ORIGIN_REVIEW
+                and bool(ctx_param) and ctx_param.startswith("stack:"))
         }
         return templates.TemplateResponse(
             request,

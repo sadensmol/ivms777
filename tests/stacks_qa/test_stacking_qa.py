@@ -1,7 +1,10 @@
 """AC1, AC4, AC6, AC7, AC9, AC10: the stacking job over stored photos, the owner's choices
 and the job's progress and Cancel."""
 
+import math
+
 from db.connection import connect
+from embedding.store import write_vector
 from ingest.pipeline import drain_pass
 from ingest.stacks import (
     StackOutcome,
@@ -35,6 +38,8 @@ from web.deps import build_context
 
 PARAMS = StackParams(min_cosine=0.92, max_gap_seconds=60.0)
 LATE_SECONDS = 600
+UNLIKE_AXIS = 9
+NEIGHBOUR_COSINE = 0.85
 
 
 def _burst(conn, photo_ids: tuple[int, ...] = (1, 2, 3), start: int = 0) -> None:
@@ -215,3 +220,77 @@ def test_find_stacks_again_after_a_cancel_makes_the_job_due_again(settings, conn
     request_run(conn, OWNER)
 
     assert stacking_due(conn, OWNER, PARAMS)
+
+
+def _stack_if_due(conn) -> None:
+    if stacking_due(conn, OWNER, PARAMS):
+        run_stacking(conn, OWNER, PARAMS)
+
+
+def _between(first: list[float], second: list[float]) -> list[float]:
+    total = [a + b for a, b in zip(first, second, strict=True)]
+    norm = math.sqrt(sum(value * value for value in total))
+    return [value / norm for value in total]
+
+
+def test_a_reindexed_vector_that_no_longer_looks_alike_leaves_the_stack(settings):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    context = build_context(settings)
+    vocab = load_vocab(VOCAB_PATH)
+    _burst(context.conn)
+    drain_pass(context, vocab)
+    assert stack_sets(list_stacks(context.conn, OWNER)) == {frozenset({1, 2, 3})}
+
+    write_vector(context.conn, 3, unit_vector(UNLIKE_AXIS))
+    drain_pass(context, vocab)
+
+    assert stack_sets(list_stacks(context.conn, OWNER)) == {frozenset({1, 2})}
+    assert 3 not in stack_membership(context.conn, OWNER)
+
+
+def test_a_reindexed_vector_that_now_looks_alike_joins_the_stack(conn):
+    _burst(conn, photo_ids=(1, 2))
+    add_indexed_photo(conn, 3, vector=unit_vector(UNLIKE_AXIS), shot_at=shot(10))
+    run_stacking(conn, OWNER, PARAMS)
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
+
+    write_vector(conn, 3, look_alike(0.97, 3))
+    _stack_if_due(conn)
+
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2, 3})}
+
+
+def test_a_chosen_cover_stays_the_cover_when_a_reindexed_photo_joins_its_stack(conn):
+    _burst(conn)
+    add_indexed_photo(conn, 4, vector=unit_vector(UNLIKE_AXIS), shot_at=shot(15))
+    run_stacking(conn, OWNER, PARAMS)
+    choose_cover(conn, OWNER, 3)
+
+    write_vector(conn, 4, look_alike(0.97, 4))
+    _stack_if_due(conn)
+
+    stack = _stack_holding(conn, 4)
+    assert stack is not None
+    assert set(stack.photo_ids) == {1, 2, 3, 4}
+    assert (stack.cover_id, stack.cover_chosen) == (3, True)
+
+
+def test_two_stacks_merged_by_a_reindexed_photo_keep_the_latest_chosen_cover(conn):
+    neighbour = look_alike(NEIGHBOUR_COSINE, 1)
+    add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+    add_indexed_photo(conn, 2, vector=unit_vector(0), shot_at=shot(5))
+    add_indexed_photo(conn, 3, vector=unit_vector(UNLIKE_AXIS), shot_at=shot(10))
+    add_indexed_photo(conn, 4, vector=neighbour, shot_at=shot(15))
+    add_indexed_photo(conn, 5, vector=neighbour, shot_at=shot(20))
+    run_stacking(conn, OWNER, PARAMS)
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2}), frozenset({4, 5})}
+    choose_cover(conn, OWNER, 1)
+    choose_cover(conn, OWNER, 5)
+
+    write_vector(conn, 3, _between(unit_vector(0), neighbour))
+    _stack_if_due(conn)
+
+    stack = _stack_holding(conn, 3)
+    assert stack is not None
+    assert set(stack.photo_ids) == {1, 2, 3, 4, 5}
+    assert (stack.cover_id, stack.cover_chosen) == (5, True)

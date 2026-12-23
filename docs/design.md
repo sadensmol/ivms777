@@ -307,9 +307,10 @@ costly model actions spend.
   on the device). It is the only one, and no other account can be made one. Only it
   opens **`/admin/accounts`**: every account with its login, its creation date and its
   tokens left ("unlimited" for the administrator), and a form per account to add 1 to
-  10 000 tokens (`POST /admin/accounts/{id}/tokens`, `amount`; 303 back to the page).
-  A bad amount is a 400, an unknown account a 404, any other account gets 403, and with
-  login off the page is a 404.
+  10 000 tokens (`POST /admin/accounts/{id}/tokens`, `amount` and the hidden `csrf`
+  same-origin marker below; 303 back to the page). A bad amount is a 400, an unknown
+  account a 404, any other account gets 403, a missing or wrong marker or a cross-site
+  request gets 403 and grants nothing, and with login off the page is a 404.
 - **Free tokens.** Every account but the administrator has **`IVMS777_FREE_TOKENS`**
   free tokens (default 100, at least 0) plus what the administrator granted, minus what
   it spent (`accounts.tokens_granted`, `tokens_spent`, §6). The setting applies to every
@@ -1797,19 +1798,33 @@ library with its best shot, the **cover**, on top.
 - **The stacking job** runs in the `worker`'s drain pass right after the embed group
   (§8), once for each account that has photos or a stacking job row (each account has
   its own stacks and its own job state, §3.2), when no `embed` job is pending or
-  running and either the owner asked for a run or the library signature (the
-  stackable photos, their capture times and vector models, and both bounds) differs
-  from the one the stored stacks were built from. It reads the photos in capture-time
-  order with a sliding window, so it holds only a few vectors at once. Its stages are
+  running and either the owner asked for a run or the library signature differs from
+  the one the stored stacks were built from. The signature covers the library
+  fingerprint (the stackable photos, their capture times, their vector models and the
+  owner's vector revision) and both bounds. The vector revision is a token in
+  `app_settings` (`image_vectors_revision`) that every image-vector write of the owner
+  replaces (`embedding.store.write_vector`, beside the `duplicates_signature` it clears),
+  so a re-index that writes new vectors under the same model name makes the job due.
+  The fingerprint reads no vector, so the due check, Cancel and the save transaction stay
+  cheap. The run reads the photos in capture-time
+  order with a sliding window, so it holds only a few vectors at once; it takes the
+  fingerprint before it reads them, so a vector written meanwhile changes the
+  revision. Its stages are
   **Reading photos**, **Comparing photos** and
   **Saving stacks**; it writes the stage, the progress and its state to `stack_runs`,
   and checks the cancel flag there at every progress step. It replaces the owner's
   stacks in one transaction at the end, so a cancel or a crash leaves the old stacks.
+  Inside that transaction it first checks that the library fingerprint still matches
+  the one it compared: when the owner removed a photo, a photo was deleted or a vector
+  changed meanwhile, it publishes nothing, keeps the stored stacks (with the owner's
+  change already applied) and queues a new run on the current library.
   A run whose row was not updated for 120 s is dead, and the next pass takes it over.
-- **Cancel** sets the cancel flag; the run stops at its next step, writes nothing, and
-  remembers the signature it was cancelled at, so it does not start again by itself
-  until the library changes or the owner clicks **Find stacks again**. Find stacks
-  again while a run is going cancels it and queues a new one.
+- **Cancel** sets the cancel flag and remembers the library fingerprint it was pressed
+  at; a running run stops at its next step and writes nothing, and a queued run is
+  dropped. No run publishes stacks for that remembered library by itself, so the job
+  does not start again until the library changes or the owner clicks **Find stacks
+  again**, which forgets the cancel. Cancel is offered while a run is queued and while it
+  runs. Find stacks again while a run is going cancels it and queues a new one.
 - **The cover** is the photo the owner chose (`stack_choice = cover`; the most recent
   choice wins when a run joins two chosen covers), else the sharpest photo (the
   `quality` tag score of `sharp` minus `blurry`, §7), then the one with the most pixels,
@@ -4463,10 +4478,11 @@ that the six top-level links swap without re-rendering the nav. The routes:
   one photo says so. An action names its photo and acts on the stack that holds the
   photo now, so a card shown before a stacking run renumbered the stacks still works
   and answers with the photo's current stack. A photo in no stack of the owner answers
-  404 with the "no longer a stack" card, swapped in place like any other answer. A thumbnail opens the photo leaf with `ctx=stack:<id>`. The
+  404 with the "no longer a stack" card, swapped in place like any other answer. A thumbnail opens the photo leaf with `ctx=stack:<id>&stack_origin=review`, so its
+  close returns to `/stacks`. The
   stacking job line sits on top: while a run goes, its stage, a bar with the
-  percentage and **Cancel**, polled every 1.5 s; else the state and **Find stacks
-  again**. The same job line sits on `/upload`, under the stage progress.
+  percentage and **Cancel**, polled every 1.5 s; while a run is queued, its state and
+  **Cancel**; else the state and **Find stacks again**. The same job line sits on `/upload`, under the stage progress.
 - **`/photo/{id}`** — the one **leaf** view: the photo shown inside the collection it
   was opened from (`ctx`), its AI title/description, tags, full EXIF (incl. the GPS
   coordinates, which live only here), source paths, the **People** line — the names of
@@ -4872,8 +4888,11 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    - `ctx=stack:<id>` → the library grid (plus its `q`/`f_`/… parameters), with the
      near-duplicate stack `<id>` (§6.3) as the collection: the leaf pages within the
      stack's photos, cover first, shows the whole stack as a collage, and close returns
-     to the library. A stack that no longer exists (a new stacking run renumbers them)
-     falls back to the library.
+     to the library. Opened from the Review stacks page it also carries
+     `stack_origin=review` (the only value it takes; never a URL), and close returns to
+     `/stacks` instead. A stack that no longer exists (a new stacking run renumbers them)
+     falls back to the library with its filters; a photo that is now in a stack but is
+     not its tile takes that tile's place in the grid's order.
    - `ctx=similar:<id>` → the library grid, with the origin photo `<id>` as an
      intermediate **step on the way up**: it is shown as clickable context (a
      thumbnail in the header) AND it is what close returns to first. Close from

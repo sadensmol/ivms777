@@ -588,7 +588,8 @@ def test_the_accounts_page_lists_each_account_with_its_date_and_tokens_left(app)
 def test_the_administrator_grants_tokens_to_an_account(app):
     admin, _ = _admin_and_user(app)
 
-    granted = admin.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": "20"})
+    granted = admin.post(f"/admin/accounts/{USER_ID}/tokens",
+                         data={"amount": "20", "csrf": _marker(admin)})
 
     assert granted.status_code == 303
     assert urlsplit(granted.headers["location"]).path == "/admin/accounts"
@@ -603,7 +604,8 @@ def test_the_administrator_grants_tokens_to_an_account(app):
 def test_a_grant_at_the_amount_bounds_is_accepted(app, amount):
     admin, _ = _admin_and_user(app)
 
-    granted = admin.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": str(amount)})
+    granted = admin.post(f"/admin/accounts/{USER_ID}/tokens",
+                         data={"amount": str(amount), "csrf": _marker(admin)})
 
     assert granted.status_code == 303
     assert _counts(app, USER_ID) == (amount, 0)
@@ -620,7 +622,8 @@ def test_a_grant_at_the_amount_bounds_is_accepted(app, amount):
 def test_a_grant_with_a_bad_amount_is_refused_and_changes_nothing(app, amount):
     admin, _ = _admin_and_user(app)
 
-    refused = admin.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": amount})
+    refused = admin.post(f"/admin/accounts/{USER_ID}/tokens",
+                         data={"amount": amount, "csrf": _marker(admin)})
 
     assert refused.status_code == 400
     assert _counts(app, USER_ID) == (0, 0)
@@ -629,7 +632,7 @@ def test_a_grant_with_a_bad_amount_is_refused_and_changes_nothing(app, amount):
 def test_a_grant_to_an_unknown_account_is_404(app):
     admin, _ = _admin_and_user(app)
 
-    refused = admin.post("/admin/accounts/999/tokens", data={"amount": "5"})
+    refused = admin.post("/admin/accounts/999/tokens", data={"amount": "5", "csrf": _marker(admin)})
 
     assert refused.status_code == 404
     assert _counts(app, USER_ID) == (0, 0)
@@ -644,10 +647,45 @@ def test_a_non_administrator_gets_403_on_the_accounts_page(app):
     assert LOGIN_A not in visible_text(refused.text)
 
 
+@pytest.mark.parametrize(("marker", "headers"), [
+    pytest.param(None, {}, id="no-marker"),
+    pytest.param("0" * 64, {}, id="wrong-marker"),
+    pytest.param("valid", {"Sec-Fetch-Site": "cross-site"}, id="cross-site"),
+    pytest.param("valid", {"Origin": "https://example.invalid"}, id="other-origin"),
+])
+def test_a_grant_without_the_same_origin_marker_is_403_and_changes_nothing(
+        app, marker, headers):
+    # Another site could grant tokens with the administrator's session cookie (bug-csrf).
+    admin, _ = _admin_and_user(app)
+    form = {"amount": "50"}
+    if marker is not None:
+        form["csrf"] = _marker(admin) if marker == "valid" else marker
+
+    refused = admin.post(f"/admin/accounts/{USER_ID}/tokens", data=form, headers=headers)
+
+    assert refused.status_code == 403
+    assert _counts(app, USER_ID) == (0, 0)
+
+
+def test_the_grant_form_of_the_accounts_page_grants_tokens(app):
+    admin, _ = _admin_and_user(app)
+    action = f"/admin/accounts/{USER_ID}/tokens"
+    page = admin.get("/admin/accounts").text
+    form = page[page.index(f'action="{action}"'):]
+    form = form[:form.index("</form>")]
+    fields = dict(re.findall(r'type="hidden" name="([^"]+)" value="([^"]*)"', form))
+
+    granted = admin.post(action, data={**fields, "amount": "5"})
+
+    assert granted.status_code == 303
+    assert _counts(app, USER_ID) == (5, 0)
+
+
 def test_a_non_administrator_grant_is_403_and_changes_nothing(app):
     _, user = _admin_and_user(app)
 
-    refused = user.post(f"/admin/accounts/{USER_ID}/tokens", data={"amount": "50"})
+    refused = user.post(f"/admin/accounts/{USER_ID}/tokens",
+                        data={"amount": "50", "csrf": _marker(user)})
 
     assert refused.status_code == 403
     assert _counts(app, USER_ID) == (0, 0)
