@@ -9,10 +9,14 @@ import hashlib
 
 import pytest
 
+from embedding.fakes import FakeEmbedder
+from ingest.jobs import reprocess
 from ingest.pipeline import drain_pass
 from ingest.vocab import load_vocab
+from search.semantic import search_photos
 from storage.keys import content_key
-from tests.fixtures import jpeg_bytes
+from tests.factories import receive_clip
+from tests.fixtures import ColorEmbedder, jpeg_bytes, make_clip, process_library
 from web.app import VOCAB_PATH
 from web.deps import build_context
 
@@ -192,3 +196,69 @@ def test_a_pass_drains_a_pending_voice_deletion_even_when_the_embedder_is_down(c
     assert not ctx.voices.exists(example.storage_key)
     assert not ctx.voices.exists(cond_key)
     assert pending_voice_deletions(ctx.conn) == 0
+
+
+def _indexed_clip(ctx, tmp_path):
+    clip = make_clip(tmp_path / "src" / "trip.mp4", ("red", "green", "blue"), 7.0)
+    result = receive_clip(ctx.conn, ctx.originals, clip, rel_path="Trip/trip.mp4")
+    assert result.created is True
+    return result.photo_id, clip.read_bytes()
+
+
+def _original(ctx, photo_id):
+    key = ctx.conn.execute(
+        "SELECT storage_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()["storage_key"]
+    return ctx.originals.read(key)
+
+
+def _frame_index(ctx, photo_id):
+    samples = [row["sample_index"] for row in ctx.conn.execute(
+        "SELECT sample_index FROM video_frames WHERE photo_id = ? ORDER BY sample_index",
+        (photo_id,),
+    )]
+    vectors = ctx.conn.execute("SELECT count(*) FROM video_frame_vec").fetchone()[0]
+    return samples, vectors
+
+
+def test_a_clip_deferred_by_an_embedder_outage_is_indexed_once_the_models_are_back(
+    ctx, color_models, monkeypatch, tmp_path
+):
+    from config import Settings
+
+    photo_id, original = _indexed_clip(ctx, tmp_path)
+
+    def boom(self, conn=None):
+        raise RuntimeError("Unexpected error from cudaGetDeviceCount ... Error 801")
+
+    monkeypatch.setattr(Settings, "build_embedder", boom)
+    process_library(ctx)
+    embed = ctx.conn.execute(
+        "SELECT status FROM jobs WHERE photo_id = ? AND stage = 'embed'", (photo_id,)
+    ).fetchone()
+    assert embed["status"] == "pending"
+    assert _original(ctx, photo_id) == original
+
+    monkeypatch.setattr(
+        Settings, "build_embedder", lambda self, conn=None: (ColorEmbedder(), "fake")
+    )
+    process_library(ctx)
+
+    assert search_photos(ctx.conn, FakeEmbedder(), 1, "blue", 5) == [photo_id]
+    assert _frame_index(ctx, photo_id) == ([0, 1, 2], 3)
+    assert _original(ctx, photo_id) == original
+
+
+def test_reprocessing_a_clip_twice_keeps_one_frame_index_and_the_original(
+    ctx, color_models, tmp_path
+):
+    photo_id, original = _indexed_clip(ctx, tmp_path)
+    process_library(ctx)
+
+    for _ in range(2):
+        reprocess(ctx.conn, 1, "embed")
+        process_library(ctx)
+
+    assert _frame_index(ctx, photo_id) == ([0, 1, 2], 3)
+    assert search_photos(ctx.conn, FakeEmbedder(), 1, "blue", 5) == [photo_id]
+    assert _original(ctx, photo_id) == original

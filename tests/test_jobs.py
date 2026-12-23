@@ -1,5 +1,8 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+from fastapi.testclient import TestClient
+
 from ingest.jobs import (
     MAX_ATTEMPTS,
     claim_next,
@@ -12,7 +15,9 @@ from ingest.jobs import (
     stage_counts,
     stage_speed,
 )
-from tests.factories import add_photo
+from tests.factories import add_photo, receive_clip
+from tests.fixtures import make_clip, process_library
+from web.app import create_app
 
 
 def test_requeue_stalled_recovers_orphaned_running_jobs(conn):
@@ -169,3 +174,62 @@ def test_enqueue_is_idempotent(conn):
 def test_stage_counts_reports_every_status_key(conn):
     counts = stage_counts(conn, "caption")
     assert counts == {"pending": 0, "running": 0, "done": 0, "failed": 0}
+
+
+@pytest.fixture
+def client(settings):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    with TestClient(create_app(settings)) as test_client:
+        yield test_client
+
+
+def _received_clip(client, tmp_path):
+    ctx = client.app.state.context
+    clip = make_clip(tmp_path / "src" / "long.mp4", ("red", "green", "blue"), 7.0)
+    result = receive_clip(ctx.conn, ctx.originals, clip, rel_path="Trip/long.mp4")
+    assert result.created is True
+    return ctx, result.photo_id, clip.read_bytes()
+
+
+def _clip_jobs(ctx, photo_id):
+    return {row["stage"]: row["status"] for row in ctx.conn.execute(
+        "SELECT stage, status FROM jobs WHERE photo_id = ?", (photo_id,)
+    )}
+
+
+def _original(ctx, photo_id):
+    key = ctx.conn.execute(
+        "SELECT storage_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()["storage_key"]
+    return ctx.originals.read(key)
+
+
+def test_cancelling_a_clip_stops_its_unfinished_work_and_keeps_the_original(
+    client, color_models, tmp_path
+):
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+
+    response = client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/upload"
+    jobs = _clip_jobs(ctx, photo_id)
+    assert jobs
+    assert set(jobs.values()) == {"cancelled"}
+    assert _original(ctx, photo_id) == original
+
+
+def test_a_repeated_cancel_is_harmless_and_the_work_stays_cancelled(
+    client, color_models, tmp_path
+):
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+
+    first = client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+    again = client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+
+    assert (first.status_code, again.status_code) == (303, 303)
+    assert set(_clip_jobs(ctx, photo_id).values()) == {"cancelled"}
+    assert _original(ctx, photo_id) == original

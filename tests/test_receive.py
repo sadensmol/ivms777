@@ -1,17 +1,29 @@
+import threading
+
 import pytest
 
+from db.connection import connect
 from ingest.jobs import stage_counts
 from ingest.receive import (
     HashMismatchError,
+    ReceiveFileParams,
     UnreadableImageError,
     known_hashes,
     link_existing,
     receive,
+    receive_file,
 )
 from storage.keys import content_key
 from storage.local import LocalStorage
-from tests.factories import add_upload
-from tests.fixtures import jpeg_bytes, jpeg_bytes_with_exif, sha
+from tests.factories import add_upload, receive_clip
+from tests.fixtures import (
+    CLIP_CAMERA,
+    jpeg_bytes,
+    jpeg_bytes_with_exif,
+    make_audio_only_clip,
+    make_clip,
+    sha,
+)
 
 
 @pytest.fixture
@@ -191,3 +203,179 @@ def test_link_existing_records_a_path_without_any_bytes(conn, originals):
     assert link_existing(
         conn, owner_id=1, upload_id=upload_id, rel_path="x.jpg", content_hash="ff" * 32
     ) is None
+
+
+def _stored_files(originals):
+    return sorted(path for path in originals.root.rglob("*") if path.is_file())
+
+
+def test_receive_file_stores_a_clip_once_under_its_content_key(conn, originals, tmp_path):
+    clip = make_clip(tmp_path / "src" / "clip.MOV", ("red", "blue"), 2.0)
+    data = clip.read_bytes()
+
+    result = receive_clip(conn, originals, clip, rel_path="Trip/clip.MOV")
+
+    assert result.created is True
+    assert result.content_hash == sha(data)
+    row = conn.execute(
+        "SELECT storage_key, bytes FROM photos WHERE id = ?", (result.photo_id,)
+    ).fetchone()
+    assert row["storage_key"] == content_key(sha(data), ".mov")
+    assert row["bytes"] == len(data)
+    assert originals.read(row["storage_key"]) == data
+    paths = [r["rel_path"] for r in conn.execute(
+        "SELECT rel_path FROM photo_sources WHERE photo_id = ?", (result.photo_id,))]
+    assert paths == ["Trip/clip.MOV"]
+
+
+def test_one_clip_from_two_paths_and_two_accounts_keeps_one_original(
+    conn, originals, tmp_path
+):
+    clip = make_clip(tmp_path / "src" / "clip.mov", ("green",), 2.0)
+
+    first = receive_clip(conn, originals, clip, rel_path="Trip/clip.mov")
+    alias = receive_clip(conn, originals, clip, rel_path="Backup/renamed.mp4")
+    other = receive_clip(conn, originals, clip, rel_path="Trip/clip.mov", owner_id=2)
+
+    assert first.created is True
+    assert alias.photo_id == first.photo_id
+    assert alias.created is False
+    assert alias.source_added is True
+    assert other.created is True
+    assert other.photo_id != first.photo_id
+    owners = [r["owner_id"] for r in conn.execute("SELECT owner_id FROM photos ORDER BY owner_id")]
+    assert owners == [1, 2]
+    sources = {
+        (r["owner_id"], r["rel_path"]) for r in conn.execute(
+            "SELECT p.owner_id, s.rel_path FROM photo_sources s JOIN photos p ON p.id = s.photo_id"
+        )
+    }
+    assert sources == {(1, "Trip/clip.mov"), (1, "Backup/renamed.mp4"), (2, "Trip/clip.mov")}
+    assert len(_stored_files(originals)) == 1
+
+
+def test_two_simultaneous_receipts_of_one_clip_make_one_item_with_both_paths(
+    conn, originals, settings, tmp_path
+):
+    clip = make_clip(tmp_path / "src" / "clip.mp4", ("blue",), 2.0)
+    upload_id = add_upload(conn, root_label="Trip")
+    start = threading.Barrier(2)
+    results, errors = [], []
+
+    def arrive(rel_path):
+        own = connect(settings.db_path)
+        spooled = tmp_path / "spool" / rel_path
+        spooled.parent.mkdir(parents=True, exist_ok=True)
+        spooled.write_bytes(clip.read_bytes())
+        try:
+            start.wait(timeout=30)
+            results.append(receive_file(own, originals, ReceiveFileParams(
+                owner_id=1, upload_id=upload_id, rel_path=rel_path,
+                declared_hash=sha(spooled.read_bytes()), source=spooled,
+            )))
+        except Exception as error:  # noqa: BLE001 - the test asserts there is none
+            errors.append(error)
+        finally:
+            own.close()
+
+    threads = [threading.Thread(target=arrive, args=(path,))
+               for path in ("Trip/a.mp4", "Trip/b.mp4")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert errors == []
+    assert sorted(result.created for result in results) == [False, True]
+    assert len({result.photo_id for result in results}) == 1
+    assert conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 1
+    paths = {r["rel_path"] for r in conn.execute("SELECT rel_path FROM photo_sources")}
+    assert paths == {"Trip/a.mp4", "Trip/b.mp4"}
+    assert len(_stored_files(originals)) == 1
+
+
+def test_receive_file_rejects_a_clip_whose_bytes_do_not_match_the_declared_hash(
+    conn, originals, tmp_path
+):
+    clip = make_clip(tmp_path / "src" / "clip.mp4", ("red",), 2.0)
+    upload_id = add_upload(conn)
+
+    with pytest.raises(HashMismatchError):
+        receive_file(conn, originals, ReceiveFileParams(
+            owner_id=1, upload_id=upload_id, rel_path="Trip/clip.mp4",
+            declared_hash="00" * 32, source=clip,
+        ))
+
+    assert conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 0
+    assert _stored_files(originals) == []
+
+
+def _truncated(tmp_path):
+    whole = make_clip(tmp_path / "whole.mp4", ("red", "blue"), 3.0).read_bytes()
+    path = tmp_path / "src" / "clip.mp4"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(whole[: len(whole) // 2])
+    return path
+
+
+def _not_a_video(tmp_path):
+    path = tmp_path / "src" / "clip.mov"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x00\x00\x00\x18ftypqt  " + b"not a movie" * 100)
+    return path
+
+
+def _audio_only(tmp_path):
+    return make_audio_only_clip(tmp_path / "src" / "clip.m4v")
+
+
+@pytest.mark.parametrize(
+    "make_bad_clip",
+    [
+        pytest.param(_truncated, id="truncated"),
+        pytest.param(_not_a_video, id="unreadable"),
+        pytest.param(_audio_only, id="audio-only"),
+    ],
+)
+def test_receive_file_rejects_a_clip_without_a_decodable_video_stream(
+    conn, originals, tmp_path, make_bad_clip
+):
+    clip = make_bad_clip(tmp_path)
+    upload_id = add_upload(conn)
+
+    with pytest.raises(ValueError) as refused:
+        receive_file(conn, originals, ReceiveFileParams(
+            owner_id=1, upload_id=upload_id, rel_path=f"Trip/{clip.name}",
+            declared_hash=sha(clip.read_bytes()), source=clip,
+        ))
+
+    assert not isinstance(refused.value, HashMismatchError)
+    assert conn.execute("SELECT count(*) FROM photos").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM jobs").fetchone()[0] == 0
+    assert _stored_files(originals) == []
+
+
+def test_receive_file_records_the_clip_capture_date_and_camera(conn, originals, tmp_path):
+    clip = make_clip(tmp_path / "src" / "clip.mov", ("red",), 2.0, tagged=True)
+
+    result = receive_clip(conn, originals, clip, rel_path="Trip/clip.mov")
+
+    assert result.created is True
+    row = conn.execute(
+        "SELECT shot_at, camera FROM photos WHERE id = ?", (result.photo_id,)
+    ).fetchone()
+    assert row["shot_at"].startswith("2025-07-12")
+    assert row["camera"] == CLIP_CAMERA
+
+
+def test_receive_file_leaves_absent_clip_facts_unknown(conn, originals, tmp_path):
+    clip = make_clip(tmp_path / "src" / "clip.mp4", ("red",), 2.0)
+
+    result = receive_clip(conn, originals, clip, rel_path="Trip/clip.mp4")
+
+    assert result.created is True
+    row = conn.execute(
+        "SELECT shot_at, camera FROM photos WHERE id = ?", (result.photo_id,)
+    ).fetchone()
+    assert row["shot_at"] is None
+    assert row["camera"] is None

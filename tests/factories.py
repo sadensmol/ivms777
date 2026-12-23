@@ -1,9 +1,13 @@
 """Row builders for tests. Keep every INSERT INTO photos in here."""
 
+import hashlib
 import sqlite3
 import struct
 from collections.abc import Sequence
+from pathlib import Path
 
+from ingest.receive import ReceiveFileParams, ReceiveResult, receive_file
+from storage.base import Storage
 from storage.keys import content_key
 
 NOW = "2026-01-01T00:00:00"
@@ -97,3 +101,22 @@ def add_face(
         (photo_id, group_id, *box, struct.pack(f"<{len(vector)}f", *vector), int(pinned), NOW),
     )
     return int(cursor.lastrowid)
+
+
+def receive_clip(
+    conn: sqlite3.Connection,
+    originals: Storage,
+    clip: Path,
+    *,
+    rel_path: str,
+    owner_id: int = 1,
+) -> ReceiveResult:
+    """Receive a copy of a clip file, as an upload of the first folder of `rel_path`."""
+    upload_id = add_upload(conn, owner_id=owner_id, root_label=rel_path.split("/", 1)[0])
+    data = clip.read_bytes()
+    spooled = clip.with_name(f".upload-{upload_id}-{clip.name}")
+    spooled.write_bytes(data)
+    return receive_file(conn, originals, ReceiveFileParams(
+        owner_id=owner_id, upload_id=upload_id, rel_path=rel_path,
+        declared_hash=hashlib.sha256(data).hexdigest(), source=spooled,
+    ))

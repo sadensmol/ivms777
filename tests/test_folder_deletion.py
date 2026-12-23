@@ -7,9 +7,11 @@ from ingest.folders import (
     process_folder_deletions,
 )
 from ingest.thumbs import thumb_key
+from search.semantic import search_photos
 from storage.keys import content_key
 from storage.local import LocalStorage
-from tests.factories import add_photo, add_upload
+from tests.factories import add_photo, add_upload, receive_clip
+from tests.fixtures import make_clip, process_library, sha
 
 
 def _storages(tmp_path):
@@ -171,3 +173,63 @@ def test_pruning_deletes_only_the_owners_groups_with_no_face(conn):
     groups = {r["id"] for r in conn.execute("SELECT id FROM face_groups")}
     assert empty_mine not in groups
     assert groups == {full_mine, empty_theirs}
+
+
+def _derived_of(ctx, content_hash):
+    return [key for key in ctx.derived.iter_keys() if content_hash in key]
+
+
+def _frames(ctx, photo_id):
+    return ctx.conn.execute(
+        "SELECT count(*) FROM video_frames WHERE photo_id = ?", (photo_id,)
+    ).fetchone()[0]
+
+
+def test_delete_folder_removes_its_clip_and_every_derivative_but_not_the_source_file(
+    media_ctx, color_models, tmp_path
+):
+    source = make_clip(tmp_path / "disk" / "Trip" / "clip.mov", ("red", "blue"), 7.0)
+    on_disk = source.read_bytes()
+    result = receive_clip(media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov")
+    assert result.created is True
+    process_library(media_ctx)
+    assert _derived_of(media_ctx, sha(on_disk))
+    assert _frames(media_ctx, result.photo_id) == 2
+
+    enqueue_folder_deletion(media_ctx.conn, 1, "Trip")
+    process_library(media_ctx)
+
+    conn = media_ctx.conn
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (result.photo_id,)).fetchone() is None
+    assert _frames(media_ctx, result.photo_id) == 0
+    assert conn.execute("SELECT count(*) FROM video_frame_vec").fetchone()[0] == 0
+    assert conn.execute("SELECT 1 FROM folder_deletions").fetchone() is None
+    assert list(media_ctx.originals.iter_keys()) == []
+    assert _derived_of(media_ctx, sha(on_disk)) == []
+    assert source.read_bytes() == on_disk
+
+
+def test_delete_folder_keeps_a_clip_and_its_derivatives_another_account_still_holds(
+    media_ctx, color_models, tmp_path
+):
+    source = make_clip(tmp_path / "disk" / "Trip" / "clip.mov", ("red", "blue"), 7.0)
+    content_hash = sha(source.read_bytes())
+    gone = receive_clip(media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov")
+    kept = receive_clip(
+        media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov", owner_id=2
+    )
+    assert (gone.created, kept.created) == (True, True)
+    process_library(media_ctx)
+    derived_before = _derived_of(media_ctx, content_hash)
+
+    enqueue_folder_deletion(media_ctx.conn, 1, "Trip")
+    process_library(media_ctx)
+
+    conn = media_ctx.conn
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (gone.photo_id,)).fetchone() is None
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (kept.photo_id,)).fetchone()
+    assert len(list(media_ctx.originals.iter_keys())) == 1
+    assert derived_before
+    assert _derived_of(media_ctx, content_hash) == derived_before
+    assert _frames(media_ctx, kept.photo_id) == 2
+    assert search_photos(conn, FakeEmbedder(), 2, "blue", 5) == [kept.photo_id]

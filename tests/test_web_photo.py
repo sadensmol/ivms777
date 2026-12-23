@@ -5,8 +5,8 @@ from embedding.fakes import FakeEmbedder
 from embedding.store import write_vector
 from ingest.receive import receive
 from ingest.worker import drain, thumbnail_handler
-from tests.factories import add_photo, add_upload
-from tests.fixtures import jpeg_bytes_with_exif, sha
+from tests.factories import add_photo, add_upload, receive_clip
+from tests.fixtures import jpeg_bytes_with_exif, make_clip, process_library, sha
 from web.app import create_app
 
 
@@ -333,3 +333,43 @@ def test_photo_page_names_the_person_not_their_voice_and_follows_a_rename(client
     assert "Zebediah" in before and "Quillon" not in before
     assert renamed.status_code == 200
     assert "Ozymandias" in after and "Zebediah" not in after and "Quillon" not in after
+
+
+def _played_clip(client, tmp_path):
+    ctx = client.app.state.context
+    clip = make_clip(tmp_path / "src" / "clip.mov", ("red", "blue"), 3.0, tagged=True)
+    result = receive_clip(ctx.conn, ctx.originals, clip, rel_path="Trip/clip.mov")
+    assert result.created is True
+    process_library(ctx)
+    return result.photo_id, clip.read_bytes()
+
+
+def test_the_clip_file_serves_its_prepared_playback_copy_with_byte_ranges(
+    client, color_models, tmp_path
+):
+    photo_id, original = _played_clip(client, tmp_path)
+
+    whole = client.get(f"/photo/{photo_id}/file")
+    part = client.get(f"/photo/{photo_id}/file", headers={"Range": "bytes=0-1023"})
+
+    assert whole.status_code == 200
+    assert whole.headers["content-type"] == "video/mp4"
+    assert whole.content[4:8] == b"ftyp"
+    assert whole.content != original
+    assert part.status_code == 206
+    assert part.headers["content-range"] == f"bytes 0-1023/{len(whole.content)}"
+    assert part.content == whole.content[:1024]
+
+
+def test_the_clip_file_refuses_an_unsatisfiable_range_and_a_photo_without_a_clip(
+    client, color_models, tmp_path
+):
+    image_id = _first_id(client)
+    photo_id, _ = _played_clip(client, tmp_path)
+    size = len(client.get(f"/photo/{photo_id}/file").content)
+
+    beyond = client.get(f"/photo/{photo_id}/file", headers={"Range": f"bytes={size + 10}-"})
+
+    assert beyond.status_code == 416
+    assert client.get(f"/photo/{image_id}/file").status_code == 404
+    assert client.get("/photo/99999/file").status_code == 404
