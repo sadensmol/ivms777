@@ -11,13 +11,12 @@ Two complementary checks, both required — each catches what the other misses:
 - The RUNTIME gate proves the actual import graph, as executed, never pulls a
   heavy lib into `sys.modules` — including via a lazy import that fires at
   module load time from somewhere deep in the call graph.
-- The STATIC gate proves it by reading source, so it also catches a forbidden
-  import sitting in a branch/try-except that today's runtime gate happens not
-  to execute (e.g. an `except ImportError: import torch` fallback nobody hit
-  yet). A future violation trips whichever check reaches it first — most will
-  trip both.
+- The STATIC check is the `make lint` step `scripts.check_model_boundaries`;
+  it reads source, so it also catches a forbidden import sitting in a
+  branch/try-except that today's runtime gate happens not to execute (e.g. an
+  `except ImportError: import torch` fallback nobody hit yet). The tables below
+  prove that lint tool on synthetic trees.
 """
-import ast
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -28,67 +27,6 @@ import pytest
 from scripts import check_model_boundaries
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-
-# Files that may import torch/transformers/bitsandbytes and build the Ollama
-# client directly — the `models` service side of the codebase (design §5.1).
-# `modelsvc/` itself is never scanned at all: only the dirs listed in
-# `_thin_client_files` below are walked.
-_EXEMPT_FILES = {
-    REPO_ROOT / "embedding" / "siglip.py",
-    REPO_ROOT / "embedding" / "text_embedder.py",  # caption-text embedder, models-service-only
-    REPO_ROOT / "embedding" / "face_model.py",  # the face child, models-service-only (§4.1)
-    REPO_ROOT / "inference" / "client.py",
-}
-
-_FORBIDDEN_TOP_MODULES = {"torch", "transformers", "bitsandbytes", "onnx", "onnx2torch"}
-
-
-def _thin_client_files() -> list[Path]:
-    files = [REPO_ROOT / "config.py"]
-    for d in ("chat", "search", "ingest", "web", "albums", "storage", "db", "embedding",
-              "inference", "feed", "player"):
-        files += sorted((REPO_ROOT / d).rglob("*.py"))
-    return [p for p in files if p not in _EXEMPT_FILES and "__pycache__" not in p.parts]
-
-
-def _violations_in_file(path: Path) -> list[str]:
-    rel = path.relative_to(REPO_ROOT)
-    tree = ast.parse(path.read_text(), filename=str(path))
-    violations = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                top = alias.name.split(".")[0]
-                if top in _FORBIDDEN_TOP_MODULES:
-                    violations.append(
-                        f"{rel}:{node.lineno}: `import {alias.name}` — thin-client code must not import {top}"
-                    )
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            top = mod.split(".")[0]
-            if top in _FORBIDDEN_TOP_MODULES:
-                violations.append(
-                    f"{rel}:{node.lineno}: `from {mod} import ...` — thin-client code must not import {top}"
-                )
-            elif mod == "embedding.siglip":
-                violations.append(
-                    f"{rel}:{node.lineno}: `from embedding.siglip import ...` — SigLIP lives only in the"
-                    " models service, never in a thin client"
-                )
-        elif isinstance(node, ast.Call):
-            fn = node.func
-            name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", None)
-            if name == "OpenAICompatClient":
-                violations.append(
-                    f"{rel}:{node.lineno}: constructs `OpenAICompatClient(...)` — only the models"
-                    " service may build the Ollama client"
-                )
-        elif isinstance(node, ast.Attribute) and node.attr == "inference_base_url":
-            violations.append(
-                f"{rel}:{node.lineno}: accesses `.inference_base_url` — only the models service"
-                " reads it and talks to Ollama directly"
-            )
-    return violations
 
 
 def test_thin_client_entrypoints_never_load_torch_transformers_bitsandbytes():
@@ -108,28 +46,6 @@ def test_thin_client_entrypoints_never_load_torch_transformers_bitsandbytes():
         [sys.executable, "-c", script], capture_output=True, text=True, cwd=REPO_ROOT, check=False,
     )
     assert result.returncode == 0, result.stderr
-
-
-def _imported_tops(nodes) -> set[str]:
-    tops = set()
-    for node in nodes:
-        if isinstance(node, ast.Import):
-            tops |= {alias.name.split(".")[0] for alias in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            tops.add(node.module.split(".")[0])
-    return tops
-
-
-def _module_scope_nodes(tree: ast.Module) -> list[ast.AST]:
-    # Every node outside a function body: what runs when the module is imported.
-    nodes, stack = [], list(tree.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            continue
-        nodes.append(node)
-        stack.extend(ast.iter_child_nodes(node))
-    return nodes
 
 
 _FACE_CHILD = "embedding/face_model.py"
