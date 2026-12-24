@@ -597,8 +597,10 @@ CREATE TABLE IF NOT EXISTS stack_runs (
 CREATE TABLE IF NOT EXISTS accounts (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   login         TEXT NOT NULL COLLATE NOCASE UNIQUE,
-  password_hash TEXT NOT NULL,
-  created_at    TEXT NOT NULL
+  password_hash  TEXT NOT NULL,
+  created_at     TEXT NOT NULL,
+  tokens_granted INTEGER NOT NULL DEFAULT 0,
+  tokens_spent   INTEGER NOT NULL DEFAULT 0
 );
 -- A logged-in browser (§3.2). The cookie holds the token; only its SHA-256 is stored,
 -- so a copy of the database opens no session.

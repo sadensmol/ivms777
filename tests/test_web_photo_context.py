@@ -173,3 +173,98 @@ def test_photo_in_the_library_pages_across_the_library(client):
     # library default order is capture-date DESC (4,3,2,1); around 2 -> prev 3, next 1
     assert 'href="/photo/3?ctx=library"' in body
     assert 'href="/photo/1?ctx=library"' in body
+
+
+def test_map_photo_pages_only_its_cluster_and_keeps_the_complete_return_state(
+    settings,
+) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for photo_id in (1, 2, 3, 4):
+        add_photo(
+            conn,
+            photo_id=photo_id,
+            content_hash=f"map-{photo_id}",
+            thumb_key=f"{photo_id}.jpg",
+            gps_lat=10,
+            gps_lon=100 if photo_id == 4 else 10,
+            shot_at=f"2025-01-0{photo_id}T00:00:00",
+        )
+    state = {
+        "map_lat": "10",
+        "map_lon": "10",
+        "map_zoom": "0",
+        "map_cell": "0:4:3",
+        "map_scroll": "240",
+    }
+    params = {"ctx": "map:0:4:3", **state}
+    with TestClient(app) as test_client:
+        middle = test_client.get("/photo/2", params=params)
+        last = test_client.get("/photo/1", params=params)
+        nonmember = test_client.get("/photo/4", params=params)
+
+    assert middle.status_code == 200
+    assert middle.context["collection"]["title"] == "Map"
+    assert middle.context["collection"]["ids"] == [3, 2, 1]
+    assert (middle.context["prev_id"], middle.context["next_id"]) == (3, 1)
+    assert (middle.context["position"], middle.context["total"]) == (2, 3)
+    assert parse_qs(middle.context["ctx_query"]) == {key: [value] for key, value in params.items()}
+    target = urlsplit(middle.context["origin_url"])
+    assert not target.netloc and target.path == "/map"
+    assert parse_qs(target.query) == {key: [value] for key, value in state.items()}
+    assert last.status_code == 200
+    assert (last.context["prev_id"], last.context["next_id"]) == (2, None)
+    assert nonmember.status_code == 200
+    assert nonmember.context["collection"]["title"] == "Library"
+    assert urlsplit(nonmember.context["origin_url"]).path == "/library"
+    fallback = parse_qs(nonmember.context["ctx_query"])
+    assert "ctx" not in fallback
+    assert not any(key.startswith("map_") for key in fallback)
+
+
+def test_map_photo_replaces_invalid_camera_input_with_a_safe_map_return(
+    settings,
+) -> None:
+    import math
+    from urllib.parse import parse_qs, urlsplit
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    app = create_app(settings)
+    add_photo(
+        app.state.context.conn,
+        photo_id=1,
+        content_hash="map-camera",
+        gps_lat=10,
+        gps_lon=10,
+        thumb_key="1.jpg",
+    )
+    with TestClient(app) as test_client:
+        response = test_client.get(
+            "/photo/1",
+            params={
+                "ctx": "map:0:4:3",
+                "map_cell": "0:4:3",
+                "map_lat": "nan",
+                "map_lon": "inf",
+                "map_zoom": "-2",
+                "map_scroll": "-1",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.context["collection"]["title"] == "Map"
+    target = urlsplit(response.context["origin_url"])
+    assert not target.netloc and target.path == "/map"
+    state = parse_qs(target.query)
+    assert state.get("map_cell") == ["0:4:3"]
+    assert "map_lat" in state and "map_lon" in state and "map_zoom" in state
+    latitude = float(state["map_lat"][0])
+    longitude = float(state["map_lon"][0])
+    zoom = float(state["map_zoom"][0])
+    assert math.isfinite(latitude) and -90 <= latitude <= 90
+    assert math.isfinite(longitude) and -180 <= longitude <= 180
+    assert math.isfinite(zoom) and 0 <= zoom <= 20
+    assert int(state.get("map_scroll", ["0"])[0]) >= 0

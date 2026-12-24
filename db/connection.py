@@ -91,6 +91,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("photos", "playback_key", "TEXT"),
     ("jobs", "progress", "REAL NOT NULL DEFAULT 0"),
     ("jobs", "cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
+    ("accounts", "tokens_granted", "INTEGER NOT NULL DEFAULT 0"),
+    ("accounts", "tokens_spent", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 

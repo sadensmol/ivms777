@@ -183,3 +183,18 @@ def test_a_person_ctx_naming_no_own_person_on_the_photo_falls_back_to_the_librar
     assert close_href(body) == "/library"
     assert "Zed" not in body
     assert "ctx=person" not in body
+
+
+@pytest.mark.parametrize("person", ["9" * 40, str(2**63)], ids=["forty-digits", "above-int64"])
+def test_a_person_ctx_id_past_the_sqlite_integer_range_falls_back_to_the_library(
+    client, ann, person
+):
+    # An id past SQLite's 64-bit integer raised OverflowError, so the photo page answered 500.
+    response = TestClient(client.app, raise_server_exceptions=False).get(
+        f"/photo/{ann.middle}?ctx=person:{person}"
+    )
+
+    assert response.status_code == 200, response.status_code
+    assert _title(response.text, "Library")
+    assert close_href(response.text) == "/library"
+    assert "ctx=person" not in response.text

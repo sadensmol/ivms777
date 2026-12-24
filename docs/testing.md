@@ -51,7 +51,12 @@ how that design is verified.
   address `/shares` copies against a fake cloudflared `/quicktunnel` server, and a fresh
   interpreter that proves the player imports no `web.app` and no model library. A real
   tunnel is checked by hand.
-- `ivms777_sync` tests build a real directory tree in `tmp_path` and run `apply`
+- `ivms777-sync watch` tests (`tests/test_sync_watch.py`, `tests/test_sync_cli.py`)
+  drive `Watcher.poll` and `main` over real `tmp_path` folders against the real upload
+  and login routes, through an `httpx.MockTransport` that forwards to a FastAPI
+  `TestClient`. They inject timeouts, 5xx answers and file changes, patch `time.sleep`
+  to stop the loop, and compare a snapshot of the folders before and after.
+- `ivms777_sync` stage-2 tests (planned) build a real directory tree in `tmp_path` and run `apply`
   against a plan fixture, then assert the tree matches the plan exactly. Every such
   test also runs `undo` and asserts the tree is byte-identical to how it started.
 - Failure injection covers the paths that can lose data: a crash between journal

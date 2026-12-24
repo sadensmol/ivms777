@@ -2,6 +2,8 @@
 the save step keeps the stored stacks, removing a cover keeps a valid cover, and another
 owner's stack never opens or changes."""
 
+import math
+
 from fastapi.testclient import TestClient
 
 from db.connection import connect
@@ -12,13 +14,16 @@ from ingest.stacks import (
     list_stacks,
     remove_from_stack,
     request_cancel,
+    request_run,
     run_stacking,
     stack_membership,
+    stacking_due,
 )
 from tests.stacks_qa.support import (
     OTHER_OWNER,
     OWNER,
     add_indexed_photo,
+    look_alike,
     seed_stack,
     shot,
     stack_sets,
@@ -28,6 +33,8 @@ from web.app import create_app
 
 PARAMS = StackParams(min_cosine=0.92, max_gap_seconds=60.0)
 SAVING_STAGE = "Saving stacks"
+NEIGHBOUR_COSINE = 0.85
+SETTLE_PASSES = 3
 
 
 def _tag_sharp(conn, photo_id: int, score: float) -> None:
@@ -134,3 +141,68 @@ def test_remove_from_another_owners_stack_is_refused(settings):
     ).fetchone()["stack_choice"] is None
     other = get_stack(conn, OTHER_OWNER, other_stack)
     assert other is not None and other.photo_ids == (7, 8)
+
+
+def _between(first: list[float], second: list[float]) -> list[float]:
+    total = [a + b for a, b in zip(first, second, strict=True)]
+    norm = math.sqrt(sum(value * value for value in total))
+    return [value / norm for value in total]
+
+
+def _rerun_removing_during_comparison(settings, conn, photo_id: int) -> None:
+    """A queued run during which the owner takes `photo_id` out of its stack from the app,
+    while the worker reads the image vectors."""
+    request_run(conn, OWNER)
+    app_conn = connect(settings.db_path)
+    removed: list[bool] = []
+
+    def remove_on_first_vector_read(statement: str) -> None:
+        if removed or "photo_vec" not in statement:
+            return
+        if statement.lstrip().upper().startswith("SELECT"):
+            removed.append(True)
+            remove_from_stack(app_conn, OWNER, photo_id)
+
+    conn.set_trace_callback(remove_on_first_vector_read)
+    try:
+        run_stacking(conn, OWNER, PARAMS)
+    finally:
+        conn.set_trace_callback(None)
+        app_conn.close()
+    assert removed == [True]
+
+
+def test_a_photo_removed_while_a_run_compares_stays_out_of_its_result(settings, conn):
+    add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+    for photo_id in (2, 3):
+        add_indexed_photo(conn, photo_id, vector=look_alike(0.97, photo_id),
+                          shot_at=shot(5 * photo_id))
+    assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2, 3})}
+
+    _rerun_removing_during_comparison(settings, conn, 3)
+
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
+    assert 3 not in stack_membership(conn, OWNER)
+    assert conn.execute(
+        "SELECT stack_choice FROM photos WHERE id = 3"
+    ).fetchone()["stack_choice"] == "removed"
+
+
+def test_a_bridge_photo_removed_while_a_run_compares_splits_the_burst(settings, conn):
+    neighbour = look_alike(NEIGHBOUR_COSINE, 1)
+    add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+    add_indexed_photo(conn, 2, vector=_between(unit_vector(0), neighbour), shot_at=shot(5))
+    add_indexed_photo(conn, 3, vector=neighbour, shot_at=shot(10))
+    assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+    assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2, 3})}
+
+    _rerun_removing_during_comparison(settings, conn, 2)
+
+    assert 2 not in stack_membership(conn, OWNER)
+    for _ in range(SETTLE_PASSES):
+        if not stacking_due(conn, OWNER, PARAMS):
+            break
+        run_stacking(conn, OWNER, PARAMS)
+    assert list_stacks(conn, OWNER) == []
+    assert conn.execute("SELECT count(*) AS n FROM photos").fetchone()["n"] == 3

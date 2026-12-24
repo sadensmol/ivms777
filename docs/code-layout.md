@@ -102,6 +102,9 @@ web/
   people_api.py        # /people grid + /people/{id} leaf: people, Faces to name    (plan 28)
   faces_api.py         # /faces/{id} face-group leaf of People + face crops         (plans 27, 28)
   share_viewer.py      # the /s/<token> viewer pages, served by app AND the player   (plans 31, 38)
+  map_api.py           # /map page + /api/map/clusters, /api/map/photos (owner-scoped, no-store)
+  map_data.py          # GPS photos -> Web Mercator cells `zoom:x:y`, clusters, a cell's ordered photos
+  map_state.py         # the map's URL place (map_lat/lon/zoom/cell/scroll), bounded for a safe return
   templates/
   static/
     i18n.js            # t / tn: the page scripts' lookup of the page's Russian catalog
@@ -112,16 +115,21 @@ web/
     faces.js           # face-group leaf: attach, new person, Not this person      (plan 27)
     feed-gl.js         # memory film player: WebGL2 moves, transitions, grade (plan 24)
     feed.css           # the player's own stylesheet — it does not load app.css
+    map.js             # Map page: renderer mount/unmount, cluster layers, selected grid, URL place
+    map.css            # Map page layout
+    map/               # bundled map files, never fetched from another host — see map/NOTICE.md
+                       #   MapLibre GL + worker, pmtiles.js, Protomaps style layers, fonts, sprites,
+                       #   world.pmtiles (world overview, tile zoom 0–5)
 player/                # share-link player: its own process, read-only DB, no models (plan 38)
   app.py               # the viewer routes of web/share_viewer.py on the internet, /s/<JWT>
 vocab.yaml                                                    (plan 04)
 scripts/               # voice_*: manual checks against the user's running stack
   voice_check.py       # voice copy of one clip: fresh vs restored conditioning, blind pairs
   voice_bake_check.py  # bake one saved voice into a LoRA adapter and judge it blind
-ivms777_sync/          # stage 2 — separate package, separate entry point (plan 22)
-  cli.py               # apply | undo | verify
-  plan.py              # read + validate the downloaded plan document
-  scan.py / match.py / apply.py / journal.py / client.py
+ivms777_sync/          # the source-side CLI — separate package, entry point ivms777-sync
+  cli.py               # argument parsing, login, exit codes; ships `watch` today
+  watch.py             # Watcher: scan folders, hash stable photos, probe + upload (design §3.2b)
+                       # planned for stage 2 (plan 22): plan.py, apply.py, journal.py — apply | undo | verify
 compose.yaml           # jetson/cloud only — mac is host-native (design §3.1)
 compose.jetson.yaml    # profile overrides
 compose.cloud.yaml

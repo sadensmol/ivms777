@@ -186,7 +186,9 @@ chat_messages (
 -- planned-update notice `notice.update_at` (design §13). A MISSING slot row means
 -- "env override, else profile default" — never a written-out default, so an untouched
 -- install and a fresh library resolve identically. Schema 17 moved the owner-1 slot
--- rows to the app scope.
+-- rows to the app scope. An account row `image_vectors_revision` holds a random token
+-- that every image-vector write of the account replaces; the stacking fingerprint
+-- (stack_runs) reads it instead of the vectors (design §6.3).
 app_settings (
   owner_id   INTEGER NOT NULL,
   key        TEXT NOT NULL,
@@ -531,8 +533,8 @@ stack_runs (
   stage               TEXT,                   -- Reading photos | Comparing photos | Saving stacks
   done                INTEGER NOT NULL DEFAULT 0,
   total               INTEGER NOT NULL DEFAULT 0,
-  signature           TEXT,                   -- the library signature the stored stacks were built from
-  cancelled_signature TEXT,                   -- the signature a cancelled run was built for
+  signature           TEXT,                   -- the library signature (fingerprint + both bounds) the stored stacks were built from
+  cancelled_signature TEXT,                   -- the library fingerprint (photos, times, models, vector revision) the owner cancelled at
   requested_at        TEXT,                   -- the owner asked for a run (Find stacks again)
   cancel_requested_at TEXT,                   -- the owner asked the running job to stop
   started_at          TEXT,
@@ -546,8 +548,10 @@ stack_runs (
 accounts (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   login         TEXT NOT NULL COLLATE NOCASE UNIQUE,
-  password_hash TEXT NOT NULL,          -- scrypt$N$r$p$salt$key
-  created_at    TEXT NOT NULL
+  password_hash  TEXT NOT NULL,         -- scrypt$N$r$p$salt$key
+  created_at     TEXT NOT NULL,
+  tokens_granted INTEGER NOT NULL DEFAULT 0,  -- added by the administrator
+  tokens_spent   INTEGER NOT NULL DEFAULT 0   -- one per chat question or film Prepare
 );
 
 -- A logged-in browser (design §3.2). The cookie holds the token; only its SHA-256 is
@@ -591,7 +595,9 @@ CREATE INDEX videos_by_film ON videos(owner_id, group_id, language);
 `videos` is a new table and needs no schema version: the schema script creates it on the
 next start (`CREATE TABLE IF NOT EXISTS`).
 
-The schema version is 18. `share_links` and `share_link_photos` (design §3.2) are new
+The schema version is 18. `accounts.tokens_granted` and `tokens_spent` (design §3.2)
+are added columns: every start adds them to an older database with 0, so an account from
+before tokens has the full free allowance, and they need no version step. `share_links` and `share_link_photos` (design §3.2) are new
 tables created by the schema script on every start, so they need no version step.
 Version 18 adds uploaded clips: the `photos` columns `media_type` (default `image`),
 `duration_seconds` and `playback_key`, the `jobs` columns `progress` and

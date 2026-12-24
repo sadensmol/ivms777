@@ -28,7 +28,9 @@ the disk matters more than chat does.
 
 ## Future work
 
-- Authentication, signup, and per-user quotas for public access (v02).
+- Authentication, signup, and per-user quotas for public access (v02). **Accounts
+  (plan 30) and free tokens with an administrator (plan 39) are done**; paid tokens
+  and signup control stay future work.
 - **Face detection and person clustering (done, plan 27).** The `faces` stage finds
   the faces of each photo with InsightFace `buffalo_l` in the models service, groups
   them by nearest group mean, and the owner names each group as a person (design §4.1,
@@ -70,7 +72,8 @@ the disk matters more than chat does.
   JSON is a complete render script, but every one of the eight shot effects is
   GLSL, and a filter graph reproducing them would be a SECOND renderer that has to
   agree with the first frame for frame. That drift costs more than the wait does.
-- A watch mode for `ivms777-sync` that uploads new files as they appear.
+- **A watch mode for `ivms777-sync` that uploads new files as they appear (done).**
+  `ivms777-sync watch` (design §3.2b, `docs/sync-cli.md`).
 - **MCP server exposing the organized library, read-only (plan 11).** The
   counterpart to stage 2: instead of exporting a change plan to reshape the disk,
   expose the *organized* library over the Model Context Protocol so an external

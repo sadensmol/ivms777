@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Map") }} · ivms777{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/static/map/maplibre-gl.css?v={{ static_v('map/maplibre-gl.css') }}">
+<link rel="stylesheet" href="/static/map.css?v={{ static_v('map.css') }}">
+{# The Map grid (§13, §13.1): the selected cluster's photos sit beside the map in the
+   same layer, so a photo opened from them is one level below and closes back here. #}
+<section id="map-view" class="map-view" data-state="{{ map_state|tojson|forceescape }}"
+         data-language="{{ ui_language }}">
+  <div class="map-head">
+    <h2>{{ t("Map") }}</h2>
+    <p id="map-status" class="map-status" aria-live="polite">{{ t("Loading your photos…") }}</p>
+    <button id="map-retry" class="show-more" type="button" hidden>{{ t("Try again") }}</button>
+    <p class="hint">{{ t("The built-in world map shows countries and large cities, without street detail. It loads nothing from the internet.") }}</p>
+  </div>
+  <p id="map-error" class="map-error" role="alert" hidden></p>
+  <div class="map-body">
+    <div id="map-canvas" class="map-canvas" role="region" aria-label="{{ t("Map of your photos") }}"></div>
+    <aside id="map-grid" class="map-grid" aria-label="{{ t("Photos of the selected place") }}" hidden>
+      <div class="map-grid-head">
+        <strong id="map-grid-title"></strong>
+        <button id="map-grid-close" class="map-grid-close" type="button"
+                title="{{ t("Close the photos of this place") }}"
+                aria-label="{{ t("Close the photos of this place") }}">×</button>
+      </div>
+      <div id="map-grid-scroll" class="map-grid-scroll">
+        <div id="map-grid-tiles" class="grid map-grid-tiles"></div>
+        <button id="map-grid-more" class="show-more" type="button" hidden>{{ t("Load more") }}</button>
+      </div>
+    </aside>
+  </div>
+</section>
+<script src="/static/map.js?v={{ static_v('map.js') }}"></script>
+{% endblock %}

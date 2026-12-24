@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Accounts") }} — ivms777{% endblock %}
+{% block content %}
+<h1>{{ t("Accounts") }}</h1>
+<p class="muted">{{ t("Free tokens of each account but the administrator: {count}. A chat question or a film Prepare costs one token.", count=free_tokens) }}</p>
+<table class="share-table">
+  <thead>
+    <tr><th>{{ t("Login") }}</th><th>{{ t("Created") }}</th><th>{{ t("Tokens left") }}</th><th>{{ t("Add tokens") }}</th></tr>
+  </thead>
+  <tbody>
+    {% for account in accounts %}
+      <tr>
+        <td>{{ account.login }}{% if account.is_admin %} · {{ t("administrator") }}{% endif %}</td>
+        <td>{{ account.created_at[:10] }}</td>
+        <td>{{ t("unlimited") if account.is_admin else account.tokens_left(free_tokens) }}</td>
+        <td>
+          {% if not account.is_admin %}
+            <form method="post" action="/admin/accounts/{{ account.id }}/tokens">
+              {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
+              <input type="number" name="amount" min="1" max="{{ max_grant }}" step="1" required
+                     aria-label="{{ t("Add tokens") }}">
+              <button type="submit">{{ t("Add") }}</button>
+            </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
