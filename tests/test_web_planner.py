@@ -8,6 +8,7 @@ from embedding.fakes import FakeEmbedder
 from embedding.store import write_vector
 from inference.fakes import FakeInferenceClient
 from tests.factories import add_photo
+from tests.pages import Page
 from web.app import create_app
 
 
@@ -39,10 +40,12 @@ def test_query_redirects_to_materialized_params(planner_client):
 
 
 def test_planned_page_shows_a_removable_chip(planner_client):
-    body = planner_client.get("/library?q=beach&f_time_of_day=night&planned=1").text
-    assert "time_of_day" in body and "night" in body      # the chip label
-    assert 'class="chip' in body                            # rendered as a chip
-    assert "/thumb/1" in body                               # the matching photo survives the filter
+    page = Page(planner_client.get("/library?q=beach&f_time_of_day=night&planned=1").text)
+    assert "time_of_day" in page.text and "night" in page.text
+    removes = [a.attrs.get("href", "") for a in page.find_all("a") if a.text == "×"]
+    assert len(removes) == 1
+    assert "f_time_of_day" not in removes[0] and "q=beach" in removes[0]
+    assert any(e.attrs.get("src", "").startswith("/thumb/1") for e in page.find_all("img"))
 
 
 def test_planner_failure_still_searches(settings, monkeypatch):

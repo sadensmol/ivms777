@@ -2,6 +2,7 @@ import inspect
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from config import PROFILE_DEFAULTS, Settings
 from modelsvc.governor import MemoryGovernor
@@ -123,3 +124,21 @@ def test_llm_health_url_uses_port():
     # jetson's supervised llama-server listens on :8080 inside its own container
     # network (compose.jetson.yaml); only mac moves off it, to :8088.
     assert s.llm_health_url == "http://localhost:8080/health"
+
+
+def test_an_unreadable_require_login_value_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("IVMS777_REQUIRE_LOGIN", "maybe")
+
+    with pytest.raises(ValidationError):
+        Settings(data_dir=tmp_path)
+
+
+@pytest.mark.parametrize(("profile", "context"), [
+    pytest.param("jetson", 4096, id="jetson"),
+    pytest.param("mac", 32768, id="mac"),
+    pytest.param("cloud", None, id="cloud"),
+])
+def test_each_profile_has_its_text_server_context(monkeypatch, profile, context):
+    monkeypatch.delenv("IVMS777_LLM_CTX", raising=False)
+
+    assert Settings(profile=profile).llm_ctx == context

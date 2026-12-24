@@ -13,6 +13,7 @@ from PIL import Image
 from feed.saved_voices import create_voice, request_voice_deletion
 from ingest.thumbs import thumb_key
 from tests.factories import add_face, add_face_group, add_person, add_photo
+from tests.pages import Page
 from web.app import create_app
 
 OWNER = 1
@@ -171,7 +172,7 @@ def test_releasing_the_only_face_of_a_group_answers_its_new_group_and_drops_the_
         .fetchone()[0]
         == 0
     )
-    assert f'src="/faces/crop/{faces[0]}"' in response.text
+    assert f"/faces/crop/{faces[0]}" in Page(response.text).images()
 
 
 @pytest.mark.parametrize(

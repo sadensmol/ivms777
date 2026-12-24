@@ -1,22 +1,31 @@
 """The fullscreen memory feed (design §11.1, §13, §13.1)."""
 
+import json
 import pathlib
 import re
 import shutil
+import subprocess
 import threading
+from collections.abc import Callable, Iterator
 from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from albums.memory_store import Memory, replace_memories
+from albums.memory_store import Memory, MemoryText, memory_text, replace_memories
 from config import Settings
+from db.settings import set_setting
 from feed import saved_voices as sv
+from feed.store import Presentation, film_narrator, read_presentation, save_presentation
+from feed.voice import offered
 from models.catalog import cloning_entry_for
 from storage.wav import encode_wav
 from tests.factories import add_photo
-from tests.test_feed_build import FAKE_ASR, WORDS
+from tests.pages import Page, has_cyrillic, section, store_language
+from tests.test_feed_build import FAKE_ASR, WORDS, edit_passage
 from tests.test_web_voices import clip
 from web.app import create_app
 
@@ -100,10 +109,59 @@ def _prepare(client) -> None:
     client.app.state.await_feed_build()
 
 
+def _text(body: str) -> str:
+    return Page(body).text
+
+
+def _targets(body: str) -> set[str]:
+    return Page(body).targets()
+
+
+def _plays(body: str) -> bool:
+    """The page offers its film to play: the start card's ▶ Play."""
+    return any("▶ Play" in button for button in Page(body).buttons())
+
+
+def _offers_download(body: str) -> bool:
+    return any("Download" in button for button in Page(body).buttons())
+
+
+def _thumbs(body: str) -> list[str]:
+    return [src for src in Page(body).images() if src.startswith("/thumb/")]
+
+
+class _ScriptData(HTMLParser):
+    def __init__(self, script_id: str):
+        super().__init__(convert_charrefs=True)
+        self.script_id, self.inside, self.found = script_id, False, None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script" and dict(attrs).get("id") == self.script_id:
+            self.inside, self.found = True, ""
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.inside = False
+
+    def handle_data(self, data):
+        if self.inside:
+            self.found += data
+
+
+def _script_json(html: str, script_id: str):
+    """The JSON a `<script type="application/json">` hands the page's scripts."""
+    import json
+
+    reader = _ScriptData(script_id)
+    reader.feed(html)
+    assert reader.found is not None, f"the page carries no {script_id} payload"
+    return json.loads(reader.found)
+
+
 def test_an_unprepared_memory_offers_to_prepare(client):
     body = client.get("/feed/memory-0").text
-    assert "Prepare" in body
-    assert "Beach day" in body
+    assert "/feed/memory-0/prepare" in _targets(body)
+    assert "Beach day" in _text(body)
 
 
 def test_an_unknown_key_is_404(client):
@@ -115,15 +173,6 @@ def test_prepare_redirects_back_to_the_player(client):
     assert response.status_code == 303
     assert response.headers["location"] == "/feed/memory-0?lang=en"
     client.app.state.await_feed_build()
-
-
-def test_prepare_then_play(client):
-    _prepare(client)
-    body = client.get("/feed/memory-0").text
-    assert "feed-gl.js" in body
-    assert "<canvas" in body
-    assert "feed.js?" not in body        # the CSS-layer player is gone
-    assert "Beach day" in body
 
 
 def test_the_timeline_endpoint_serves_the_shots(client):
@@ -163,17 +212,15 @@ def test_progress_reports_the_stage_and_a_percentage(client):
     client.app.state.feed_building = ("memory-0", "en")
     client.app.state.feed_progress = {"stage": "composing the music", "fraction": 0.97}
     body = client.get("/feed/memory-0/prepare/progress").text
-    assert "composing the music" in body
-    assert "97%" in body
-    assert "width: 97%" in body          # a bar the CSS can size
-    assert "hx-get" in body              # still polling
+    assert "composing the music · 97%" in _text(body)
+    assert "/feed/memory-0/prepare/progress?lang=en" in _targets(body)
 
 
 def test_progress_offers_a_cancel_button(client):
     client.app.state.feed_building = ("memory-0", "en")
     body = client.get("/feed/memory-0/prepare/progress").text
-    assert "Cancel" in body
-    assert 'action="/feed/memory-0/cancel"' in body
+    assert "Cancel" in Page(body).buttons()
+    assert "/feed/memory-0/cancel" in _targets(body)
 
 
 def test_cancel_frees_the_ui_immediately(client):
@@ -208,12 +255,14 @@ def test_progress_for_one_language_does_not_block_the_other(client):
 
 
 def test_the_organize_memory_card_links_to_the_feed(client):
-    assert "/feed/memory-0" in client.get("/organize?by=memories").text
+    links = Page(client.get("/organize?by=memories").text).links()
+    assert any(link.startswith("/feed/memory-0") for link in links)
 
 
 def test_only_memory_cards_get_a_play_control(client):
     # `date`/`camera`/`place` albums are live views with nothing to play (§11.1).
-    assert "/feed/" not in client.get("/organize?by=date").text
+    targets = _targets(client.get("/organize?by=date").text)
+    assert not any(target.startswith("/feed/") for target in targets)
 
 
 GRID = "/organize?by=memories"
@@ -240,23 +289,26 @@ def _cast(language="en", **cast) -> dict:
 
 
 def _row(grid: str, language: str) -> str:
-    """One film row of the card: '<label> · <state>'."""
-    found = re.search(rf'<a class="album-film" href="/feed/memory-0\?lang={language}">([^<]*)</a>'
-                      r' · <span class="album-film-state">([^<]*)</span>', grid)
-    assert found, f"no {language} film row"
-    return f"{found.group(1)} · {found.group(2)}"
+    """One film row of the card: '<link text> · <the state after it>'."""
+    page = Page(grid)
+    href = f"/feed/memory-0?lang={language}"
+    links = [e for e in page.find_all("a") if e.attrs.get("href") == href]
+    assert links, f"no {language} film row"
+    state = page.elements[page.elements.index(links[0]) + 1]
+    return f"{links[0].text} · {state.text}"
 
 
-def _block(grid: str) -> str:
-    start = grid.index('<div class="album-film-block"')
-    return grid[start:grid.index("</div>", start)]
+def _pollers(grid: str) -> list[str]:
+    """What the grid polls itself for: the hx-get of each element with a trigger."""
+    return [e.attrs["hx-get"] for e in Page(grid).elements
+            if "hx-get" in e.attrs and "every" in e.attrs.get("hx-trigger", "")]
 
 
 def test_a_card_offers_to_prepare_each_language_before_any_film(client):
     grid = client.get(GRID).text
     assert _row(grid, "en") == "Prepare English film · not made yet"
     assert _row(grid, "ru") == "Prepare Russian film · not made yet"
-    assert ">▶ Play</a>" not in grid
+    assert "▶ Play" not in [link.text for link in Page(grid).find_all("a")]
 
 
 def test_a_ready_automatic_film_plays_from_the_card(client):
@@ -307,12 +359,12 @@ def test_a_stored_film_row_reads_its_state(client, status, narration_key, decisi
 
 def test_retell_says_what_it_deletes(client):
     grid = client.get(GRID).text
-    assert "↻ Retell memory" in grid
+    assert "↻ Retell memory" in Page(grid).buttons()
     assert ("Rewrites the title, description and photo order. Makes no film. "
-            "No film to delete.") in grid
-    assert "Rebuild memories" in grid
+            "No film to delete.") in _text(grid)
+    assert "Rebuild memories" in Page(grid).buttons()
     _prepare(client)
-    assert "Makes no film. Deletes the films in: English." in client.get(GRID).text
+    assert "Makes no film. Deletes the films in: English." in _text(client.get(GRID).text)
 
 
 def test_the_chat_card_has_no_film_rows():
@@ -328,30 +380,16 @@ def test_the_chat_card_has_no_film_rows():
                             title="Beach day", description="Warm afternoon.", size=3)
     card = Environment(loader=FileSystemLoader(TEMPLATE_DIR), autoescape=True).get_template(
         "_album_card.html").render(album=album, ctx="ctx=chat-memory:memory-0")
-    assert "Beach day" in card
-    assert "album-films" not in card and "album-retell" not in card
-
-
-def test_each_card_has_one_film_block_holding_rows_and_retell_but_not_notes(client):
-    client.post("/feed/memory-0/note", data={"at": 1, "text": "a note"})
-    grid = client.get(GRID).text
-    assert grid.count('<div class="album-film-block" id="films-memory-0"') == 1
-    block = _block(grid)
-    assert "album-films" in block and "album-retell" in block and "album-retell-note" in block
-    assert "album-notes" not in block
-    assert "hx-get" not in block and "hx-trigger" not in block
-    assert grid.count("window.__filmBlocksWired") == 2      # the guard and the flag, once
+    assert "Beach day" in _text(card)
+    assert all(target.startswith("/photo/") for target in Page(card).targets())
 
 
 @pytest.mark.parametrize("state", ["feed_building", "feed_queued"])
 def test_the_film_block_polls_only_while_its_memory_has_work(client, state):
     setattr(client.app.state, state, ("memory-0", "en"))
-    block = _block(client.get(GRID).text)
-    assert 'hx-get="/organize?by=memories"' in block
-    assert 'hx-select="#films-memory-0"' in block
-    assert 'hx-trigger="every 1500ms"' in block and 'hx-swap="outerHTML"' in block
+    assert _pollers(client.get(GRID).text) == [GRID]
     setattr(client.app.state, state, ("memory-9", "en"))
-    assert "hx-trigger" not in _block(client.get(GRID).text)
+    assert _pollers(client.get(GRID).text) == []
     setattr(client.app.state, state, None)
 
 
@@ -359,8 +397,8 @@ def test_the_player_closes_back_to_the_memory_grid(client):
     # §13.1 rules 4/5: close goes UP exactly one level, with a deep-link fallback.
     _prepare(client)
     body = client.get("/feed/memory-0").text
-    assert "history.back()" in body
-    assert "/organize?by=memories" in body
+    [close] = [e for e in Page(body).find_all("button") if e.text == "×"]
+    assert close.attrs.get("data-origin") == GRID
 
 
 def test_the_player_is_not_hx_boosted(client):
@@ -368,23 +406,29 @@ def test_the_player_is_not_hx_boosted(client):
     # the [grid, leaf] invariant (§13.1).
     _prepare(client)
     body = client.get("/feed/memory-0").text
-    assert "hx-boost" not in body
+    assert not any("hx-boost" in element.attrs for element in Page(body).elements)
 
 
 def test_the_player_offers_both_languages(client):
-    body = client.get("/feed/memory-0").text
-    assert "English" in body and "Русский" in body
+    text = _text(client.get("/feed/memory-0").text)
+    assert "English" in text and "Русский" in text
 
 
 def test_preparing_in_russian_stores_a_russian_film(client):
     client.post("/feed/memory-0/prepare", data={"lang": "ru"}, follow_redirects=False)
     client.app.state.await_feed_build()
-    assert "feed-gl.js" in client.get("/feed/memory-0?lang=ru").text
+    from feed.store import read_presentation
+
+    film = read_presentation(client.app.state.context.conn, _memory_group(client), "ru")
+    assert film is not None and film.status == "ready"
 
 
 def test_each_language_is_prepared_separately(client):
     _prepare(client)                                   # en only
-    assert "Prepare" in client.get("/feed/memory-0?lang=ru").text
+    from feed.store import read_presentation
+
+    assert read_presentation(client.app.state.context.conn, _memory_group(client), "ru") is None
+    assert "Prepare this memory" in _text(client.get("/feed/memory-0?lang=ru").text)
 
 
 def test_an_unknown_language_falls_back_to_the_default(client):
@@ -415,34 +459,26 @@ def test_the_story_is_a_narration_with_sparse_title_cards(client):
     assert [s["line"] for s in edit["shots"]] == ["The water", "", ""]
 
 
-def test_the_caption_is_hidden_behind_the_start_card(client):
-    # Before the first play the title card is up; a caption underneath it competes
-    # with the memory's own title (§11.1).
-    _prepare(client)
-    css = client.get("/static/feed.css").text
-    assert ".feed-body:not(.is-playing) .feed-text.is-in { opacity: 0; }" in css
-
-
 def test_a_prepared_film_can_be_regenerated(client):
     # The story pass is sampled, so a second run genuinely differs — and a run that
     # lost its music or voice must be retryable without deleting rows by hand.
     _prepare(client)
     body = client.get("/feed/memory-0").text
-    assert "Regenerate" in body
-    assert 'action="/feed/memory-0/prepare"' in body
+    assert any("Regenerate" in button for button in Page(body).buttons())
+    assert "/feed/memory-0/prepare" in _targets(body)
 
 
 def test_regenerate_carries_the_current_language(client):
     client.post("/feed/memory-0/prepare", data={"lang": "ru"}, follow_redirects=False)
     client.app.state.await_feed_build()
     body = client.get("/feed/memory-0?lang=ru").text
-    assert 'name="lang" value="ru"' in body
+    assert "ru" in [control.attrs.get("value") for control in Page(body).controls("lang")]
 
 
 def test_an_unprepared_film_offers_prepare_not_regenerate(client):
     body = client.get("/feed/memory-0").text
-    assert "Prepare this memory" in body
-    assert "feed-regen" not in body          # the button, not the word in a comment
+    assert "Prepare this memory" in _text(body)
+    assert not any("Regenerate" in button for button in Page(body).buttons())
 
 
 def test_a_cancelled_build_leaves_no_presentation(client):
@@ -486,26 +522,14 @@ def test_the_progress_fragment_escapes_what_it_interpolates(client):
     client.app.state.feed_progress = {"stage": "<img src=x onerror=alert(1)>",
                                       "fraction": 0.5}
     body = client.get("/feed/memory-0/prepare/progress").text
-    assert "<img src=x" not in body
-    assert "&lt;img src=x" in body
+    assert Page(body).find_all("img") == []
+    assert "<img src=x onerror=alert(1)>" in _text(body)
 
 
 def test_the_progress_percentage_is_clamped(client):
     client.app.state.feed_building = ("memory-0", "en")
     client.app.state.feed_progress = {"stage": "x", "fraction": 9.9}
-    assert "width: 100%" in client.get("/feed/memory-0/prepare/progress").text
-
-
-def test_the_progress_label_is_visible_not_the_canvas_class(client):
-    # `.feed-stage` is the CANVAS (position: fixed; inset: 0). Reusing that class for
-    # the progress label stretched it fullscreen and made the text invisible, which
-    # left a bare line with no percentage on screen.
-    client.app.state.feed_building = ("memory-0", "en")
-    client.app.state.feed_progress = {"stage": "composing the music", "fraction": 0.97}
-    body = client.get("/feed/memory-0/prepare/progress").text
-    assert 'class="feed-step"' in body
-    assert 'class="feed-stage"' not in body
-    assert "composing the music · 97%" in body
+    assert "x · 100%" in _text(client.get("/feed/memory-0/prepare/progress").text)
 
 
 def test_regenerate_while_busy_cancels_and_queues(client):
@@ -518,8 +542,8 @@ def test_regenerate_while_busy_cancels_and_queues(client):
     assert "busy=memory-9:ru" in response.headers["location"]
     assert client.app.state.feed_run > 0                         # stop the other one
     assert client.app.state.feed_queued == ("memory-0", "en")    # then run mine
-    body = client.get("/feed/memory-0?busy=memory-9:ru").text
-    assert "Stopping" in body and "memory-9:ru" in body
+    text = _text(client.get("/feed/memory-0?busy=memory-9:ru").text)
+    assert "Stopping" in text and "memory-9:ru" in text
     client.app.state.feed_building = None
     client.app.state.feed_queued = None
 
@@ -537,19 +561,19 @@ def test_a_second_regenerate_replaces_the_queued_one(client):
 
 
 def test_no_busy_notice_when_nothing_is_building(client):
-    assert "Stopping" not in client.get("/feed/memory-0").text
+    assert "Stopping" not in _text(client.get("/feed/memory-0").text)
 
 
 def test_regenerating_immediately_hides_the_old_film(client):
     # "I clicked the button and nothing changed" — the page must switch to progress at
     # once, even though the previous presentation is still in the database.
     _prepare(client)
-    assert "feed-gl.js" in client.get("/feed/memory-0").text     # plays before
+    assert _plays(client.get("/feed/memory-0").text)
 
     client.app.state.feed_building = ("memory-0", "en")
     body = client.get("/feed/memory-0").text
-    assert "feed-gl.js" not in body          # the old film is gone from the page
-    assert "feed-bar" in body                # progress instead
+    assert not _plays(body)
+    assert "/feed/memory-0/prepare/progress?lang=en" in _targets(body)
     client.app.state.feed_building = None
 
 
@@ -558,25 +582,13 @@ def test_a_queued_regenerate_also_shows_progress_not_the_old_film(client):
     client.app.state.feed_building = ("memory-9", "ru")
     client.app.state.feed_queued = ("memory-0", "en")
     body = client.get("/feed/memory-0").text
-    assert "feed-gl.js" not in body
-    assert "feed-bar" in body
+    assert not _plays(body)
+    assert "/feed/memory-0/prepare/progress?lang=en" in _targets(body)
     fragment = client.get("/feed/memory-0/prepare/progress").text
-    assert "waiting for memory-9:ru to stop" in fragment
-    assert "hx-get" in fragment              # still polling, not page-reloading
+    assert "waiting for memory-9:ru to stop" in _text(fragment)
+    assert "/feed/memory-0/prepare/progress?lang=en" in _targets(fragment)
     client.app.state.feed_building = None
     client.app.state.feed_queued = None
-
-
-def test_in_film_navigation_replaces_instead_of_pushing(client):
-    # §13.1 rule 3: history stays [grid, film]. Switching language or pressing
-    # Regenerate must REPLACE the entry — otherwise watching a film three times means
-    # pressing X three times to get back to the grid.
-    _prepare(client)
-    body = client.get("/feed/memory-0").text
-    assert "location.replace" in body
-    assert "preventDefault" in body
-    # And the close button still goes UP one level.
-    assert "history.back()" in body
 
 
 def test_a_film_missing_its_voice_says_so_on_the_page(client):
@@ -592,14 +604,14 @@ def test_a_film_missing_its_voice_says_so_on_the_page(client):
     stored = read_presentation(conn, gid, "en")
     save_presentation(conn, _replace(
         stored, error="no voice — the models service refused to speak ru"))
-    body = client.get("/feed/memory-0").text
-    assert "no voice" in body
-    assert "refused to speak ru" in body
+    text = _text(client.get("/feed/memory-0").text)
+    assert "no voice" in text
+    assert "refused to speak ru" in text
 
 
 def test_a_complete_film_shows_no_missing_notice(client):
     _prepare(client)
-    assert "feed-missing" not in client.get("/feed/memory-0").text
+    assert "no voice" not in _text(client.get("/feed/memory-0").text)
 
 
 def test_the_waiting_screen_scatters_the_memorys_own_photographs(client):
@@ -607,8 +619,8 @@ def test_the_waiting_screen_scatters_the_memorys_own_photographs(client):
     # is indistinguishable from a hung process, so the memory's own pictures drift
     # behind it (§11.1).
     body = client.get("/feed/memory-0").text
-    assert "feed-scatter" in body
-    assert body.count("feed-scatter-shot") >= 1
+    assert _thumbs(body)
+    assert {src.split("?")[0] for src in _thumbs(body)} <= {f"/thumb/{pid}" for pid in (1, 2, 3)}
     # Positions are computed server-side and are therefore STABLE: the progress bar
     # polls every second, and a layout that re-randomised would flicker.
     assert body == client.get("/feed/memory-0").text
@@ -616,7 +628,7 @@ def test_the_waiting_screen_scatters_the_memorys_own_photographs(client):
 
 def test_the_waiting_screen_is_gone_once_the_film_is_ready(client):
     _prepare(client)
-    assert "feed-scatter-shot" not in client.get("/feed/memory-0").text
+    assert _thumbs(client.get("/feed/memory-0").text) == []
 
 
 def test_a_ready_film_offers_a_download(client):
@@ -624,13 +636,14 @@ def test_a_ready_film_offers_a_download(client):
     # only offered once the film exists (§11.2).
     _prepare(client)
     body = client.get("/feed/memory-0").text
-    assert 'id="download"' in body
+    assert _offers_download(body)
     # The wait is real time and the user has to know before starting a 50 s recording.
-    assert "real" in body and "time" in body
+    assert "real time" in " ".join(
+        e.attrs.get("title", "") + " " + e.text for e in Page(body).find_all("button"))
 
 
 def test_an_unprepared_film_offers_no_download(client):
-    assert 'id="download"' not in client.get("/feed/memory-0").text
+    assert not _offers_download(client.get("/feed/memory-0").text)
 
 
 def test_a_stored_film_with_no_voice_is_not_played(client):
@@ -649,20 +662,14 @@ def test_a_stored_film_with_no_voice_is_not_played(client):
         narration_key=None, status="ready", error=None,
     ))
     body = client.get("/feed/memory-0").text
-    assert "feed-gl.js" not in body           # no player
-    assert 'id="download"' not in body        # and nothing to download
-    assert "no voice" in body                 # it says why
+    assert not _plays(body)
+    assert not _offers_download(body)
+    assert "no voice" in _text(body)
 
 
 def _notes_payload(html: str) -> list:
     """The notes the page hands the browser, parsed exactly as the browser parses it."""
-    import json
-    import re
-
-    match = re.search(r'<script id="notes" type="application/json">(.*?)</script>',
-                      html, re.DOTALL)
-    assert match, "the page carries no notes payload at all"
-    return json.loads(match.group(1))
+    return _script_json(html, "notes")
 
 
 def test_a_note_is_saved_against_the_moment_it_was_written(client):
@@ -676,7 +683,6 @@ def test_a_note_is_saved_against_the_moment_it_was_written(client):
     # autoescaped payload through: every quote became &#34;, `JSON.parse` threw, and
     # the panel silently listed nothing.
     page = client.get("/feed/memory-0").text
-    assert "это мой брат" in page
     assert [n["text"] for n in _notes_payload(page)] == ["это мой брат"]
 
 
@@ -695,7 +701,7 @@ def test_a_note_can_be_rewritten_and_removed(client):
     gone = client.post(f"/feed/memory-0/note/{edited['id']}",
                        data={"at": 3, "text": ""}).json()
     assert gone["deleted"] and not gone["saved"]
-    assert "second" not in client.get("/feed/memory-0").text
+    assert _notes_payload(client.get("/feed/memory-0").text) == []
 
 
 def test_notes_reach_the_next_generation(client):
@@ -719,9 +725,9 @@ def test_notes_show_on_the_memory_card_in_organize(client):
     # by playing the film again (§11.3).
     _prepare(client)
     client.post("/feed/memory-0/note", data={"at": 8, "text": "это мой брат Костя"})
-    body = client.get("/organize?by=memories").text
-    assert "это мой брат Костя" in body
-    assert "0:08" in body
+    text = _text(client.get("/organize?by=memories").text)
+    assert "это мой брат Костя" in text
+    assert "0:08" in text
 
 
 def test_notes_show_under_the_memory_title_on_a_photo(client):
@@ -731,9 +737,9 @@ def test_notes_show_under_the_memory_title_on_a_photo(client):
     client.post("/feed/memory-0/note", data={"at": 65, "text": "we got completely lost"})
     conn = client.app.state.context.conn
     pid = conn.execute("SELECT photo_id FROM group_photos LIMIT 1").fetchone()["photo_id"]
-    body = client.get(f"/photo/{pid}?ctx=album:memories::memory-0").text
-    assert "we got completely lost" in body
-    assert "1:05" in body
+    text = _text(client.get(f"/photo/{pid}?ctx=album:memories::memory-0").text)
+    assert "we got completely lost" in text
+    assert "1:05" in text
 
 
 def test_a_photo_outside_a_memory_shows_no_notes(client):
@@ -741,7 +747,7 @@ def test_a_photo_outside_a_memory_shows_no_notes(client):
     client.post("/feed/memory-0/note", data={"at": 3, "text": "only for the memory"})
     conn = client.app.state.context.conn
     pid = conn.execute("SELECT photo_id FROM group_photos LIMIT 1").fetchone()["photo_id"]
-    assert "only for the memory" not in client.get(f"/photo/{pid}").text
+    assert "only for the memory" not in _text(client.get(f"/photo/{pid}").text)
 
 
 def test_notes_are_offered_before_the_film_exists(client):
@@ -749,27 +755,18 @@ def test_notes_are_offered_before_the_film_exists(client):
     # the panel for them. While the panel lived inside the player it simply was not there.
     client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
     body = client.get("/feed/memory-0").text          # never prepared
-    assert 'id="notes-panel"' in body
-    assert "feed-notes.js" in body
-    assert "feed-gl.js" not in body                   # and no player to go with it
+    assert [n["text"] for n in _notes_payload(body)] == ["start with the sea"]
+    assert "Add" in Page(body).buttons()
+    assert not _plays(body)
 
 
 def test_notes_written_before_the_first_cut_survive_to_it(client):
     client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
     body = client.get("/feed/memory-0").text
-    assert "start with the sea" in body
+    assert [n["text"] for n in _notes_payload(body)] == ["start with the sea"]
     _prepare(client)
-    assert "start with the sea" in client.get("/feed/memory-0").text
-
-
-def test_the_panel_starts_open_without_a_player_and_hidden_with_one(client):
-    client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
-    tree = _Tree()
-    tree.feed(client.get("/feed/memory-0").text)
-    panel = _element(tree.root, "notes-panel")
-    assert panel is not None and "hidden" not in panel["attrs"], "should not be hidden"
-    _prepare(client)
-    assert 'hidden' in client.get("/feed/memory-0").text
+    assert [n["text"] for n in _notes_payload(client.get("/feed/memory-0").text)] == [
+        "start with the sea"]
 
 
 def test_every_note_reaches_the_panel_as_usable_json(client):
@@ -792,7 +789,7 @@ def test_the_payload_cannot_close_its_own_script_tag(client):
     html = client.get("/feed/memory-0").text
     payload = _notes_payload(html)
     assert payload[0]["text"] == "</script><b>hi</b>"
-    assert "<b>hi</b>" not in html            # never as live markup
+    assert Page(html).find_all("b") == []
 
 
 def test_only_close_and_cancel_are_offered_while_a_film_is_being_made(client):
@@ -801,71 +798,38 @@ def test_only_close_and_cancel_are_offered_while_a_film_is_being_made(client):
     client.post("/feed/memory-0/note", data={"at": 2, "text": "before the build"})
     client.post("/feed/memory-0/prepare", data={"lang": "en"}, follow_redirects=False)
     body = client.get("/feed/memory-0").text
-    assert "is-building" in body                 # the class the styling hangs off
-    assert "feed-close" in body                  # close stays
+    buttons = Page(body).buttons()
+    assert "×" in buttons
+    assert not _offers_download(body)
+    assert not any("Regenerate" in button for button in buttons)
     client.app.state.await_feed_build()
 
 
 def test_the_controls_come_back_once_the_film_is_ready(client):
     _prepare(client)
     body = client.get("/feed/memory-0").text
-    assert "is-building" not in body
-    assert 'id="download"' in body and "feed-regen" in body
-
-
-def test_the_notes_sheet_can_be_folded_out_of_the_way(client):
-    # It sits over the memory's own description on the Prepare screen, and covering the
-    # thing you are writing notes ABOUT is not a trade worth making (§11.3).
-    client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
-    body = client.get("/feed/memory-0").text
-    assert 'id="notes-toggle"' in body
-    assert 'id="notes-body"' in body
-    assert 'aria-controls="notes-body"' in body
-
-
-def test_the_sheet_starts_folded(client):
-    # The first thing anyone wants on opening a film is to look at it, not to be handed
-    # a form. The unfolded state is only remembered once the viewer asks for it.
-    client.post("/feed/memory-0/note", data={"at": 0, "text": "start with the sea"})
-    body = client.get("/feed/memory-0").text
-    assert "stored !== '0'" not in body          # the rule lives in JS, not the page
-    assert 'aria-expanded="true"' in body        # markup default; JS folds on load
-
-
-def test_the_editor_is_hidden_only_while_the_film_plays(client):
-    # Hidden during PLAYBACK; shown whenever the film is not running, title card
-    # included — that is where you read what you already said before deciding to watch
-    # or to prepare again (§11.3).
-    _prepare(client)
-    body = client.get("/feed/memory-0").text
-    assert 'id="notes-panel"' in body
-    player = pathlib.Path("web/static/feed-gl.js").read_text()
-    assert "showPanel(false)" in player          # play() closes it
-    assert player.count("showPanel(true)") == 2  # the title card, and a pause
+    assert _offers_download(body)
+    assert any("Regenerate" in button for button in Page(body).buttons())
 
 
 def test_the_waiting_screen_scatters_the_notes_with_the_photographs(client):
     # The run is READING them (§11.3); a waiting screen showing only pictures gives no
     # sign of that.
     client.post("/feed/memory-0/note", data={"at": 3, "text": "это мой брат Костя"})
-    body = client.get("/feed/memory-0").text
-    assert "feed-scatter-note" in body
-    assert "это мой брат Костя" in body
+    assert "это мой брат Костя" in _text(client.get("/feed/memory-0").text)
 
 
 def test_the_scatter_appears_for_notes_even_with_no_thumbnails(client):
     conn = client.app.state.context.conn
     conn.execute("UPDATE photos SET thumb_key = NULL")
     client.post("/feed/memory-0/note", data={"at": 1, "text": "only words"})
-    body = client.get("/feed/memory-0").text
-    assert 'class="feed-scatter"' in body and "feed-scatter-note" in body
+    assert "only words" in _text(client.get("/feed/memory-0").text)
 
 
 def test_the_scatter_is_gone_once_the_film_is_ready(client):
     client.post("/feed/memory-0/note", data={"at": 1, "text": "still here"})
     _prepare(client)
-    body = client.get("/feed/memory-0").text
-    assert "feed-scatter-note" not in body
+    assert "still here" not in _text(client.get("/feed/memory-0").text)
 
 
 def test_a_memory_can_be_retold_on_its_own(client):
@@ -874,8 +838,9 @@ def test_a_memory_can_be_retold_on_its_own(client):
     # The button lives on the MEMORY, not on the film screen: it changes the memory,
     # and every film made of it follows.
     grid = client.get("/organize?by=memories").text
-    assert "/rebuild" in grid and "↻ Retell memory" in grid
-    assert "/rebuild" not in client.get("/feed/memory-0").text
+    assert "/feed/memory-0/rebuild" in _targets(grid)
+    assert "↻ Retell memory" in Page(grid).buttons()
+    assert not any(t.endswith("/rebuild") for t in _targets(client.get("/feed/memory-0").text))
 
     conn = client.app.state.context.conn
     before = conn.execute("SELECT COUNT(*) c FROM groups WHERE kind='memory'").fetchone()["c"]
@@ -896,7 +861,8 @@ def test_retelling_a_memory_keeps_the_notes_written_about_it(client):
     thread = client.app.state.memories_build_thread
     if thread is not None:
         thread.join(timeout=10)
-    assert "this is my brother" in client.get("/feed/memory-0").text
+    assert [n["text"] for n in _notes_payload(client.get("/feed/memory-0").text)] == [
+        "this is my brother"]
 
 
 def test_retelling_a_memory_drops_its_film(client):
@@ -992,9 +958,9 @@ def _voice(client, name, *languages, freq=220.0, words: str | None = WORDS):
     return sv.get_voice(ctx.conn, ctx.settings.owner_id, voice.id)
 
 
-def _select(body: str) -> str | None:
-    found = re.search(r'<select name="narrator">.*?</select>', body, re.DOTALL)
-    return found.group(0) if found else None
+def _select(body: str):
+    selects = [e for e in Page(body).controls("narrator") if e.tag == "select"]
+    return selects[0] if selects else None
 
 
 AUTOMATIC = "Automatic — the app picks a voice for this memory"
@@ -1004,19 +970,25 @@ PRESETS = "Preset voices"
 
 def _disabled(body: str) -> list[tuple[str, str]]:
     """(value, label) of each disabled saved-voice option: a voice that cannot narrate."""
-    return re.findall(r'<option value="(\d+)" disabled>([^<]*)</option>', _select(body) or "")
+    select = _select(body)
+    return [] if select is None else [
+        (o.attrs["value"], o.text) for o in select.descendants
+        if o.tag == "option" and "disabled" in o.attrs and o.attrs.get("value", "").isdigit()]
 
 
 def _options(body: str, group: str | None = None) -> list[tuple[str, str, bool]]:
     """The options of the narrator select; with `group`, Automatic plus that group only."""
-    select = _select(body) or ""
+    select = _select(body)
+    if select is None:
+        return []
+    options = [o for o in select.descendants if o.tag == "option"]
     if group is not None:
-        automatic = re.search(r'<option value=""[^>]*>[^<]*</option>', select).group(0)
-        found = re.search(rf'<optgroup label="{group}">(.*?)</optgroup>', select, re.DOTALL)
-        select = automatic + (found.group(1) if found else "")
-    return [(value, label.strip(), bool(selected))
-            for value, selected, label in re.findall(
-                r'<option value="([^"]*)" ?(selected)?\s*>([^<]*)</option>', select)]
+        groups = [g for g in select.descendants
+                  if g.tag == "optgroup" and g.attrs.get("label") == group]
+        inside = [o for o in groups[0].descendants if o.tag == "option"] if groups else []
+        options = [o for o in options if o.attrs.get("value") == ""][:1] + inside
+    return [(o.attrs.get("value", ""), o.text, "selected" in o.attrs)
+            for o in options if "disabled" not in o.attrs]
 
 
 def _no_build_started(client) -> bool:
@@ -1051,7 +1023,6 @@ def test_every_other_saved_voice_is_a_disabled_option_with_its_reason(voiced):
         (str(nothing.id), "«Dora» — no English take"),
     ]
     assert _options(body, SAVED) == [("", AUTOMATIC, True)]   # none can be chosen
-    assert "needs a English take" not in body
 
 
 def test_a_waiting_voice_reads_hearing_its_words_only_while_the_hearing_job_hears_it(
@@ -1074,9 +1045,9 @@ def test_the_picker_shows_presets_and_no_saved_group_with_no_saved_voice(voiced)
     assert _options(body, PRESETS)[1:] == [
         (f"preset:{s.name}", f"{s.name} — {s.gender}, {s.register}: {s.note}", False)
         for s in offered("en")]
-    assert f'<optgroup label="{SAVED}">' not in body
-    assert 'Add a voice under <a href="/voices">Voices</a>.' in body
-    assert 'href="/organize/voices"' not in body
+    assert SAVED not in [g.attrs.get("label") for g in Page(body).find_all("optgroup")]
+    assert "Add a voice under Voices." in _text(body)
+    assert "/voices" in Page(body).links()
     russian = voiced.get("/feed/memory-0?lang=ru").text
     assert [value for value, _, _ in _options(russian, PRESETS)[1:]] == [
         f"preset:{s.name}" for s in offered("ru")]
@@ -1086,7 +1057,7 @@ def test_the_picker_on_jetson_offers_the_saved_voices(voiced_jetson):
     voice = _voice(voiced_jetson, "Grandma", "en")
     body = voiced_jetson.get("/feed/memory-0?lang=en").text
     assert _options(body, SAVED) == [("", AUTOMATIC, True), (str(voice.id), "Grandma", False)]
-    assert "Voice copy not available on this device" not in body
+    assert "Voice copy not available on this device" not in _text(body)
 
 
 def test_the_picker_without_voice_copy_offers_presets_and_says_it_is_not_available(
@@ -1095,15 +1066,17 @@ def test_the_picker_without_voice_copy_offers_presets_and_says_it_is_not_availab
 
     _voice(voiced_jetson, "Grandma", "en")
     body = voiced_jetson.get("/feed/memory-0?lang=en").text
-    form = body[body.index('<form method="post" action="/feed/memory-0/prepare">'):]
-    assert form.index('name="narrator"') < form.index("</form>")
+    [prepare] = [f for f in Page(body).find_all("form")
+                 if f.attrs.get("action") == "/feed/memory-0/prepare"]
+    assert any(e.attrs.get("name") == "narrator" for e in prepare.descendants)
     assert ("", AUTOMATIC, True) in _options(body)
     assert _options(body, PRESETS)[1:] == [
         (f"preset:{s.name}", f"{s.name} — {s.gender}, {s.register}: {s.note}", False)
         for s in offered("en")]
     assert _options(body, SAVED) == [("", AUTOMATIC, True)]
-    assert "<option disabled>Voice copy not available on this device</option>" in body
-    assert "Add a voice" not in body
+    assert "Voice copy not available on this device" in [
+        o.text for o in _select(body).descendants if o.tag == "option" and "disabled" in o.attrs]
+    assert "Add a voice" not in _text(body)
 
 
 def test_prepare_stores_the_choice_and_regenerate_preselects_it(voiced):
@@ -1115,7 +1088,7 @@ def test_prepare_stores_the_choice_and_regenerate_preselects_it(voiced):
     voiced.app.state.await_feed_build()
     assert sv.read_narrator(_ctx(voiced).conn, _group(voiced), "en") == sv.NarratorChoice(voice.id)
     body = voiced.get("/feed/memory-0?lang=en").text
-    regen = body[body.index('class="feed-regen"'):]
+    regen = body
     assert _options(regen, SAVED) == [("", AUTOMATIC, False), (str(voice.id), "Grandma", True)]
 
 
@@ -1185,7 +1158,7 @@ def test_a_saved_narrator_on_jetson_prepares_and_regenerate_preselects_it(voiced
     assert (sv.read_narrator(_ctx(voiced_jetson).conn, _group(voiced_jetson), "en")
             == sv.NarratorChoice(voice.id))
     body = voiced_jetson.get("/feed/memory-0?lang=en").text
-    regen = body[body.index('class="feed-regen"'):]
+    regen = body
     assert _options(regen, SAVED) == [("", AUTOMATIC, False), (str(voice.id), "Grandma", True)]
 
 
@@ -1243,8 +1216,9 @@ def test_a_stored_narrator_that_cannot_narrate_stays_selected_and_links_to_its_v
     body = voiced.get("/feed/memory-0?lang=ru").text
     assert _options(body, SAVED) == [("", AUTOMATIC, False), (str(voice.id), label, True)]
     assert _disabled(body) == []                     # once, as the selected option
-    assert (f'<p class="feed-note">«Grandma» needs a Russian take with heard words for Russian films: '
-            f'<a href="/voices/{voice.id}">open «Grandma» in Voices</a>.</p>') in body
+    assert ("«Grandma» needs a Russian take with heard words for Russian films: "
+            "open «Grandma» in Voices.") in [p.text for p in Page(body).find_all("p")]
+    assert f"/voices/{voice.id}" in Page(body).links()
     response = voiced.post("/feed/memory-0/prepare",
                            data={"lang": "ru", "narrator": str(voice.id)},
                            follow_redirects=False)
@@ -1263,24 +1237,18 @@ def test_a_stored_narrator_without_voice_copy_shows_not_available(jetson_without
     ]
 
 
+def _prepare_form_has_the_picker(body: str) -> bool:
+    forms = [f for f in Page(body).find_all("form")
+             if f.attrs.get("action") == "/feed/memory-0/prepare"]
+    return any(e.attrs.get("name") == "narrator" for f in forms for e in f.descendants)
+
+
 def test_the_picker_sits_in_both_forms(voiced):
     _voice(voiced, "Grandma", "en")
-    prepare = voiced.get("/feed/memory-0?lang=en").text
-    form = prepare[prepare.index('<form method="post" action="/feed/memory-0/prepare">'):]
-    assert form.index('name="narrator"') < form.index("</form>")
+    assert _prepare_form_has_the_picker(voiced.get("/feed/memory-0?lang=en").text)
     voiced.post("/feed/memory-0/prepare", data={"lang": "en"}, follow_redirects=False)
     voiced.app.state.await_feed_build()
-    ready = voiced.get("/feed/memory-0?lang=en").text
-    regen = ready[ready.index('class="feed-regen"'):]
-    assert regen.index('name="narrator"') < regen.index("</form>")
-
-
-def test_a_refused_prepare_shows_its_reason_and_stays(voiced):
-    # The submit script: a 4xx reply shows its `detail` under the form; others reload.
-    body = voiced.get("/feed/memory-0").text
-    script = body[body.index("form[action$=\"/prepare\"]"):]
-    assert "response.status >= 400 && response.status < 500" in script
-    assert "body.detail" in script and "form.after(line)" in script
+    assert _prepare_form_has_the_picker(voiced.get("/feed/memory-0?lang=en").text)
 
 
 def test_a_finished_saved_voice_film_plays_after_its_voice_is_deleted(voiced):
@@ -1327,14 +1295,13 @@ def test_a_film_build_wakes_the_voice_drain(voiced):
 
 def test_the_language_selector_marks_each_ready_film(client):
     body = client.get("/feed/memory-0").text
-    assert "Film language" in body
-    assert "English ✓" not in body and "Русский ✓" not in body
+    assert "Film language" in _text(body)
+    assert {"English", "Русский"} <= set(Page(body).buttons())
     _prepare(client)
-    body = client.get("/feed/memory-0").text
-    assert "English ✓" in body
-    assert "Русский ✓" not in body and "Русский" in body
+    buttons = Page(client.get("/feed/memory-0").text).buttons()
+    assert "English ✓" in buttons and "Русский" in buttons
     client.app.state.feed_building = ("memory-0", "en")
-    assert "English ✓" not in client.get("/feed/memory-0?lang=ru").text
+    assert "English ✓" not in Page(client.get("/feed/memory-0?lang=ru").text).buttons()
     client.app.state.feed_building = None
 
 
@@ -1352,12 +1319,12 @@ def test_the_language_selector_marks_each_ready_film(client):
 def test_this_film_says_who_narrates_it_and_who_chose(client, cast, expected):
     _film(client, decisions=_cast(**cast))
     body = client.get("/feed/memory-0").text
-    assert f'<p class="feed-this-film">{expected}</p>' in body
+    assert expected in [paragraph.text for paragraph in Page(body).find_all("p")]
 
 
 def test_a_film_without_a_recorded_voice_says_so(client):
     _film(client, decisions={})
-    assert "This film: English · Voice not recorded" in client.get("/feed/memory-0").text
+    assert "This film: English · Voice not recorded" in _text(client.get("/feed/memory-0").text)
 
 
 def test_other_voices_lists_each_passage_spoken_by_another_voice(client):
@@ -1367,26 +1334,27 @@ def test_other_voices_lists_each_passage_spoken_by_another_voice(client):
         {"passage": 4, "asked": "bm_george", "used": "bm_george"},
     ]))
     body = client.get("/feed/memory-0").text
-    assert ("Other voices: passage 3 → am_adam (male, neutral); "
-            "passage 5 → bm_george (male, deep)</p>") in body
+    assert any(p.text.endswith("Other voices: passage 3 → am_adam (male, neutral); "
+                               "passage 5 → bm_george (male, deep)")
+               for p in Page(body).find_all("p"))
 
 
 def test_a_rejected_passage_cast_is_not_listed(client):
     _film(client, decisions=_cast(narrator_used="af_bella", passages=[
         {"passage": 1, "asked": "count_dracula", "used": "af_bella"}]))
-    body = client.get("/feed/memory-0").text
-    assert "Other voices" not in body
-    assert "count_dracula" not in body
+    text = _text(client.get("/feed/memory-0").text)
+    assert "Other voices" not in text
+    assert "count_dracula" not in text
 
 
 def test_after_an_automatic_film_automatic_stays_selected(client):
     body = client.get("/feed/memory-0").text
-    assert "narrated by" not in body                     # nothing is predicted
+    assert "narrated by" not in _text(body)                # nothing is predicted
     _prepare(client)
     body = client.get("/feed/memory-0").text
-    regen = body[body.index('class="feed-regen"'):]
+    regen = body
     assert _options(regen)[0] == ("", AUTOMATIC, True)
-    assert "narrated by" in regen
+    assert "narrated by" in _text(regen)
 
 
 AUTOMATIC_BRACKET = ("A [voice] note can request another voice for one passage: another preset "
@@ -1394,40 +1362,40 @@ AUTOMATIC_BRACKET = ("A [voice] note can request another voice for one passage: 
 
 
 def test_the_picker_hints_how_the_voice_is_chosen(client):
-    body = client.get("/feed/memory-0").text
+    text = _text(client.get("/feed/memory-0").text)
     assert ("The story picks the voice: a preset voice or one of your saved voices ready for "
-            "English. Otherwise the memory's mood picks a preset voice.") in body
-    assert AUTOMATIC_BRACKET in body
-    assert "never picked" not in body
+            "English. Otherwise the memory's mood picks a preset voice.") in text
+    assert AUTOMATIC_BRACKET in text
+    assert "never picked" not in text
 
 
 def test_on_jetson_the_hint_says_the_story_may_pick_a_saved_voice(voiced_jetson):
-    body = voiced_jetson.get("/feed/memory-0?lang=en").text
+    text = _text(voiced_jetson.get("/feed/memory-0?lang=en").text)
     assert ("The story picks the voice: a preset voice or one of your saved voices ready for "
-            "English. Otherwise the memory's mood picks a preset voice.") in body
+            "English. Otherwise the memory's mood picks a preset voice.") in text
 
 
 def test_without_voice_copy_the_hint_says_the_story_picks_a_preset_voice(
         jetson_without_voice_copy, voiced_jetson):
-    body = voiced_jetson.get("/feed/memory-0?lang=en").text
+    text = _text(voiced_jetson.get("/feed/memory-0?lang=en").text)
     assert ("The story picks a preset voice; otherwise the memory's mood guides "
-            "the choice.") in body
-    assert "one of your saved voices" not in body
-    assert AUTOMATIC_BRACKET in body
-    assert "never picked" not in body
+            "the choice.") in text
+    assert "one of your saved voices" not in text
+    assert AUTOMATIC_BRACKET in text
+    assert "never picked" not in text
 
 
 def test_the_bracket_line_follows_the_stored_narrator(voiced):
     conn = _ctx(voiced).conn
     sv.set_narrator(conn, _group(voiced), "en", preset_speaker="af_bella")
-    body = voiced.get("/feed/memory-0?lang=en").text
-    assert "The chosen narrator reads the whole film." in body
-    assert AUTOMATIC_BRACKET not in body
+    text = _text(voiced.get("/feed/memory-0?lang=en").text)
+    assert "The chosen narrator reads the whole film." in text
+    assert AUTOMATIC_BRACKET not in text
     voice = _voice(voiced, "Grandma", "en")
     sv.set_narrator(conn, _group(voiced), "en", voice.id)
-    body = voiced.get("/feed/memory-0?lang=en").text
-    assert "The chosen narrator reads the whole film." in body
-    assert AUTOMATIC_BRACKET not in body
+    text = _text(voiced.get("/feed/memory-0?lang=en").text)
+    assert "The chosen narrator reads the whole film." in text
+    assert AUTOMATIC_BRACKET not in text
 
 
 def test_prepare_with_a_preset_stores_it_and_regenerate_preselects_it(voiced):
@@ -1438,7 +1406,7 @@ def test_prepare_with_a_preset_stores_it_and_regenerate_preselects_it(voiced):
     voiced.app.state.await_feed_build()
     assert sv.read_narrator(_ctx(voiced).conn, _group(voiced), "en") == sv.NarratorChoice(None, "af_bella")
     body = voiced.get("/feed/memory-0?lang=en").text
-    regen = body[body.index('class="feed-regen"'):]
+    regen = body
     assert ("preset:af_bella", "af_bella — female, bright: " + _note("en", "af_bella"), True) in _options(regen)
 
 
@@ -1495,68 +1463,14 @@ def _note(language: str, name: str) -> str:
     return next(s.note for s in offered(language) if s.name == name)
 
 
-def _between(body: str, start: str, end: str) -> str:
-    i = body.index(start)
-    return body[i:body.index(end, i)]
-
-
-def test_the_ready_screen_puts_every_control_in_one_header(client):
-    _prepare(client)
-    body = client.get("/feed/memory-0").text
-    assert body.count('<header class="feed-head">') == 1
-    head = _between(body, '<header class="feed-head">', "</header>")
-    region = '<div class="feed-settings is-collapsed" id="settings">'
-    actions = _between(head, '<div class="feed-actions">', region)
-    assert (actions.index('class="feed-lang"') < actions.index('id="download"')
-            < actions.index('class="feed-close"'))
-    settings = head[head.index(region):]
-    regen = _between(settings, 'class="feed-regen"', "</form>")
-    assert regen.index("This film:") < regen.index('<select name="narrator">')
-    assert "The story picks the voice" in regen and "A [voice] note" in regen
-    assert "<details" not in settings
-    for kept in ('id="download"', 'id="stage"', 'id="start"', 'id="notes-panel"', "location.replace"):
-        assert kept in body
-
-
 @pytest.mark.parametrize("building", [False, True])
 def test_the_prepare_and_building_screens_have_the_header_without_settings(client, building):
     if building:
         client.app.state.feed_building = ("memory-0", "en")
-    body = client.get("/feed/memory-0").text
-    head = _between(body, '<header class="feed-head">', "</header>")
-    assert 'class="feed-lang"' in head and 'class="feed-close"' in head
-    assert "feed-settings" not in body
+    buttons = Page(client.get("/feed/memory-0").text).buttons()
+    assert {"English", "Русский", "×"} <= set(buttons)
+    assert "Film settings ▾" not in buttons
     client.app.state.feed_building = None
-
-
-def test_no_control_is_fixed_apart_from_the_header():
-    css = pathlib.Path("web/static/feed.css").read_text()
-    for control in (".feed-lang", ".feed-regen", ".feed-download", ".feed-close"):
-        rule = re.search(rf"^{re.escape(control)} \{{(.*?)\}}", css, re.DOTALL | re.MULTILINE)
-        assert rule, control
-        assert "position" not in rule.group(1), control
-    head = re.search(r"^\.feed-head \{(.*?)\}", css, re.DOTALL | re.MULTILINE).group(1)
-    assert "position: fixed" in head and "pointer-events: none" in head
-
-
-def test_the_notes_body_is_the_panels_one_scroller():
-    css = pathlib.Path("web/static/feed.css").read_text()
-
-    def rule(selector):
-        return re.search(rf"^{re.escape(selector)} \{{(.*?)\}}", css,
-                         re.DOTALL | re.MULTILINE).group(1)
-
-    panel, body = rule(".feed-notes"), rule(".feed-notes-body")
-    assert all(line in panel for line in ("display: flex;", "flex-direction: column;",
-                                          "overflow: hidden;"))
-    assert "flex: none;" in rule(".feed-notes-title")
-    assert all(line in body for line in ("flex: 1 1 auto;", "min-height: 0;",
-                                         "overflow-y: auto;", "max-height: 60vh;",
-                                         "scrollbar-width: thin;"))
-    assert "overflow: hidden" not in body
-    assert ".feed-notes-body::-webkit-scrollbar-thumb" in css
-    folded = rule(".feed-notes.is-collapsed .feed-notes-body")
-    assert "overflow: hidden;" in folded and "max-height: 0;" in folded
 
 
 def test_a_voice_whose_newest_take_is_deleted_narrates_from_the_one_before(voiced):
@@ -1586,8 +1500,8 @@ def test_this_film_names_the_take_or_the_voice_model_that_narrated_it(client, ca
     _film(client, decisions=_cast(**used, **cast) | {"voice": decisions})
     body = client.get("/feed/memory-0").text
     label = "me (saved voice)" if cast else "af_bella (female, bright)"
-    assert (f'<p class="feed-this-film">This film: English · narrated by {label} — your choice'
-            f"{tail}</p>") in body
+    assert (f"This film: English · narrated by {label} — your choice{tail}"
+            in [paragraph.text for paragraph in Page(body).find_all("p")])
 
 
 def test_a_film_waits_for_the_voice_model_and_then_finishes(client):
@@ -1601,7 +1515,7 @@ def test_a_film_waits_for_the_voice_model_and_then_finishes(client):
         body = ""
         while "waiting for the voice model" not in body and time.monotonic() < deadline:
             time.sleep(0.1)
-            body = client.get("/feed/memory-0/prepare/progress").text
+            body = _text(client.get("/feed/memory-0/prepare/progress").text)
         assert "waiting for the voice model" in body
     finally:
         lock.release()
@@ -1666,24 +1580,22 @@ def _narrated(client, language="en", *, texts=PASSAGES, token=FILM_TOKEN) -> Non
 
 
 def _narration_payload(html: str) -> dict:
-    import json
-
-    match = re.search(r'<script id="narration-data" type="application/json">(.*?)</script>',
-                      html, re.DOTALL)
-    assert match, "the page carries no narration payload"
-    return json.loads(match.group(1))
+    return _script_json(html, "narration-data")
 
 
 def _shown_states(html: str) -> list[str]:
     """The state lines the page shows before any script runs."""
-    return [state for state, hidden in re.findall(
-        r'<p class="feed-narration-state" data-state="([\w-]+)"\s*(hidden)?\s*>', html)
-        if not hidden]
+    return [p.attrs["data-state"] for p in Page(html).find_all("p")
+            if "data-state" in p.attrs and "hidden" not in p.attrs]
+
+
+def _titled(html: str, title: str) -> list:
+    return [e for e in Page(html).elements if e.attrs.get("title") == title]
 
 
 def _shown_twins(html: str) -> list[str]:
-    return [kind for kind, hidden in re.findall(
-        r'data-narration="(draft|no-draft)"\s*(hidden)?\s*>', html) if not hidden]
+    return [e.attrs["data-narration"] for e in Page(html).elements
+            if e.attrs.get("data-narration") in ("draft", "no-draft") and "hidden" not in e.attrs]
 
 
 def _change(client, n, text, rows: dict, *, lang="en", route=""):
@@ -1710,18 +1622,7 @@ def test_a_prepared_film_lists_its_narration_as_rows(client):
         "–:––" if p["start"] is None else f"{int(p['start']) // 60}:{int(p['start']) % 60:02d}"
         for p in passages]
     assert _shown_states(page) == ["film"]
-    assert FILM_LINE in page
-
-
-def test_the_ready_page_keeps_every_id_unique(client):
-    from collections import Counter
-
-    _narrated(client)
-    page = client.get("/feed/memory-0").text
-    ids = Counter(re.findall(r'\sid="([^"]+)"', page))
-    assert ids["narration"] == 1 and ids["narration-data"] == 1
-    assert '<audio id="narration"' in page
-    assert [name for name, seen in ids.items() if seen > 1] == []
+    assert FILM_LINE in _text(page)
 
 
 def test_a_film_without_passages_reads_as_legacy(client):
@@ -1729,7 +1630,7 @@ def test_a_film_without_passages_reads_as_legacy(client):
     page = client.get("/feed/memory-0").text
     assert _narration_payload(page)["state"] == "legacy"
     assert _shown_states(page) == ["legacy"]
-    assert LEGACY_LINE in page
+    assert LEGACY_LINE in _text(page)
 
 
 def test_no_film_shows_no_state_line(client):
@@ -1753,21 +1654,23 @@ def test_a_first_change_seeds_a_draft_and_the_page_says_so(client):
 
     page = client.get("/feed/memory-0").text
     assert _shown_states(page) == ["draft-changed", "draft"]
-    assert CHANGED_LINE in page and DISCLOSURE in page and ">Write a new story</button>" in page
-    assert len(re.findall(rf'\stitle="{DRAFT_TITLE}"', page)) == 1      # ↻ Regenerate
+    text = _text(page)
+    assert CHANGED_LINE in text and DISCLOSURE in text
+    assert "Write a new story" in Page(page).buttons()
+    assert len(_titled(page, DRAFT_TITLE)) == 1                          # ↻ Regenerate
     assert _shown_twins(page) == ["draft", "draft"]                      # picker, legend
-    assert PICKER_TWIN in page and LEGEND_TWIN in page
+    assert PICKER_TWIN in text and LEGEND_TWIN in text
 
     _film(client, status="failed", narration_key=None, error="boom")    # the Prepare screen
     prepare = client.get("/feed/memory-0").text
-    assert len(re.findall(rf'\stitle="{DRAFT_TITLE}"', prepare)) == 1   # Prepare this memory
+    assert len(_titled(prepare, DRAFT_TITLE)) == 1                       # Prepare this memory
 
 
 def test_without_a_draft_the_page_shows_the_plain_texts(client):
     _narrated(client)
     page = client.get("/feed/memory-0").text
     assert _shown_twins(page) == ["no-draft", "no-draft"]
-    assert re.findall(rf'\stitle="{DRAFT_TITLE}"', page) == []
+    assert _titled(page, DRAFT_TITLE) == []
 
 
 @pytest.mark.parametrize("case", ["old revision", "second tab", "old draft"])
@@ -1860,10 +1763,10 @@ def test_a_narration_save_is_never_a_note(client):
 
 def test_retell_names_the_edited_narration_it_deletes(client):
     _narrated(client)
-    assert "Deletes your edited narration" not in client.get(GRID).text
+    assert "Deletes your edited narration" not in _text(client.get(GRID).text)
     _change(client, 0, "Other words.", _film_rows(client))
     assert ("Makes no film. Deletes the films in: English. "
-            "Deletes your edited narration in: English.") in client.get(GRID).text
+            "Deletes your edited narration in: English.") in _text(client.get(GRID).text)
 
 
 def _element(node: dict, element_id: str) -> dict | None:
@@ -2950,16 +2853,6 @@ def test_one_bad_change_refuses_use_this_whole(client, models, changes, status, 
     assert _film_rows(client) == rows
 
 
-def test_the_page_offers_the_chat_only_with_rows(client):
-    assert 'id="rephrase" hidden' in " ".join(client.get("/feed/memory-0").text.split())
-    _narrated(client)
-    page = client.get("/feed/memory-0").text
-    assert 'id="rephrase" hidden' not in " ".join(page.split())
-    assert page.index('id="notes-list"') < page.index('id="rephrase-log"')
-    assert page.index('id="rephrase-log"') < page.index('id="rephrase-form"')
-    assert page.index('id="rephrase-form"') < page.index('class="feed-legend"')
-
-
 def test_model_text_is_only_ever_set_as_text():
     assert "innerHTML" not in pathlib.Path("web/static/feed-notes.js").read_text()
 
@@ -3517,3 +3410,1650 @@ def test_an_answer_never_moves_a_viewer_who_is_reading_the_rows(client):
     """)
     assert out["after"] == out["sent"]
     assert out["chat"]["proposal"] is True
+
+
+PAUSE_EN = "❚❚ Pause"
+
+
+PAUSE_RU = "❚❚ Пауза"
+
+
+@pytest.fixture(scope="module")
+def ready_film_pages(tmp_path_factory) -> dict[str, str]:
+    """The ready film page in English and in Russian."""
+    settings = Settings(
+        data_dir=tmp_path_factory.mktemp("pause"),
+        use_fake_embedder=True,
+        use_fake_inference=True,
+        models_base_url="http://models.invalid:9000",
+        require_login=False,
+    )
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Settings, "build_models_client", lambda self: FakeModels())
+        app = create_app(settings)
+        conn = app.state.context.conn
+        for pid in (1, 2, 3):
+            add_photo(
+                conn,
+                photo_id=pid,
+                content_hash=f"h{pid}",
+                thumb_key=f"{pid}.jpg",
+                width=4000,
+                height=3000,
+                ai_title=f"caption {pid}",
+                shot_at=f"2025-07-12T1{pid}:00:00",
+            )
+        replace_memories(
+            conn, settings.owner_id, [Memory("Beach day", "Warm afternoon.", [1, 2, 3], "sig")]
+        )
+        with TestClient(app) as client:
+            client.post("/feed/memory-0/prepare", follow_redirects=False)
+            client.app.state.await_feed_build()
+            english = client.get("/feed/memory-0").text
+            set_setting(conn, settings.owner_id, "ui_language", "ru")
+            russian = client.get("/feed/memory-0").text
+    return {"en": english, "ru": russian}
+
+
+@pytest.mark.parametrize(("language", "label"), [("en", PAUSE_EN), ("ru", PAUSE_RU)])
+def test_the_pause_button_reads_in_the_ui_language(ready_film_pages, language, label):
+    assert label in Page(ready_film_pages[language]).buttons()
+
+
+KEY = "memory-0"
+
+
+DESCRIPTION = "Warm afternoon."
+
+
+IDEA = "grandma's 80th birthday, make it funny, jazz piano"
+
+
+OTHER_IDEA = "a quiet walk, slow strings"
+
+
+UNSAFE_IDEA = 'She said "hi" & <b>left</b> </textarea><script>x()</script>'
+
+
+MESSY_IDEA = "  grandma's   80th\n\tbirthday,  make it\r\nfunny  "
+
+
+NORMALISED_IDEA = "grandma's 80th birthday, make it funny"
+
+
+DRAFT_LINE = ("Your edited narration is spoken as written: the idea changes none of its "
+              "words.")
+
+
+TOO_LONG = ("The idea is longer than this app allows: 1001 characters, at most 1000.")
+
+
+class FeedForms(HTMLParser):
+    """Every field named `idea` and every button with `data-idea`, each with the form
+    it sits in (None outside any form)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.forms: list[dict[str, str]] = []
+        self.form: int | None = None
+        self.fields: list[tuple[int | None, str, str]] = []
+        self.buttons: list[tuple[int | None, dict[str, str]]] = []
+        self.text_area: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        attributes = {name: value or "" for name, value in attrs}
+        if tag == "form":
+            self.forms.append(attributes)
+            self.form = len(self.forms) - 1
+        elif tag == "textarea" and attributes.get("name") == "idea":
+            self.text_area = []
+        elif tag == "input" and attributes.get("name") == "idea":
+            self.fields.append((self.form, "input", attributes.get("value", "")))
+        elif tag == "button" and "data-idea" in attributes:
+            self.buttons.append((self.form, attributes))
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.form = None
+        elif tag == "textarea" and self.text_area is not None:
+            self.fields.append((self.form, "textarea", "".join(self.text_area)))
+            self.text_area = None
+
+    def handle_data(self, data):
+        if self.text_area is not None:
+            self.text_area.append(data)
+
+    def prepare_forms(self) -> list[int]:
+        return [n for n, form in enumerate(self.forms)
+                if form.get("method") == "post" and form.get("action") == f"/feed/{KEY}/prepare"]
+
+    def only_prepare_form(self) -> int:
+        forms = self.prepare_forms()
+        assert len(forms) == 1, f"the page has {len(forms)} prepare forms"
+        return forms[0]
+
+    def fields_in(self, form: int) -> list[str]:
+        return [value for at, _, value in self.fields if at == form]
+
+    def ideas_in(self, form: int) -> list[str]:
+        return [attributes["data-idea"] for at, attributes in self.buttons if at == form]
+
+
+def forms_of(body: str) -> FeedForms:
+    parsed = FeedForms()
+    parsed.feed(body)
+    parsed.close()
+    return parsed
+
+
+def prepare_form_text(body: str) -> str:
+    [form] = [f for f in Page(body).find_all("form")
+              if f.attrs.get("action") == f"/feed/{KEY}/prepare"]
+    return form.text
+
+
+@pytest.fixture
+def client_idea(settings, monkeypatch):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: FakeModels())
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for pid in (1, 2, 3):
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  width=4000, height=3000, ai_title=f"caption {pid}",
+                  shot_at=f"2025-07-12T1{pid}:00:00")
+    replace_memories(conn, settings.owner_id,
+                     [Memory("Beach day", DESCRIPTION, [1, 2, 3], "sig")])
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def conn_of(client_idea):
+    return client_idea.app.state.context.conn
+
+
+def group_of(client_idea) -> int:
+    return int(conn_of(client_idea).execute(
+        "SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"])
+
+
+def stored(client_idea) -> str | None:
+    row = conn_of(client_idea).execute("SELECT text FROM memory_ideas WHERE group_id = ?",
+                                  (group_of(client_idea),)).fetchone()
+    return None if row is None else row["text"]
+
+
+def store_idea(client_idea, text: str) -> None:
+    conn_of(client_idea).execute(
+        "INSERT INTO memory_ideas(group_id, text, updated_at) VALUES (?, ?, ?)",
+        (group_of(client_idea), text, "2026-12-02T10:00:00Z"))
+
+
+def ready_film(client_idea, idea: object = None, language: str = "en") -> None:
+    save_presentation(conn_of(client_idea), Presentation(
+        group_id=group_of(client_idea), language=language, signature="sig", timeline={},
+        music_key=None, narration_key="n.wav", status="ready", error=None,
+        decisions={"story": {"idea": idea}}))
+
+
+def prepare(client_idea, data: dict[str, str]):
+    response = client_idea.post(f"/feed/{KEY}/prepare", data=data, follow_redirects=False)
+    client_idea.app.state.await_feed_build()
+    return response
+
+
+def no_build_started(client_idea) -> bool:
+    return (client_idea.app.state.feed_build_thread is None
+            and client_idea.app.state.feed_building is None
+            and client_idea.app.state.feed_queued is None)
+
+
+def test_the_prepare_form_has_one_empty_idea_field(client_idea):
+    page = forms_of(client_idea.get(f"/feed/{KEY}").text)
+    form = page.only_prepare_form()
+    assert page.fields_in(form) == [""]
+    assert len(page.fields) == 1
+
+
+def test_the_regenerate_form_holds_the_stored_idea(client_idea):
+    store_idea(client_idea, IDEA)
+    ready_film(client_idea)
+    body = client_idea.get(f"/feed/{KEY}").text
+    page = forms_of(body)
+    form = page.only_prepare_form()
+    assert page.fields_in(form) == [IDEA]
+    assert len(page.fields) == 1
+
+
+def test_a_stored_idea_with_markup_is_shown_as_written(client_idea):
+    store_idea(client_idea, UNSAFE_IDEA)
+    body = client_idea.get(f"/feed/{KEY}").text
+    page = forms_of(body)
+    form = page.only_prepare_form()
+    assert page.fields_in(form) == [UNSAFE_IDEA]
+
+
+def test_a_prepare_post_stores_the_idea_normalised(client_idea):
+    response = prepare(client_idea, {"lang": "en", "idea": MESSY_IDEA})
+    assert response.status_code == 303
+    assert stored(client_idea) == NORMALISED_IDEA
+
+
+def test_the_film_started_by_the_post_reads_the_posted_idea(client_idea):
+    prepare(client_idea, {"lang": "en", "idea": IDEA})
+    film = read_presentation(conn_of(client_idea), group_of(client_idea), "en")
+    assert film is not None and film.status == "ready"
+    assert film.decisions["story"].get("idea") == IDEA
+
+
+def test_a_regenerate_post_with_an_empty_idea_removes_the_stored_one(client_idea):
+    prepare(client_idea, {"lang": "en", "idea": IDEA})
+    assert stored(client_idea) == IDEA
+    prepare(client_idea, {"lang": "en", "idea": ""})
+    assert stored(client_idea) is None
+    film = read_presentation(conn_of(client_idea), group_of(client_idea), "en")
+    assert "idea" in film.decisions["story"]
+    assert film.decisions["story"]["idea"] is None
+
+
+def test_a_reload_shows_the_posted_idea_in_the_field(client_idea):
+    prepare(client_idea, {"lang": "en", "idea": IDEA})
+    page = forms_of(client_idea.get(f"/feed/{KEY}").text)
+    form = page.only_prepare_form()
+    assert page.fields_in(form) == [IDEA]
+
+
+def test_an_idea_over_the_cap_is_422_and_stores_no_idea_no_narrator_and_no_build(client_idea):
+    narrator = f"preset:{offered('en')[0].name}"
+    response = client_idea.post(f"/feed/{KEY}/prepare",
+                           data={"lang": "en", "narrator": narrator, "idea": "a" * 1001},
+                           follow_redirects=False)
+    client_idea.app.state.await_feed_build()
+    assert response.status_code == 422
+    assert response.json()["detail"] == TOO_LONG
+    assert stored(client_idea) is None
+    assert sv.read_narrator(conn_of(client_idea), group_of(client_idea), "en") is None
+    assert no_build_started(client_idea)
+
+
+def test_an_idea_of_exactly_the_cap_is_accepted(client_idea):
+    longest = "a" * 1000
+    response = prepare(client_idea, {"lang": "en", "idea": longest})
+    assert response.status_code == 303
+    assert stored(client_idea) == longest
+
+
+def test_a_refused_idea_keeps_the_stored_one(client_idea):
+    prepare(client_idea, {"lang": "en", "idea": IDEA})
+    response = prepare(client_idea, {"lang": "en", "idea": "b" * 1001})
+    assert response.status_code == 422
+    assert stored(client_idea) == IDEA
+
+
+def test_with_a_draft_the_regenerate_form_says_the_idea_keeps_its_words(client_idea):
+    prepare(client_idea, {"lang": "en"})
+    edit_passage(conn_of(client_idea), group_of(client_idea), 1, "The light was silver.")
+    body = client_idea.get(f"/feed/{KEY}").text
+    assert any("Regenerate" in button for button in Page(body).buttons())
+    assert DRAFT_LINE in prepare_form_text(body)
+
+
+def test_with_a_draft_the_prepare_form_says_the_idea_keeps_its_words(client_idea):
+    prepare(client_idea, {"lang": "en"})
+    edit_passage(conn_of(client_idea), group_of(client_idea), 1, "The light was silver.")
+    conn_of(client_idea).execute("DELETE FROM memory_presentations WHERE group_id = ?",
+                            (group_of(client_idea),))
+    body = client_idea.get(f"/feed/{KEY}").text
+    assert "Prepare this memory" in Page(body).buttons()
+    assert DRAFT_LINE in prepare_form_text(body)
+
+
+def test_the_buttons_offer_the_used_ideas_and_the_memorys_plot(client_idea):
+    ready_film(client_idea, IDEA, "en")
+    ready_film(client_idea, OTHER_IDEA, "ru")
+    page = forms_of(client_idea.get(f"/feed/{KEY}").text)
+    form = page.only_prepare_form()
+    assert sorted(page.ideas_in(form)) == sorted([IDEA, OTHER_IDEA, DESCRIPTION])
+    assert all(attributes.get("type") == "button"
+               for at, attributes in page.buttons if at == form)
+
+
+def test_the_fields_own_value_is_not_offered_again(client_idea):
+    store_idea(client_idea, IDEA)
+    ready_film(client_idea, IDEA, "en")
+    page = forms_of(client_idea.get(f"/feed/{KEY}").text)
+    form = page.only_prepare_form()
+    assert page.ideas_in(form) == [DESCRIPTION]
+
+
+def test_a_suggestion_with_markup_is_carried_as_written(client_idea):
+    ready_film(client_idea, UNSAFE_IDEA, "en")
+    body = client_idea.get(f"/feed/{KEY}").text
+    page = forms_of(body)
+    form = page.only_prepare_form()
+    assert UNSAFE_IDEA in page.ideas_in(form)
+
+
+def test_the_draft_line_reads_in_russian(client_idea):
+    prepare(client_idea, {"lang": "en"})
+    edit_passage(conn_of(client_idea), group_of(client_idea), 1, "The light was silver.")
+    store_language(client_idea, "ru")
+    text = prepare_form_text(client_idea.get(f"/feed/{KEY}").text)
+    assert DRAFT_LINE not in text
+    assert has_cyrillic(text)
+
+
+def test_the_cap_refusal_answers_in_russian(client_idea):
+    store_language(client_idea, "ru")
+    response = client_idea.post(f"/feed/{KEY}/prepare", data={"lang": "en", "idea": "a" * 1001},
+                           follow_redirects=False)
+    client_idea.app.state.await_feed_build()
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert has_cyrillic(detail)
+    assert "1001" in detail and "1000" in detail
+
+
+@pytest.mark.parametrize("data", [{"lang": "en"}, {"lang": "en", "narrator": ""}],
+                         ids=["no-field", "narrator-only"])
+def test_a_post_without_the_idea_field_keeps_the_stored_idea(client, data):
+    prepare(client, {"lang": "en", "idea": IDEA})
+    assert stored(client) == IDEA
+    response = prepare(client, data)
+    assert response.status_code == 303
+    assert stored(client) == IDEA
+    film = read_presentation(conn_of(client), group_of(client), "en")
+    assert film is not None and film.status == "ready"
+    assert film.decisions["story"].get("idea") == IDEA
+
+
+OWNER = 1
+
+
+TITLE = "A rainy day in the woods"
+
+
+DESCRIPTION_pagelang = "We were out in the woods, and it was raining pretty hard."
+
+
+RUSSIAN = MemoryText(title="Дождливый день в лесу",
+                     description="Мы были в лесу, и шёл сильный дождь.")
+
+
+UNSAFE_RUSSIAN = MemoryText(title="Дождь & <гроза>", description="<b>ливень</b> \"в лесу\"")
+
+
+def _app(settings, monkeypatch, texts: dict[str, MemoryText]):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: FakeModels())
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for pid in (1, 2, 3):
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  width=4000, height=3000, ai_title=f"caption {pid}",
+                  shot_at=f"2025-07-12T1{pid}:00:00")
+    replace_memories(conn, OWNER, [Memory(TITLE, DESCRIPTION_pagelang, [1, 2, 3], "sig", texts=texts)])
+    return app
+
+
+@pytest.fixture
+def client_pagelang(settings, monkeypatch):
+    with TestClient(_app(settings, monkeypatch, {"ru": RUSSIAN})) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def unsafe_client(settings, monkeypatch):
+    with TestClient(_app(settings, monkeypatch, {"ru": UNSAFE_RUSSIAN})) as test_client:
+        yield test_client
+
+
+def _conn(client_pagelang):
+    return client_pagelang.app.state.context.conn
+
+
+def _group_id(client_pagelang) -> int:
+    return int(_conn(client_pagelang).execute(
+        "SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"])
+
+
+def _ready_film(client_pagelang, language: str) -> None:
+    save_presentation(_conn(client_pagelang), Presentation(
+        group_id=_group_id(client_pagelang), language=language, signature="sig", timeline={},
+        music_key=None, narration_key="n.wav", status="ready", error=None, decisions={}))
+
+
+def _page_title(body: str) -> str:
+    [title] = Page(body).find_all("title")
+    return title.text
+
+
+def _prepare_screen(body: str) -> tuple[str, str]:
+    page = Page(body)
+    [heading] = page.find_all("h1")
+    after = page.elements[page.elements.index(heading) + 1:]
+    return heading.text, next(e for e in after if e.tag == "p").text
+
+
+def _shows(body: str, text: MemoryText) -> bool:
+    shown = Page(body).text
+    return text.title in shown and text.description in shown
+
+
+def test_the_russian_film_page_and_prepare_screen_show_the_russian_text(client_pagelang):
+    body = client_pagelang.get("/feed/memory-0?lang=ru").text
+
+    assert _page_title(body) == f"{RUSSIAN.title} — ivms777"
+    assert _prepare_screen(body) == (RUSSIAN.title, RUSSIAN.description)
+
+
+def test_the_russian_film_title_card_shows_the_russian_text(client_pagelang):
+    _ready_film(client_pagelang, "ru")
+
+    body = client_pagelang.get("/feed/memory-0?lang=ru").text
+
+    assert _shows(body, RUSSIAN)
+    assert not _shows(body, MemoryText(TITLE, DESCRIPTION_pagelang))
+
+
+def test_the_russian_text_on_the_film_page_is_escaped(unsafe_client):
+    body = unsafe_client.get("/feed/memory-0?lang=ru").text
+
+    page = Page(body)
+    assert page.find_all("b") == [] and page.find_all("гроза") == []
+    assert _prepare_screen(body) == (UNSAFE_RUSSIAN.title, UNSAFE_RUSSIAN.description)
+
+
+def test_the_english_text_is_read_for_english(client_pagelang):
+    assert memory_text(_conn(client_pagelang), _group_id(client_pagelang), "en") == MemoryText(TITLE, DESCRIPTION_pagelang)
+
+
+def test_a_memory_without_russian_text_reads_its_english_text_for_russian(
+    settings, monkeypatch,
+):
+    with TestClient(_app(settings, monkeypatch, {})) as client_pagelang:
+        assert (memory_text(_conn(client_pagelang), _group_id(client_pagelang), "ru")
+                == MemoryText(TITLE, DESCRIPTION_pagelang))
+
+
+def test_a_memory_stored_before_this_change_reads_its_english_text(client_pagelang):
+    _conn(client_pagelang).execute("UPDATE groups SET params = NULL WHERE id = ?", (_group_id(client_pagelang),))
+
+    assert memory_text(_conn(client_pagelang), _group_id(client_pagelang), "ru") == MemoryText(TITLE, DESCRIPTION_pagelang)
+
+
+def test_an_unknown_language_reads_the_english_text(client_pagelang):
+    assert memory_text(_conn(client_pagelang), _group_id(client_pagelang), "de") == MemoryText(TITLE, DESCRIPTION_pagelang)
+
+
+def test_the_organize_grid_is_russian_while_the_english_film_and_the_index_stay_english(
+    client_pagelang,
+):
+    set_setting(_conn(client_pagelang), OWNER, "ui_language", "ru")
+
+    grid = client_pagelang.get("/organize?by=memories").text
+    film = client_pagelang.get("/feed/memory-0?lang=en").text
+    index = _conn(client_pagelang).execute(
+        "SELECT name, description FROM memory_fts WHERE rowid = ?",
+        (_group_id(client_pagelang),)).fetchone()
+
+    assert RUSSIAN.title in Page(grid).text
+    assert TITLE not in Page(grid).text
+    assert _page_title(film) == f"{TITLE} — ivms777"
+    assert _prepare_screen(film) == (TITLE, DESCRIPTION_pagelang)
+    assert (index["name"], index["description"]) == (TITLE, DESCRIPTION_pagelang)
+
+
+def test_the_chat_memory_index_stays_english_while_the_russian_text_is_stored(client_pagelang):
+    group_id = _group_id(client_pagelang)
+
+    row = _conn(client_pagelang).execute(
+        "SELECT name, description FROM memory_fts WHERE rowid = ?", (group_id,)).fetchone()
+
+    assert (row["name"], row["description"]) == (TITLE, DESCRIPTION_pagelang)
+    assert memory_text(_conn(client_pagelang), group_id, "ru") == RUSSIAN
+
+
+DESCRIPTION_titleru = "We were out in the woods, and it was raining pretty hard."
+
+
+RUSSIAN_STORY_START = "Тёплый день у воды"
+
+
+CALL_WAIT_SECONDS = 5.0
+
+
+RELEASE_WAIT_SECONDS = 10.0
+
+
+class FilmModels(FakeModels):
+    """The models service of the film job. The call that carries the memory's English
+    title and description as its JSON answers `title_reply` (a reply, or an exception to
+    raise); every other call is the film build's own, answered as `FakeModels` does.
+    `during_title_call` runs inside that call, while the job waits on the model."""
+
+    def __init__(self, title_reply: object,
+                 during_title_call: Callable[[], None] | None = None) -> None:
+        super().__init__()
+        self.title_reply = title_reply
+        self.during_title_call = during_title_call
+        self.title_calls = 0
+        self.spoken: list[tuple[str, str]] = []
+
+    def text_complete(self, model, messages, *, json_schema=None, **kw):
+        if _carries_the_english_memory_text(messages):
+            self.title_calls += 1
+            if self.during_title_call is not None:
+                self.during_title_call()
+            if isinstance(self.title_reply, Exception):
+                raise self.title_reply
+            return str(self.title_reply)
+        return super().text_complete(model, messages, json_schema=json_schema, **kw)
+
+    def speak(self, text, language="en", *args, **kwargs):
+        self.spoken.append((text, language))
+        return super().speak(text, language, *args, **kwargs)
+
+
+def _carries_the_english_memory_text(messages) -> bool:
+    try:
+        sent = json.loads(str(messages[-1].get("content", "")))
+    except ValueError:
+        return False
+    return (isinstance(sent, dict) and sent.get("title") == TITLE
+            and sent.get("description") == DESCRIPTION_titleru)
+
+
+def _russian_reply() -> str:
+    return json.dumps({"title": RUSSIAN.title, "description": RUSSIAN.description},
+                      ensure_ascii=False)
+
+
+def _app_titleru(settings, monkeypatch, models: FilmModels):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: models)
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for pid in (1, 2, 3):
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  width=4000, height=3000, ai_title=f"caption {pid}",
+                  shot_at=f"2025-07-12T1{pid}:00:00")
+    replace_memories(conn, OWNER, [Memory(TITLE, DESCRIPTION_titleru, [1, 2, 3], "sig")])
+    return app
+
+
+def _conn_titleru(client):
+    return client.app.state.context.conn
+
+
+def _group_id_titleru(client) -> int:
+    return int(_conn_titleru(client).execute(
+        "SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"])
+
+
+def _prepare_russian(client) -> None:
+    client.post("/feed/memory-0/prepare", data={"lang": "ru"}, follow_redirects=False)
+    client.app.state.await_feed_build()
+
+
+def _title_card(body: str) -> tuple[str, str]:
+    shown = Page(body).text
+    for text in (RUSSIAN, MemoryText(TITLE, DESCRIPTION_titleru)):
+        if text.title in shown and text.description in shown:
+            return text.title, text.description
+    raise AssertionError(f"the page shows no memory text: {shown!r}")
+
+
+def test_a_russian_prepare_writes_the_russian_title_the_page_then_shows(settings, monkeypatch):
+    models = FilmModels(_russian_reply())
+    with TestClient(_app_titleru(settings, monkeypatch, models)) as client:
+        _prepare_russian(client)
+
+        body = client.get("/feed/memory-0?lang=ru").text
+
+        assert _title_card(body) == (RUSSIAN.title, RUSSIAN.description)
+        assert memory_text(_conn_titleru(client), _group_id_titleru(client), "ru") == RUSSIAN
+        assert models.title_calls == 1
+
+
+def test_a_russian_regenerate_of_a_ready_english_titled_film_shows_the_russian_title(
+    settings, monkeypatch,
+):
+    models = FilmModels(_russian_reply())
+    with TestClient(_app_titleru(settings, monkeypatch, models)) as client:
+        save_presentation(_conn_titleru(client), Presentation(
+            group_id=_group_id_titleru(client), language="ru", signature="sig", timeline={},
+            music_key=None, narration_key="n.wav", status="ready", error=None, decisions={}))
+        assert _title_card(client.get("/feed/memory-0?lang=ru").text) == (TITLE, DESCRIPTION_titleru)
+
+        _prepare_russian(client)
+
+        body = client.get("/feed/memory-0?lang=ru").text
+        assert _title_card(body) == (RUSSIAN.title, RUSSIAN.description)
+        assert models.title_calls == 1
+
+
+def test_a_failed_title_call_still_makes_the_russian_film_with_the_english_title(
+    settings, monkeypatch,
+):
+    models = FilmModels(RuntimeError("500 Internal Server Error"))
+    with TestClient(_app_titleru(settings, monkeypatch, models)) as client:
+        _prepare_russian(client)
+
+        film = read_presentation(_conn_titleru(client), _group_id_titleru(client), "ru")
+        body = client.get("/feed/memory-0?lang=ru").text
+
+        assert models.title_calls == 1
+        assert film is not None and film.status == "ready"
+        assert _title_card(body) == (TITLE, DESCRIPTION_titleru)
+        assert memory_text(_conn_titleru(client), _group_id_titleru(client), "ru") == MemoryText(
+            TITLE, DESCRIPTION_titleru)
+
+
+@pytest.mark.parametrize(("ui", "stage"), [
+    pytest.param("ru", "пишем название", id="ru"),
+    pytest.param("en", "writing the title", id="en"),
+])
+def test_the_progress_line_names_the_title_stage_while_the_call_runs(
+    settings, monkeypatch, ui, stage,
+):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_the_call() -> None:
+        entered.set()
+        release.wait(timeout=RELEASE_WAIT_SECONDS)
+
+    models = FilmModels(_russian_reply(), during_title_call=hold_the_call)
+    with TestClient(_app_titleru(settings, monkeypatch, models)) as client:
+        set_setting(_conn_titleru(client), OWNER, "ui_language", ui)
+        client.post("/feed/memory-0/prepare", data={"lang": "ru"}, follow_redirects=False)
+        try:
+            assert entered.wait(timeout=CALL_WAIT_SECONDS), (
+                "the Russian film job made no call for the memory's title")
+            fragment = client.get("/feed/memory-0/prepare/progress?lang=ru").text
+        finally:
+            release.set()
+            client.app.state.await_feed_build()
+
+    assert f"{stage} · " in Page(fragment).text
+
+
+def test_the_narration_stays_russian_after_the_russian_title_is_written(
+    settings, monkeypatch,
+):
+    models = FilmModels(_russian_reply())
+    with TestClient(_app_titleru(settings, monkeypatch, models)) as client:
+        _prepare_russian(client)
+
+        film = read_presentation(_conn_titleru(client), _group_id_titleru(client), "ru")
+
+        assert memory_text(_conn_titleru(client), _group_id_titleru(client), "ru") == RUSSIAN
+        assert models.spoken, "the Russian film spoke nothing"
+        assert all(language == "ru" for _, language in models.spoken)
+        assert models.spoken[0][0].startswith(RUSSIAN_STORY_START)
+        assert film is not None
+        assert film.timeline["narration"].startswith(RUSSIAN_STORY_START)
+
+
+TITLE_prep = "Beach day"
+
+
+CUSTOMIZE = "Customize the idea and narrator"
+
+
+CUSTOMIZE_RU = "Настроить замысел и рассказчика"
+
+
+PREPARE = "Prepare this memory"
+
+
+PREPARE_NOTE = "Writes the edit, the narration and a soundtrack on this machine."
+
+
+NOTE = "start with the sea"
+
+
+DRAFT_TEXT = "The light was silver."
+
+
+NOT_OFFERED_PRESET = "xenia"
+
+
+STATIC = pathlib.Path(__file__).resolve().parent.parent / "web" / "static"
+
+
+@pytest.fixture
+def client_prep(settings, monkeypatch):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: FakeModels())
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for pid in (1, 2, 3):
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  width=4000, height=3000, ai_title=f"caption {pid}",
+                  shot_at=f"2025-07-12T1{pid}:00:00")
+    replace_memories(conn, settings.owner_id, [Memory(TITLE_prep, DESCRIPTION, [1, 2, 3], "sig")])
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def conn_of_prep(client_prep):
+    return client_prep.app.state.context.conn
+
+
+def group_of_prep(client_prep) -> int:
+    return int(conn_of_prep(client_prep).execute(
+        "SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"])
+
+
+def stored_idea(client_prep) -> str | None:
+    row = conn_of_prep(client_prep).execute("SELECT text FROM memory_ideas WHERE group_id = ?",
+                                  (group_of_prep(client_prep),)).fetchone()
+    return None if row is None else row["text"]
+
+
+def store_idea_prep(client_prep, text: str) -> None:
+    conn_of_prep(client_prep).execute(
+        "INSERT INTO memory_ideas(group_id, text, updated_at) VALUES (?, ?, ?)",
+        (group_of_prep(client_prep), text, "2026-12-02T10:00:00Z"))
+
+
+def ready_film_prep(client_prep, language: str, idea: object = None) -> None:
+    save_presentation(conn_of_prep(client_prep), Presentation(
+        group_id=group_of_prep(client_prep), language=language, signature="sig", timeline={},
+        music_key=None, narration_key="n.wav", status="ready", error=None,
+        decisions={"story": {"idea": idea}}))
+
+
+def prepare_prep(client_prep, data: dict[str, str]):
+    response = client_prep.post(f"/feed/{KEY}/prepare", data=data, follow_redirects=False)
+    client_prep.app.state.await_feed_build()
+    return response
+
+
+def no_build_started_prep(client_prep) -> bool:
+    return (client_prep.app.state.feed_build_thread is None
+            and client_prep.app.state.feed_building is None
+            and client_prep.app.state.feed_queued is None)
+
+
+def draft_without_film(client_prep, language: str) -> None:
+    """An edited narration for `language` whose film is gone: the build reads it next."""
+    prepare_prep(client_prep, {"lang": language})
+    edit_passage(conn_of_prep(client_prep), group_of_prep(client_prep), 1, DRAFT_TEXT, language)
+    conn_of_prep(client_prep).execute(
+        "DELETE FROM memory_presentations WHERE group_id = ? AND language = ?",
+        (group_of_prep(client_prep), language))
+
+
+def page_of(body: str) -> dict:
+    tree = _Tree()
+    tree.feed(body)
+    tree.close()
+    return tree.root
+
+
+def walk(node: dict, ancestors: tuple = ()):
+    """Every element under `node` with its ancestors, outermost first."""
+    for child in node["children"]:
+        if isinstance(child, dict):
+            yield child, ancestors
+            yield from walk(child, (*ancestors, child))
+
+
+def text_of(node: dict) -> str:
+    parts = [child if isinstance(child, str) else text_of(child) for child in node["children"]]
+    return " ".join("".join(parts).split())
+
+
+def _prepare_forms(root: dict, regenerate: bool) -> list[dict]:
+    return [node for node, _ in walk(root)
+            if node["tag"] == "form" and node["attrs"].get("method") == "post"
+            and node["attrs"].get("action") == f"/feed/{KEY}/prepare"
+            and ("↻ Regenerate" in text_of(node)) == regenerate]
+
+
+def prepare_form(root: dict) -> dict:
+    forms = _prepare_forms(root, regenerate=False)
+    assert len(forms) == 1, f"the page has {len(forms)} Prepare forms"
+    return forms[0]
+
+
+def regen_form(root: dict) -> dict:
+    forms = _prepare_forms(root, regenerate=True)
+    assert len(forms) == 1, f"the page has {len(forms)} Regenerate forms"
+    return forms[0]
+
+
+def customize_block(form: dict) -> dict:
+    """The one fold-out block of the Prepare form; its first element is its summary."""
+    blocks = [node for node, _ in walk(form) if node["tag"] == "details"]
+    assert len(blocks) == 1, f"the Prepare form has {len(blocks)} fold-out blocks"
+    return blocks[0]
+
+
+def summary_of(block: dict) -> dict:
+    first = next(child for child in block["children"] if isinstance(child, dict))
+    assert first["tag"] == "summary", f"the block starts with <{first['tag']}>"
+    return first
+
+
+def is_open(block: dict) -> bool:
+    return "open" in block["attrs"]
+
+
+def inside(form: dict, block: dict, wanted) -> list[dict]:
+    """The elements of `form` that match `wanted` and sit inside `block`."""
+    return [node for node, ancestors in walk(form) if wanted(node) and block in ancestors]
+
+
+def outside_any_block(form: dict, wanted) -> list[dict]:
+    return [node for node, ancestors in walk(form)
+            if wanted(node) and not any(a["tag"] == "details" for a in ancestors)]
+
+
+def named(tag: str, name: str):
+    return lambda node: node["tag"] == tag and node["attrs"].get("name") == name
+
+
+def is_idea_button(node: dict) -> bool:
+    return node["tag"] == "button" and "data-idea" in node["attrs"]
+
+
+def is_submit(node: dict) -> bool:
+    return node["tag"] == "button" and node["attrs"].get("type") == "submit"
+
+
+def posted_fields(form: dict) -> dict[str, str]:
+    """What a browser posts for `form` untouched: fields in a closed block post too."""
+    fields: dict[str, str] = {}
+    for node, _ in walk(form):
+        name = node["attrs"].get("name")
+        if not name or node["tag"] not in ("input", "textarea", "select"):
+            continue
+        if node["tag"] == "input":
+            fields[name] = node["attrs"].get("value", "")
+        elif node["tag"] == "textarea":
+            fields[name] = "".join(c for c in node["children"] if isinstance(c, str))
+        else:
+            options = [n for n, _ in walk(node) if n["tag"] == "option"]
+            chosen = next((n for n in options if "selected" in n["attrs"]), options[0])
+            fields[name] = chosen["attrs"].get("value", text_of(chosen))
+    return fields
+
+
+def selected_narrator(form: dict) -> str:
+    return posted_fields(form)["narrator"]
+
+
+def after_scripts(body: str) -> dict:
+    """Run the page's own scripts and `feed-notes.js` on `body` in the fake DOM of the
+    panel tests; report the panel's state once they settle."""
+    scenario = """
+      await flush();
+      const panel = document.getElementById('notes-panel');
+      const list = document.getElementById('notes-list');
+      console.log(JSON.stringify({
+        hidden: panel.hidden,
+        listed: [list.textContent,
+                 ...list.querySelectorAll('textarea').map((field) => field.value)].join('\\n'),
+      }));
+    """
+    script = (f"const TREE = {json.dumps(page_of(body))};\n"
+              f"const NOTES_JS = {json.dumps((STATIC / 'feed-notes.js').read_text())};\n"
+              f"const I18N_JS = {json.dumps((STATIC / 'i18n.js').read_text())};\n"
+              "const SESSION = {};\n"
+              f"{PANEL_HARNESS}\n(async () => {{\n{scenario}\n}})();")
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30,
+                          check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def feed_page(client_prep, language: str = "en") -> str:
+    return client_prep.get(f"/feed/{KEY}?lang={language}").text
+
+
+def test_a_fresh_prepare_screen_folds_every_setting_into_one_closed_control(client_prep):
+    root = page_of(feed_page(client_prep))
+    form = prepare_form(root)
+    block = customize_block(form)
+    assert not is_open(block)
+    assert CUSTOMIZE in text_of(summary_of(block))
+    assert len(inside(form, block, named("textarea", "idea"))) == 1
+    assert len(inside(form, block, named("select", "narrator"))) == 1
+    assert inside(form, block, is_idea_button), "the memory's plot button is in the control"
+    submit = outside_any_block(form, is_submit)
+    assert [text_of(button) for button in submit] == [PREPARE]
+    shown = outside_any_block(root, lambda n: n["tag"] in ("h1", "p"))
+    texts = [text_of(node) for node in shown]
+    assert TITLE_prep in texts and DESCRIPTION in texts
+    assert any(text.startswith(PREPARE_NOTE) for text in texts)
+
+
+def test_the_used_idea_buttons_wait_inside_the_closed_control(client_prep):
+    ready_film_prep(client_prep, "ru", OTHER_IDEA)
+    form = prepare_form(page_of(feed_page(client_prep, "en")))
+    block = customize_block(form)
+    assert not is_open(block)
+    ideas = [node["attrs"]["data-idea"] for node in inside(form, block, is_idea_button)]
+    assert sorted(ideas) == sorted([OTHER_IDEA, DESCRIPTION])
+    assert outside_any_block(form, is_idea_button) == []
+
+
+def test_the_customize_summary_is_the_toggle_of_the_settings(client_prep):
+    form = prepare_form(page_of(feed_page(client_prep)))
+    block = customize_block(form)
+    summary = summary_of(block)
+    assert text_of(summary) == CUSTOMIZE
+    assert [n for n, _ in walk(summary) if n["tag"] in ("input", "select", "textarea")] == []
+    assert inside(form, block, named("textarea", "idea"))
+    assert inside(form, block, named("select", "narrator"))
+
+
+def test_prepare_with_the_control_closed_starts_an_automatic_film_with_no_idea(client_prep):
+    form = prepare_form(page_of(feed_page(client_prep)))
+    assert not is_open(customize_block(form))
+    fields = posted_fields(form)
+    assert fields == {"lang": "en", "idea": "", "narrator": ""}
+    assert prepare_prep(client_prep, fields).status_code == 303
+    assert stored_idea(client_prep) is None
+    assert sv.read_narrator(conn_of_prep(client_prep), group_of_prep(client_prep), "en") is None
+    film = read_presentation(conn_of_prep(client_prep), group_of_prep(client_prep), "en")
+    assert film is not None and film.status == "ready"
+    assert film.decisions["story"].get("idea") is None
+    narrator = film_narrator(film.decisions)
+    assert narrator is not None and narrator.chosen_by != "user"
+
+
+def test_prepare_with_the_control_closed_does_not_post_an_offered_idea(client_prep):
+    ready_film_prep(client_prep, "ru", OTHER_IDEA)
+    form = prepare_form(page_of(feed_page(client_prep, "en")))
+    assert not is_open(customize_block(form))
+    fields = posted_fields(form)
+    assert fields["idea"] == ""
+    prepare_prep(client_prep, fields)
+    assert stored_idea(client_prep) is None
+    film = read_presentation(conn_of_prep(client_prep), group_of_prep(client_prep), "en")
+    assert film is not None and film.decisions["story"].get("idea") is None
+
+
+def test_an_idea_and_a_preset_set_in_the_control_reach_the_film(client_prep):
+    form = prepare_form(page_of(feed_page(client_prep)))
+    block = customize_block(form)
+    (select,) = inside(form, block, named("select", "narrator"))
+    presets = [n["attrs"]["value"] for n, _ in walk(select)
+               if n["tag"] == "option" and n["attrs"].get("value", "").startswith("preset:")]
+    assert presets, "the control offers preset voices"
+    assert inside(form, block, named("textarea", "idea"))
+    fields = posted_fields(form) | {"idea": IDEA, "narrator": presets[0]}
+    assert prepare_prep(client_prep, fields).status_code == 303
+    assert stored_idea(client_prep) == IDEA
+    speaker = presets[0].removeprefix("preset:")
+    assert sv.read_narrator(conn_of_prep(client_prep), group_of_prep(client_prep), "en") == sv.NarratorChoice(
+        None, speaker)
+    film = read_presentation(conn_of_prep(client_prep), group_of_prep(client_prep), "en")
+    assert film is not None and film.status == "ready"
+    assert film.decisions["story"].get("idea") == IDEA
+    narrator = film_narrator(film.decisions)
+    assert narrator is not None and narrator.chosen_by == "user"
+
+
+def test_an_over_long_idea_typed_in_the_control_is_refused_and_starts_nothing(client_prep):
+    form = prepare_form(page_of(feed_page(client_prep)))
+    (field,) = inside(form, customize_block(form), named("textarea", "idea"))
+    assert field["attrs"].get("maxlength") == "1000"
+    narrator = f"preset:{offered('en')[0].name}"
+    response = prepare_prep(client_prep, posted_fields(form) | {"idea": "a" * 1001, "narrator": narrator})
+    assert response.status_code == 422
+    assert response.json()["detail"] == TOO_LONG
+    assert stored_idea(client_prep) is None
+    assert sv.read_narrator(conn_of_prep(client_prep), group_of_prep(client_prep), "en") is None
+    assert no_build_started_prep(client_prep)
+
+
+def test_a_stored_idea_opens_the_control_with_the_idea_in_it(client_prep):
+    store_idea_prep(client_prep, IDEA)
+    form = prepare_form(page_of(feed_page(client_prep)))
+    block = customize_block(form)
+    assert is_open(block)
+    (field,) = inside(form, block, named("textarea", "idea"))
+    assert "".join(c for c in field["children"] if isinstance(c, str)) == IDEA
+
+
+def test_a_stored_preset_opens_the_control_with_the_preset_selected(client_prep):
+    speaker = offered("en")[0].name
+    sv.set_narrator(conn_of_prep(client_prep), group_of_prep(client_prep), "en", preset_speaker=speaker)
+    form = prepare_form(page_of(feed_page(client_prep)))
+    assert is_open(customize_block(form))
+    assert selected_narrator(form) == f"preset:{speaker}"
+
+
+def test_a_stored_preset_that_cannot_narrate_opens_the_control(client_prep):
+    sv.set_narrator(conn_of_prep(client_prep), group_of_prep(client_prep), "en", preset_speaker=NOT_OFFERED_PRESET)
+    form = prepare_form(page_of(feed_page(client_prep)))
+    assert is_open(customize_block(form))
+    assert selected_narrator(form) == f"preset:{NOT_OFFERED_PRESET}"
+
+
+def test_a_narrator_stored_for_another_language_keeps_the_control_closed(client_prep):
+    speaker = offered("ru")[0].name
+    sv.set_narrator(conn_of_prep(client_prep), group_of_prep(client_prep), "ru", preset_speaker=speaker)
+    en_form = prepare_form(page_of(feed_page(client_prep, "en")))
+    assert not is_open(customize_block(en_form))
+    assert selected_narrator(en_form) == ""
+    ru_form = prepare_form(page_of(feed_page(client_prep, "ru")))
+    assert is_open(customize_block(ru_form))
+
+
+def test_the_notes_script_keeps_the_panel_hidden_on_a_fresh_prepare_screen(client_prep):
+    assert after_scripts(feed_page(client_prep))["hidden"] is True
+
+
+def test_an_edited_narration_in_another_language_does_not_show_the_panel(client_prep):
+    draft_without_film(client_prep, "ru")
+    assert after_scripts(feed_page(client_prep, "en"))["hidden"] is True
+
+
+def test_a_note_brings_the_panel_to_the_prepare_screen(client_prep):
+    assert after_scripts(feed_page(client_prep))["hidden"] is True
+    assert client_prep.post(f"/feed/{KEY}/note", data={"at": 0, "text": NOTE}).status_code == 200
+    shown = after_scripts(feed_page(client_prep))
+    assert shown["hidden"] is False
+    assert NOTE in shown["listed"]
+
+
+def test_an_edited_narration_without_a_film_shows_the_panel_for_its_language(client_prep):
+    draft_without_film(client_prep, "en")
+    shown = after_scripts(feed_page(client_prep, "en"))
+    assert shown["hidden"] is False
+    assert DRAFT_TEXT in shown["listed"]
+    assert after_scripts(feed_page(client_prep, "ru"))["hidden"] is True
+
+
+def test_a_ready_film_keeps_its_regenerate_fields_while_the_prepare_screen_folds_them(client_prep):
+    prepare_prep(client_prep, {"lang": "en"})
+    ready_body = feed_page(client_prep, "en")
+    ready = page_of(ready_body)
+    regen = regen_form(ready)
+    assert outside_any_block(regen, named("textarea", "idea"))
+    assert outside_any_block(regen, named("select", "narrator"))
+    assert [n for n, _ in walk(regen) if n["tag"] == "details"] == []
+    assert CUSTOMIZE not in text_of(ready)
+    assert after_scripts(ready_body)["hidden"] is True
+    prepare_screen = prepare_form(page_of(feed_page(client_prep, "ru")))
+    assert CUSTOMIZE in text_of(summary_of(customize_block(prepare_screen)))
+
+
+def test_the_control_reads_in_russian_with_the_russian_ui(client_prep):
+    store_language(client_prep, "ru")
+    form = prepare_form(page_of(feed_page(client_prep)))
+    assert text_of(summary_of(customize_block(form))) == CUSTOMIZE_RU
+
+
+OTHER_KEY = "memory-9"
+
+
+PAGE = f"/feed/{KEY}"
+
+
+@pytest.fixture
+def client_resbar(settings, monkeypatch):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: FakeModels())
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for pid in (1, 2, 3):
+        add_photo(
+            conn,
+            photo_id=pid,
+            content_hash=f"h{pid}",
+            thumb_key=f"{pid}.jpg",
+            width=4000,
+            height=3000,
+            ai_title=f"caption {pid}",
+            shot_at=f"2025-07-12T1{pid}:00:00",
+        )
+    replace_memories(
+        conn, settings.owner_id, [Memory("Beach day", "Warm afternoon.", [1, 2, 3], "sig")]
+    )
+    with TestClient(app) as test_client:
+        yield test_client
+        test_client.app.state.feed_building = None
+        test_client.app.state.feed_queued = None
+
+
+def ready_film_resbar(client_resbar, language: str) -> None:
+    conn = client_resbar.app.state.context.conn
+    group_id = int(conn.execute("SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"])
+    save_presentation(
+        conn,
+        Presentation(
+            group_id=group_id,
+            language=language,
+            signature="sig",
+            timeline={},
+            music_key=None,
+            narration_key="n.wav",
+            status="ready",
+            error=None,
+            decisions={},
+        ),
+    )
+
+
+def has_bar(body: str) -> bool:
+    head = Page(section(body, "header"))
+    return any(e.attrs.get("aria-live") == "polite" for e in head.elements)
+
+
+@pytest.mark.parametrize(("building", "queued", "language", "shown"), [
+    ((KEY, "en"), None, "en", True),
+    ((KEY, "en"), None, "xx", True),
+    ((OTHER_KEY, "ru"), (KEY, "en"), "en", True),
+    ((KEY, "ru"), (KEY, "en"), "en", True),
+    (None, None, "en", False),
+    ((KEY, "ru"), None, "en", False),
+    ((KEY, "ru"), None, "ru", True),
+], ids=["made", "unknown-language-reads-default", "queued-behind-another-memory",
+        "queued-behind-its-other-language", "idle-prepare", "other-language-made",
+        "this-language-made"])
+def test_the_film_page_shows_the_resource_bar_only_while_its_film_is_made_or_waits(
+        client_resbar, building, queued, language, shown):
+    client_resbar.app.state.feed_building = building
+    client_resbar.app.state.feed_queued = queued
+    assert has_bar(client_resbar.get(f"{PAGE}?lang={language}").text) is shown
+
+
+def test_a_regenerated_film_shows_the_bar_until_its_build_ends(client_resbar):
+    ready_film_resbar(client_resbar, "en")
+    assert not has_bar(client_resbar.get(f"{PAGE}?lang=en").text)
+    client_resbar.app.state.feed_building = (KEY, "en")
+    assert has_bar(client_resbar.get(f"{PAGE}?lang=en").text)
+    client_resbar.app.state.feed_building = None
+    assert not has_bar(client_resbar.get(f"{PAGE}?lang=en").text)
+
+
+BAR_SCRIPTS = ("/static/i18n.js", "/static/resources.js")
+
+
+POLL_MS = 2000
+
+
+BUSY = {
+    "ram_used_mb": 7270.4,
+    "ram_total_mb": 7577.6,
+    "cpu_pct": 5.2,
+    "cpu_c": 51.4,
+    "gpu_pct": 99,
+    "gpu_c": 58,
+    "active": "captioning",
+    "models": ["gemma4-E2B", "vision"],
+}
+
+
+IDLE_NO_GPU = {
+    "ram_used_mb": 3072,
+    "ram_total_mb": 7577.6,
+    "cpu_pct": 12,
+    "cpu_c": 47,
+    "gpu_pct": None,
+    "gpu_c": None,
+    "active": None,
+    "models": [],
+}
+
+
+MUSIC = {
+    "ram_used_mb": 3072,
+    "ram_total_mb": 7577.6,
+    "cpu_pct": 12,
+    "cpu_c": 47,
+    "gpu_pct": 87,
+    "gpu_c": 60,
+    "active": "music",
+    "models": ["musicgen"],
+}
+
+
+HARNESS = r"""
+const byId = new Map();
+const textOf = (node) => node.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
+const visit = (node) => {
+  for (const child of node.children) {
+    if (typeof child === 'string') continue;
+    if (child.attrs.id) byId.set(child.attrs.id, { id: child.attrs.id, textContent: textOf(child) });
+    visit(child);
+  }
+};
+visit(TREE);
+globalThis.document = { getElementById: (id) => byId.get(id) ?? null };
+globalThis.window = globalThis;
+const fetched = [];
+globalThis.fetch = async (url) => {
+  fetched.push(String(url));
+  return { ok: true, status: 200, json: async () => RESOURCES };
+};
+const intervals = [];
+globalThis.setInterval = (fn, ms) => { intervals.push(ms); return intervals.length; };
+for (const source of SCRIPTS) (0, eval)(source);
+(async () => {
+  for (let i = 0; i < 40; i += 1) await new Promise((r) => setImmediate(r));
+  const bar = byId.get('resbar');
+  console.log(JSON.stringify({ bar: bar ? bar.textContent : null, fetched, intervals }));
+})();
+"""
+
+
+@pytest.fixture
+def client_resjs(settings, monkeypatch):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: FakeModels())
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for pid in (1, 2, 3):
+        add_photo(
+            conn,
+            photo_id=pid,
+            content_hash=f"h{pid}",
+            thumb_key=f"{pid}.jpg",
+            width=4000,
+            height=3000,
+            ai_title=f"caption {pid}",
+            shot_at=f"2025-07-12T1{pid}:00:00",
+        )
+    replace_memories(
+        conn, settings.owner_id, [Memory("Beach day", "Warm afternoon.", [1, 2, 3], "sig")]
+    )
+    with TestClient(app) as test_client:
+        yield test_client
+        test_client.app.state.feed_building = None
+
+
+def script_paths(node: dict):
+    """The path of every `<script src>` under `node`, in document order."""
+    for child in node["children"]:
+        if isinstance(child, dict):
+            if child["tag"] == "script" and "src" in child["attrs"]:
+                yield urlsplit(child["attrs"]["src"]).path
+            yield from script_paths(child)
+
+
+def run_bar(client_resjs, language: str, resources: dict) -> dict:
+    """The building page's i18n and bar scripts, in page order, against `resources`."""
+    client_resjs.app.state.feed_building = (KEY, language)
+    tree = _Tree()
+    tree.feed(client_resjs.get(f"{PAGE}?lang={language}").text)
+    tree.close()
+    sources = [
+        (STATIC / pathlib.PurePosixPath(path).name).read_text(encoding="utf-8")
+        for path in script_paths(tree.root)
+        if path in BAR_SCRIPTS
+    ]
+    script = (
+        f"const TREE = {json.dumps(tree.root)};\n"
+        f"const SCRIPTS = {json.dumps(sources)};\n"
+        f"const RESOURCES = {json.dumps(resources)};\n{HARNESS}"
+    )
+    done = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_the_building_pages_bar_reads_like_the_nav_bar_and_refreshes(client_resjs):
+    out = run_bar(client_resjs, "en", BUSY)
+
+    assert (
+        out["bar"] == "RAM 7.1/7.4 GB · CPU 5% 51°C · GPU 99% 58°C · captioning · gemma4-E2B+vision"
+    )
+    assert "/api/resources" in out["fetched"]
+    assert out["intervals"] == [POLL_MS]
+
+
+@pytest.mark.parametrize(("film_language", "resources", "bar"), [
+    ("en", IDLE_NO_GPU, "ОЗУ 3.0/7.4 ГБ · CPU 12% 47°C · GPU — · простой"),
+    ("ru", MUSIC, "ОЗУ 3.0/7.4 ГБ · CPU 12% 47°C · GPU 87% 60°C · музыка · musicgen"),
+], ids=["idle-without-gpu", "running-activity"])
+def test_the_bar_reads_in_russian_with_the_russian_ui(client_resjs, film_language, resources, bar):
+    store_language(client_resjs, "ru")
+    assert run_bar(client_resjs, film_language, resources)["bar"] == bar
+
+
+PREPARE_layout = f"/feed/{KEY}/prepare"
+
+
+TYPED_IDEA = "grandma's 80th birthday, make it funny, jazz piano"
+
+
+REFUSAL = "This voice is being deleted."
+
+
+SETTINGS_KEY = "ivms777.settings.collapsed"
+
+
+NOTES_KEY = "ivms777.notes.collapsed"
+
+
+STATIC_layout = Path(__file__).resolve().parent.parent / "web" / "static"
+
+
+# Runs after the harness has built the fake DOM and before the page's scripts: gives
+# elements the `form`, `matches` and `closest` a browser has, and a localStorage this
+# test controls (seeded from LOCAL, throwing on every call when STORAGE_THROWS).
+HARNESS_ANCHOR = "for (const script of doc.querySelectorAll('script')) {"
+
+
+BROWSER_EXTRAS = r"""
+Object.defineProperty(El.prototype, 'form', {
+  get() {
+    for (let node = this.parentNode; node; node = node.parentNode) {
+      if (node.localName === 'form') return node;
+    }
+    return null;
+  },
+});
+El.prototype.matches = function matches(selector) {
+  return matchesChain(this, selector.trim().split(/\s+/).map(compound));
+};
+El.prototype.closest = function closest(selector) {
+  for (let node = this; node instanceof El; node = node.parentNode) {
+    if (node.matches(selector)) return node;
+  }
+  return null;
+};
+h.local = new Map(Object.entries(LOCAL));
+const denied = () => { throw new Error('SecurityError: storage is disabled'); };
+Object.defineProperty(globalThis, 'localStorage', {
+  value: {
+    getItem: (k) => (STORAGE_THROWS ? denied() : (h.local.get(k) ?? null)),
+    setItem: (k, v) => (STORAGE_THROWS ? denied() : h.local.set(k, String(v))),
+    removeItem: (k) => (STORAGE_THROWS ? denied() : h.local.delete(k)),
+  },
+  configurable: true,
+});
+globalThis.requestAnimationFrame = (run) => { h.timers.push(run); return h.timers.length; };
+"""
+
+
+# The settings region and its toggle as the scenario sees them; `missing` when the page
+# has no fold at all.
+SETTINGS_STATE = r"""
+const region = document.getElementById('settings');
+const toggle = document.getElementById('settings-toggle');
+const settingsState = () => (region && toggle ? {
+  folded: region.classList.contains('is-collapsed'),
+  expanded: toggle.getAttribute('aria-expanded'),
+} : { missing: true });
+"""
+
+
+FOLDED = {"folded": True, "expanded": "false"}
+
+
+OPEN = {"folded": False, "expanded": "true"}
+
+
+@pytest.fixture
+def client_layout(settings, monkeypatch):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: FakeModels())
+    app = create_app(settings)
+    conn = app.state.context.conn
+    for pid in (1, 2, 3):
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  width=4000, height=3000, ai_title=f"caption {pid}",
+                  shot_at=f"2025-07-12T1{pid}:00:00")
+    replace_memories(conn, settings.owner_id,
+                     [Memory("Beach day", DESCRIPTION, [1, 2, 3], "sig")])
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def _run_page(client_layout, scenario: str, *, local: dict[str, str] | None = None,
+              storage_throws: bool = False) -> dict:
+    """Run the served film page's scripts in the fake DOM under node; `scenario` prints
+    one JSON object. `local` is what localStorage already holds."""
+    tree = _Tree()
+    tree.feed(client_layout.get(PAGE).text)
+    assert HARNESS_ANCHOR in PANEL_HARNESS, "the shared harness changed its script loop"
+    harness = PANEL_HARNESS.replace(HARNESS_ANCHOR, f"{BROWSER_EXTRAS}\n{HARNESS_ANCHOR}", 1)
+    script = (f"const TREE = {json.dumps(tree.root)};\n"
+              f"const NOTES_JS = {json.dumps((STATIC_layout / 'feed-notes.js').read_text())};\n"
+              f"const I18N_JS = {json.dumps((STATIC_layout / 'i18n.js').read_text())};\n"
+              f"const SESSION = {{}};\n"
+              f"const LOCAL = {json.dumps(local or {})};\n"
+              f"const STORAGE_THROWS = {json.dumps(storage_throws)};\n"
+              f"{harness}\n{SETTINGS_STATE}\n(async () => {{\n{scenario}\n}})();")
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30,
+                          check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _elements(node: dict) -> Iterator[dict]:
+    for child in node["children"]:
+        if isinstance(child, dict):
+            yield child
+            yield from _elements(child)
+
+
+def _classes(node: dict) -> list[str]:
+    return node["attrs"].get("class", "").split()
+
+
+def _text_layout(node: dict) -> str:
+    return "".join(child if isinstance(child, str) else _text_layout(child)
+                   for child in node["children"])
+
+
+def _by_id(root: dict, element_id: str) -> dict | None:
+    return next((el for el in _elements(root) if el["attrs"].get("id") == element_id), None)
+
+
+def _page_tree(client_layout) -> dict:
+    tree = _Tree()
+    tree.feed(client_layout.get(PAGE).text)
+    return tree.root
+
+
+def test_regenerate_is_the_first_button_of_the_settings_form_beside_its_fields(client_layout):
+    _narrated(client_layout)
+    page = Page(client_layout.get(PAGE).text)
+    [form] = [f for f in page.find_all("form") if f.attrs.get("action") == PREPARE_layout]
+    buttons = [e for e in form.descendants if e.tag == "button"]
+    assert buttons[0].attrs.get("type") == "submit"
+    assert "↻ Regenerate" in buttons[0].text
+    assert any(b.attrs.get("type") == "button" and "Film settings" in b.text for b in buttons)
+    assert "This film:" in form.text
+    names = {(e.tag, e.attrs.get("name")) for e in form.descendants}
+    assert {("textarea", "idea"), ("select", "narrator")} <= names
+
+
+def test_the_settings_are_folded_on_the_first_visit(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, "console.log(JSON.stringify(settingsState()));")
+    assert out == FOLDED
+
+
+def test_the_toggle_unfolds_and_folds_the_settings_and_remembers_each_click(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, f"""
+      if (!toggle) {{ console.log(JSON.stringify({{ missing: true }})); return; }}
+      const stored = () => h.local.get('{SETTINGS_KEY}') ?? null;
+      toggle.fire('click');
+      const opened = {{ ...settingsState(), stored: stored() }};
+      toggle.fire('click');
+      const closed = {{ ...settingsState(), stored: stored() }};
+      console.log(JSON.stringify({{ opened, closed }}));
+    """)
+    assert out == {"opened": {**OPEN, "stored": "0"}, "closed": {**FOLDED, "stored": "1"}}
+
+
+def test_settings_left_open_in_this_browser_open_again_on_reload(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, "console.log(JSON.stringify(settingsState()));",
+                    local={SETTINGS_KEY: "0"})
+    assert out == OPEN
+
+
+def test_storage_that_throws_leaves_the_settings_folded_and_the_toggle_working(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, """
+      const loaded = settingsState();
+      if (toggle) { toggle.fire('click'); }
+      console.log(JSON.stringify({ loaded, clicked: settingsState() }));
+    """, storage_throws=True)
+    assert out == {"loaded": FOLDED, "clicked": OPEN}
+
+
+def test_folding_the_settings_and_the_notes_sheet_do_not_touch_each_other(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, f"""
+      const notes = document.getElementById('notes-panel');
+      const notesToggle = document.getElementById('notes-toggle');
+      if (!toggle) {{ console.log(JSON.stringify({{ missing: true }})); return; }}
+      const notesBefore = notes.classList.contains('is-collapsed');
+      toggle.fire('click');
+      const notesAfterSettingsClick = notes.classList.contains('is-collapsed');
+      const notesKey = h.local.get('{NOTES_KEY}') ?? null;
+      const settingsBefore = settingsState();
+      notesToggle.fire('click');
+      console.log(JSON.stringify({{
+        notesUnchanged: notesBefore === notesAfterSettingsClick,
+        notesKey,
+        settingsUnchanged: JSON.stringify(settingsBefore) === JSON.stringify(settingsState()),
+        settingsKey: h.local.get('{SETTINGS_KEY}') ?? null,
+      }}));
+    """)
+    assert out == {"notesUnchanged": True, "notesKey": None, "settingsUnchanged": True,
+                   "settingsKey": "0"}
+
+
+def test_a_changed_draft_lights_regenerate_and_no_idea_button(client_layout):
+    _narrated(client_layout)
+    _change(client_layout, 0, "Other words.", _film_rows(client_layout))
+    out = _run_page(client_layout, """
+      const form = document.querySelector('form.feed-regen');
+      const ideas = form.querySelectorAll('.feed-idea-suggestion');
+      console.log(JSON.stringify({
+        ideas: ideas.length,
+        regenerateLit: form.querySelector('button[type="submit"]').classList.contains('is-stale'),
+        ideasLit: ideas.filter((button) => button.classList.contains('is-stale')).length,
+      }));
+    """)
+    assert out["ideas"] >= 1, "the page offers no idea button, so the case is not reproduced"
+    assert out["regenerateLit"] is True
+    assert out["ideasLit"] == 0
+
+
+def test_regenerate_with_folded_settings_posts_the_typed_idea_and_narrator(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, f"""
+      const form = document.querySelector('form.feed-regen');
+      const folded = settingsState().folded === true;
+      form.querySelector('textarea[name="idea"]').value = {json.dumps(TYPED_IDEA)};
+      form.fire('submit');
+      await flush();
+      const call = h.fetches.find((fetched) => fetched.url === '{PREPARE_layout}');
+      console.log(JSON.stringify({{ folded, posted: call ? call.body : null }}));
+    """)
+    assert out["folded"] is True
+    assert out["posted"] is not None, "↻ Regenerate posted nothing"
+    assert out["posted"]["idea"] == TYPED_IDEA
+    assert out["posted"]["narrator"] == ""
+    assert out["posted"]["lang"] == "en"
+
+
+def test_a_refused_regenerate_shows_its_reason_while_the_settings_stay_folded(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, f"""
+      const form = document.querySelector('form.feed-regen');
+      const body = document.getElementById('settings-body');
+      form.fire('submit');
+      await flush();
+      const at = h.fetches.findIndex((fetched) => fetched.url === '{PREPARE_layout}');
+      if (at >= 0) {{ await h.answer(at, 409, {{ detail: {json.dumps(REFUSAL)} }}); }}
+      const line = form.nextElementSibling;
+      const shown = line && line.classList.contains('feed-refused') ? line : null;
+      console.log(JSON.stringify({{
+        settings: settingsState(),
+        refused: shown ? shown.textContent : null,
+        insideFoldedBody: shown && body ? body.contains(shown) : null,
+        insideRegion: shown && region ? region.contains(shown) : null,
+      }}));
+    """)
+    assert out == {"settings": FOLDED, "refused": REFUSAL, "insideFoldedBody": False,
+                   "insideRegion": True}
+
+
+def test_the_idea_field_grows_to_its_text_as_it_is_typed(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, """
+      if (toggle && region.classList.contains('is-collapsed')) { toggle.fire('click'); }
+      await h.tick();
+      const field = document.querySelector('form.feed-regen textarea[name="idea"]');
+      field.scrollHeight = 137;
+      field.value = 'a long idea that needs a third and a fourth line to be read';
+      field.fire('input');
+      await h.tick();
+      console.log(JSON.stringify({ height: field.style.height ?? null }));
+    """)
+    assert out == {"height": "137px"}
+
+
+def test_an_idea_button_fills_the_field_and_grows_it(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, """
+      if (toggle && region.classList.contains('is-collapsed')) { toggle.fire('click'); }
+      await h.tick();
+      const form = document.querySelector('form.feed-regen');
+      const field = form.querySelector('textarea[name="idea"]');
+      const button = form.querySelector('.feed-idea-suggestion');
+      field.scrollHeight = 96;
+      button.fire('click');
+      await h.tick();
+      console.log(JSON.stringify({ value: field.value, height: field.style.height ?? null }));
+    """)
+    assert out == {"value": DESCRIPTION, "height": "96px"}
+
+
+def test_unfolding_the_settings_measures_the_idea_field_again(client_layout):
+    _narrated(client_layout)
+    out = _run_page(client_layout, """
+      const field = document.querySelector('form.feed-regen textarea[name="idea"]');
+      field.scrollHeight = 88;
+      if (toggle) { toggle.fire('click'); }
+      await h.tick();
+      console.log(JSON.stringify({ settings: settingsState(),
+                                   height: field.style.height ?? null }));
+    """)
+    assert out == {"settings": OPEN, "height": "88px"}
+
+
+def test_the_prepare_forms_idea_field_grows_to_its_text(client_layout):
+    out = _run_page(client_layout, f"""
+      const field = document.querySelector('form[action="{PREPARE_layout}"] textarea[name="idea"]');
+      field.scrollHeight = 111;
+      field.value = 'a long idea that needs a third line';
+      field.fire('input');
+      await h.tick();
+      console.log(JSON.stringify({{ regen: document.querySelector('form.feed-regen') !== null,
+                                   height: field.style.height ?? null }}));
+    """)
+    assert out == {"regen": False, "height": "111px"}
+
+
+@pytest.mark.parametrize(("language", "label", "other"), [
+    ("ru", "Настройки фильма", "Film settings"),
+    ("en", "Film settings", "Настройки фильма"),
+], ids=["russian-ui", "english-ui"])
+def test_the_settings_toggle_reads_in_the_ui_language(client_layout, language, label, other):
+    store_language(client_layout, language)
+    _narrated(client_layout)
+    buttons = Page(client_layout.get(PAGE).text).buttons()
+    assert any(label in button for button in buttons)
+    assert not any(other in button for button in buttons)

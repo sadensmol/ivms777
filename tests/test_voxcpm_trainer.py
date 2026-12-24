@@ -4,7 +4,6 @@ Fakes only: a fake model, a fake `voxcpm.training`, a fake `save`. Nothing here 
 torch, voxcpm or datasets, and nothing loads a model.
 """
 
-import ast
 import hashlib
 import importlib.abc
 import importlib.util
@@ -49,33 +48,6 @@ def test_importing_the_module_imports_no_torch_voxcpm_or_datasets():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          check=True, cwd=Path(voxcpm_trainer.__file__).parents[1])
     assert out.stdout.strip() == "[]"
-
-
-def _imports(tree) -> list[str]:
-    names: list[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names += [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            names.append(node.module or "")
-    return names
-
-
-def test_every_import_is_torch_voxcpm_safetensors_the_hub_or_the_standard_library():
-    tree = ast.parse(Path(voxcpm_trainer.__file__).read_text())
-    roots = {name.split(".")[0] for name in _imports(tree)}
-    allowed = {"torch", "voxcpm", "safetensors", "huggingface_hub", "numpy"}
-    assert roots - allowed <= set(sys.stdlib_module_names)
-    assert not roots & {"tensorboard", "accelerate", "peft", "datasets"}
-
-
-def test_the_batches_never_repeat_with_itertools_cycle():
-    tree = ast.parse(Path(voxcpm_trainer.__file__).read_text())
-    names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    names |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-    names |= {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-              for alias in node.names}
-    assert "cycle" not in names
 
 
 def test_default_steps_are_twenty_per_take_between_200_and_1000():

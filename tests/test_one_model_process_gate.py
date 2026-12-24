@@ -91,17 +91,6 @@ def _violations_in_file(path: Path) -> list[str]:
     return violations
 
 
-def test_thin_client_source_never_imports_heavy_libs_or_builds_ollama_client():
-    # 1b — static AST gate (design §5.1, CLAUDE.md "One model process"): walk
-    # every .py under the thin-client set and assert none of them imports
-    # torch/transformers/bitsandbytes/embedding.siglip, or constructs the
-    # Ollama client / reads its base url directly (Task-4 parked minor).
-    violations = []
-    for path in _thin_client_files():
-        violations += _violations_in_file(path)
-    assert not violations, "one-model-process violation(s):\n" + "\n".join(violations)
-
-
 def test_thin_client_entrypoints_never_load_torch_transformers_bitsandbytes():
     # 1a — runtime gate, in a FRESH subprocess (mirrors tests/test_coordinator_noop.py):
     # pytest's own collection may import tests that legitimately pull torch
@@ -141,24 +130,6 @@ def _module_scope_nodes(tree: ast.Module) -> list[ast.AST]:
         nodes.append(node)
         stack.extend(ast.iter_child_nodes(node))
     return nodes
-
-
-def test_only_the_face_child_converts_onnx_and_only_inside_a_function():
-    # AC3: the face child (`embedding/face_model.py`) is the one file that imports
-    # onnx2torch, and it imports torch, onnx and onnx2torch only when the child loads.
-    face_model = REPO_ROOT / "embedding" / "face_model.py"
-    importers = set()
-    sources = list(REPO_ROOT.glob("*.py"))
-    for folder in REPO_ROOT.iterdir():
-        if folder.is_dir() and not folder.name.startswith((".", "_")) and folder.name != "tests":
-            sources += folder.rglob("*.py")
-    for path in sources:
-        if "onnx2torch" in _imported_tops(ast.walk(ast.parse(path.read_text()))):
-            importers.add(path)
-    assert importers == {face_model}
-
-    tree = ast.parse(face_model.read_text())
-    assert not _imported_tops(_module_scope_nodes(tree)) & {"torch", "onnx", "onnx2torch"}
 
 
 _FACE_CHILD = "embedding/face_model.py"

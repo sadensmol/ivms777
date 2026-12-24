@@ -17,7 +17,9 @@ how that design is verified.
 - One optional, explicitly-marked test loads the real SigLIP model and asserts
   that a picture of a beach ranks above a picture of a keyboard for the query
   "beach". Skipped by default.
-- Route tests use FastAPI's `TestClient` and assert on rendered HTML fragments.
+- Route tests use FastAPI's `TestClient` and assert on status codes, JSON, stored state,
+  headers, and the visible text, form controls and links of the parsed page
+  (`tests/pages.py`), never on raw HTML strings.
 - Upload is tested end to end through `TestClient`: probe returns only unknown
   hashes, a body whose bytes do not match the declared hash is rejected, the
   same file sent twice creates one `photos` row and two `photo_sources` rows.
@@ -40,7 +42,7 @@ how that design is verified.
   `huggingface_hub` module, `pickle` in place of `torch.save`. No test imports
   `audio/kokoro_voice.py` or `audio/musicgen.py`; those two children run only on a
   machine with the `models` extra.
-- The share-link player (design §11.4) tests offline in `tests/share_qa/`: the player
+- The share-link player (design §11.4) tests offline in `tests/player/`: the player
   on its own over `share_links` rows (JWT links that do not work, the stored token
   refused, the password form and unlock, the people-name rule, the headers), the
   address `/shares` copies against a fake cloudflared `/quicktunnel` server, and a fresh
@@ -52,3 +54,8 @@ how that design is verified.
 - Failure injection covers the paths that can lose data: a crash between journal
   write and rename, a target that already exists, a file modified between the walk
   and the move, and a cross-filesystem move whose copy is truncated.
+- Tests and their helpers live with their feature (one test file per feature, no
+  ticket or QA-round files). Static architecture rules run as lint: `make lint` runs
+  `scripts/check_model_boundaries.py` (one model process, §5.1), and
+  `tests/test_one_model_process_gate.py` keeps the runtime import check and the
+  lint tool's own tests.

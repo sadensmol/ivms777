@@ -1,9 +1,8 @@
-import re
-
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.factories import add_photo
+from tests.pages import Page, main, visible_text
 from web.app import create_app
 
 
@@ -20,52 +19,57 @@ def client(settings):
         yield test_client
 
 
+def _selected(body: str, name: str) -> list[str]:
+    [select] = Page(body).find_all("select", name=name)
+    return [e.attrs.get("value", "") for e in select.descendants
+            if e.tag == "option" and "selected" in e.attrs]
+
+
+def _nav(body: str):
+    [nav] = Page(body).find_all("nav")
+    return nav
+
+
 def test_organize_tab_is_in_the_nav(client):
-    assert 'href="/organize"' in client.get("/library").text
+    assert "/organize" in Page(client.get("/library").text).links()
 
 
 def test_organize_offers_the_live_types_in_the_dropdown(client):
-    body = client.get("/organize").text
+    text = visible_text(client.get("/organize").text)
     for label in ("By date", "By camera", "By place"):
-        assert label in body
-    assert "By similarity" not in body  # replaced by Memories (phase 5)
+        assert label in text
+    assert "By similarity" not in text
 
 
 def test_date_shows_a_grain_selector(client):
-    assert 'name="grain"' in client.get("/organize?by=date").text
+    assert Page(client.get("/organize?by=date").text).controls("grain")
 
 
 def test_organize_returns_to_the_last_opened_organizer(client):
-    # Opening /organize (via the nav) restores the organizer last used, not the
-    # default date view ("never lose the user's place").
     client.get("/organize?by=camera")
-    body = client.get("/organize").text
-    assert '<option value="camera" selected>' in body
-    assert '<option value="date" selected>' not in body
+    assert _selected(client.get("/organize").text, "by") == ["camera"]
 
 
 def test_organize_remembers_the_date_grain(client):
     client.get("/organize?by=date&grain=year")
-    body = client.get("/organize").text
-    assert '<option value="year" selected>' in body
+    assert _selected(client.get("/organize").text, "grain") == ["year"]
 
 
 def test_date_grain_year_titles_albums_by_year(client):
-    # both fixture photos are on 2025-07-12: events -> "12 Jul 2025", year -> "2025"
     body = client.get("/organize?by=date&grain=year").text
-    assert "<h2>2025</h2>" in body
+    assert "2025" in [e.text for e in Page(body).find_all("h2")]
 
 
 def test_default_organization_is_by_date_month_with_a_described_album(client):
-    body = client.get("/organize").text
-    assert "July 2025" in body  # month grain is the default
-    assert "2 photos" in body  # the album description
+    text = visible_text(client.get("/organize").text)
+    assert "July 2025" in text
+    assert "2 photos" in text
 
 
 def test_choosing_an_organization_type_shows_its_albums(client):
-    body = client.get("/organize?by=camera").text
-    assert "X-T5" in body
-    assert "taken with X-T5" in body
+    text = visible_text(client.get("/organize?by=camera").text)
+    assert "X-T5" in text
+    assert "taken with X-T5" in text
 
 
 def test_unknown_type_falls_back_to_default(client):
@@ -73,16 +77,13 @@ def test_unknown_type_falls_back_to_default(client):
 
 
 def test_organize_no_longer_links_to_voices(client):
-    body = client.get("/organize").text
-    head = body[body.index('<div class="organize-head">'):body.index("</form>", body.index(
-        '<div class="organize-head">'))]
-    assert "/organize/voices" not in body
-    assert 'href="/voices"' not in head
+    targets = Page(main(client.get("/organize").text)).targets()
+    assert not {"/voices", "/organize/voices"} & targets
 
 
 def test_the_nav_lists_six_destinations_in_order(client):
-    body = client.get("/library").text
-    nav = body[body.index('<nav class="nav"'):body.index("</nav>")]
-    assert re.findall(r'<a href="(/[a-z]+)">', nav) == [
+    nav = _nav(client.get("/library").text)
+    assert [e.attrs.get("href") for e in nav.descendants if e.tag == "a"] == [
         "/upload", "/library", "/chat", "/organize", "/people", "/voices"]
-    assert 'id="settings-open"' in nav
+    labels = [e.attrs.get("aria-label") for e in nav.descendants if e.tag == "button"]
+    assert "Settings" in labels

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from config import Settings
 from tests.factories import add_photo
+from tests.pages import visible_text
 from web.app import create_app
 
 PASSWORD = "pass8chr"
@@ -52,7 +53,7 @@ def first_accounts_work(app) -> None:
 
 def _counts(body: str) -> list[tuple[int, int]]:
     return [(int(done), int(pending))
-            for done, pending in re.findall(r"(\d+) done · (\d+) pending", body)]
+            for done, pending in re.findall(r"(\d+) done · (\d+) pending", visible_text(body))]
 
 
 def test_the_owner_sees_its_failed_files_counts_and_speed(app, first_accounts_work):
@@ -60,9 +61,10 @@ def test_the_owner_sees_its_failed_files_counts_and_speed(app, first_accounts_wo
 
     body = owner.get("/upload/progress").text
 
-    assert FAILED_PATH in body and FAILED_ERROR in body
+    text = visible_text(body)
+    assert FAILED_PATH in text and FAILED_ERROR in text
     assert (2, 0) in _counts(body)
-    assert "1.0/s" in body
+    assert "1.0/s" in text
 
 
 def test_another_account_sees_none_of_the_owners_failed_files(app, first_accounts_work):
@@ -82,5 +84,6 @@ def test_another_account_sees_no_device_wide_counts_or_speed(app, first_accounts
     body = other.get("/upload/progress").text
 
     assert _counts(body) and all(counts == (0, 0) for counts in _counts(body))
-    assert "failed" not in body.replace('class="failed"', "")
-    assert "/s<" not in body and "1.0/s" not in body
+    text = visible_text(body)
+    assert "failed" not in text.casefold()
+    assert re.search(r"\d/s\b", text) is None

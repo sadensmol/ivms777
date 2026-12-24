@@ -4,7 +4,6 @@ crops. A person is a `people` row, never a saved voice. Every query is scoped to
 
 import io
 import itertools
-import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +12,7 @@ from PIL import Image
 from ingest.faces import assign_to_group
 from ingest.thumbs import thumb_key
 from tests.factories import add_face, add_face_group, add_person, add_photo
+from tests.pages import Element, Page, visible_text
 from web.app import create_app
 
 OWNER = 1
@@ -78,9 +78,14 @@ def _voices(client) -> list[tuple[int, str]]:
         "SELECT owner_id, name FROM saved_voices ORDER BY id")]
 
 
-def _group_link(body: str, group: int) -> str | None:
-    found = re.search(rf'<a\b[^>]*href="/faces/{group}"[^>]*>', body)
-    return found.group(0) if found else None
+def _group_link(body: str, group: int) -> Element | None:
+    found = Page(body).find_all("a", href=f"/faces/{group}")
+    return found[0] if found else None
+
+
+def _crops(body: str, faces: list[int]) -> list[bool]:
+    shown = Page(body).images()
+    return [f"/faces/crop/{face}" in shown for face in faces]
 
 
 def test_faces_to_name_lists_an_unnamed_group_with_its_crops_count_and_link(client):
@@ -88,10 +93,10 @@ def test_faces_to_name_lists_an_unnamed_group_with_its_crops_count_and_link(clie
 
     body = client.get("/people").text
 
-    assert "Faces to name" in body
+    assert "Faces to name" in visible_text(body)
     assert _group_link(body, group) is not None
-    assert all(f'src="/faces/crop/{face}"' in body for face in faces)
-    assert "2 faces" in body
+    assert all(_crops(body, faces))
+    assert "2 faces" in visible_text(body)
 
 
 def test_a_group_in_faces_to_name_shows_at_most_four_crops(client):
@@ -100,8 +105,8 @@ def test_a_group_in_faces_to_name_shows_at_most_four_crops(client):
     body = client.get("/people").text
 
     assert _group_link(body, group) is not None
-    assert sum(f'src="/faces/crop/{face}"' in body for face in faces) == 4
-    assert "6 faces" in body
+    assert sum(_crops(body, faces)) == 4
+    assert "6 faces" in visible_text(body)
 
 
 def test_the_minimum_face_count_of_faces_to_name_comes_from_the_settings(settings):
@@ -134,9 +139,9 @@ def test_the_group_leaf_shows_its_faces_and_the_owners_people(client):
     response = client.get(f"/faces/{group}")
 
     assert response.status_code == 200
-    assert all(f'src="/faces/crop/{face}"' in response.text for face in faces)
-    assert "Bob" in response.text
-    assert "Faces to name" in response.text
+    assert all(_crops(response.text, faces))
+    assert "Bob" in visible_text(response.text)
+    assert "Faces to name" in visible_text(response.text)
 
 
 def test_attaching_a_group_to_a_person_takes_it_out_of_faces_to_name(client):
@@ -235,14 +240,14 @@ def test_the_faces_tab_of_a_person_lists_their_groups_in_place(client):
 
     body = client.get(f"/people/{ann}").text
 
-    assert all(f'src="/faces/crop/{face}"' in body for face in faces)
-    assert "Remove from this person" in body
+    assert all(_crops(body, faces))
+    assert "Remove from this person" in visible_text(body)
     assert _group_link(body, group) is None
 
 
 def test_the_faces_tab_of_a_person_with_no_group_says_so(client):
     ann = add_person(_conn(client), name="Ann")
-    assert "No faces yet." in client.get(f"/people/{ann}").text
+    assert "No faces yet." in visible_text(client.get(f"/people/{ann}").text)
 
 
 def test_removing_a_group_from_a_person_returns_it_to_faces_to_name(client):
@@ -259,22 +264,7 @@ def test_removing_a_group_from_a_person_returns_it_to_faces_to_name(client):
 def test_the_grid_opens_a_group_with_a_plain_link(client):
     group, _ = _group(client, 2)
     link = _group_link(client.get("/people").text, group)
-    assert link is not None and "hx-" not in link
-
-
-def test_the_group_leaf_closes_back_to_the_grid_and_never_pushes_history(client):
-    group, _ = _group(client, 2)
-
-    page = client.get(f"/faces/{group}").text
-    script = client.get("/static/faces.js")
-
-    assert "/static/faces.js" in page
-    assert script.status_code == 200
-    assert "history.back()" in script.text
-    assert re.search(r"""location\.replace\(\s*["'`]/people["'`]\s*\)""", script.text)
-    assert "data-from-grid" in page + script.text
-    assert "pushState" not in page + script.text
-    assert "location.assign" not in page + script.text
+    assert link is not None and not [name for name in link.attrs if name.startswith("hx-")]
 
 
 def test_the_crop_of_a_face_is_a_jpeg_cut_from_the_detail_thumbnail(client):

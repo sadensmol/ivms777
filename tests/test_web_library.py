@@ -5,6 +5,7 @@ from ingest.receive import receive
 from ingest.worker import drain, thumbnail_handler
 from tests.factories import add_upload
 from tests.fixtures import jpeg_bytes, sha
+from tests.pages import Page, visible_text
 from web.app import create_app
 
 
@@ -25,6 +26,12 @@ def client(settings):
         yield test_client
 
 
+def _tiles(html: str) -> list[str]:
+    """The photo thumbnails the grid shows, in order."""
+    return [img.attrs["src"] for img in Page(html).find_all("img")
+            if img.attrs.get("src", "").startswith("/thumb/")]
+
+
 def test_root_redirects_to_library(client):
     response = client.get("/", follow_redirects=False)
     assert response.status_code in (302, 307)
@@ -34,19 +41,19 @@ def test_root_redirects_to_library(client):
 def test_library_page_renders_a_tile_per_photo(client):
     response = client.get("/library")
     assert response.status_code == 200
-    assert response.text.count('class="tile"') == 3
+    assert len(_tiles(response.text)) == 3
 
 
 def test_grid_page_returns_a_fragment_not_a_full_document(client):
     response = client.get("/library/page?offset=0")
     assert response.status_code == 200
-    assert "<html" not in response.text
-    assert 'class="tile"' in response.text
+    assert not Page(response.text).find_all("html")
+    assert _tiles(response.text)
 
 
 def test_grid_page_respects_offset(client):
     response = client.get("/library/page?offset=3")
-    assert 'class="tile"' not in response.text
+    assert _tiles(response.text) == []
 
 
 def test_thumbnail_is_served_as_jpeg(client):
@@ -76,5 +83,5 @@ def test_a_photo_from_several_paths_shows_a_badge_and_one_tile(client):
 
     response = client.get("/library")
     # 3 originals + 1 new distinct photo = 4 tiles, and the new one wears ×2.
-    assert response.text.count('class="tile"') == 4
-    assert "×2" in response.text
+    assert len(_tiles(response.text)) == 4
+    assert "×2" in visible_text(response.text)

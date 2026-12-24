@@ -4,11 +4,11 @@ Fakes only: a fake `tts_model`, pickle in place of `torch.save` / `torch.load`, 
 fake `voxcpm` module. Nothing here imports torch or loads a model.
 """
 
-import ast
 import hashlib
 import json
 import os
 import pickle
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -393,27 +393,12 @@ def test_the_target_language_changes_nothing():
     assert russian_tts.calls == plain_tts.calls
 
 
-def _top_level_imports(node) -> list[str]:
-    """Modules imported at import time — everything outside a function body."""
-    names: list[str] = []
-    for child_node in ast.iter_child_nodes(node):
-        if isinstance(child_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if isinstance(child_node, ast.Import):
-            names += [alias.name for alias in child_node.names]
-        elif isinstance(child_node, ast.ImportFrom):
-            names.append(child_node.module or "")
-        else:
-            names += _top_level_imports(child_node)
-    return names
-
-
 def test_the_module_imports_no_torch_or_voxcpm_at_module_scope():
-    tree = ast.parse(Path(voxcpm_voice.__file__).read_text())
-    roots = {name.split(".")[0] for name in _top_level_imports(tree)}
-    assert not roots & {"torch", "torchaudio", "voxcpm", "huggingface_hub", "transformers"}
-
-
+    heavy = {'torch', 'torchaudio', 'voxcpm', 'huggingface_hub', 'transformers'}
+    code = f"import sys; import audio.voxcpm_voice; print(sorted({heavy!r} & set(sys.modules)))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         check=True, cwd=Path(voxcpm_voice.__file__).parents[1])
+    assert out.stdout.strip() == "[]"
 LORA = json.dumps({"enable_lm": True, "enable_dit": True, "enable_proj": False,
                    "r": 8, "alpha": 16, "dropout": 0.0,
                    "target_modules_lm": ["q_proj", "v_proj", "k_proj", "o_proj"],

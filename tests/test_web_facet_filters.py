@@ -5,6 +5,7 @@ from ingest.receive import receive
 from ingest.worker import drain, thumbnail_handler
 from tests.factories import add_upload
 from tests.fixtures import jpeg_bytes_with_exif, sha
+from tests.pages import Page, thumb_ids, visible_text
 from web.app import create_app
 
 
@@ -30,27 +31,27 @@ def client(settings):
 
 
 def test_unfiltered_library_shows_both(client):
-    assert client.get("/library").text.count('class="tile"') == 2
+    assert len(thumb_ids(client.get("/library").text)) == 2
 
 
 def test_categorical_facet_filter_narrows_the_grid(client):
     response = client.get("/library?f_camera_model=iPhone")
-    assert response.text.count('class="tile"') == 1
+    assert len(thumb_ids(response.text)) == 1
 
 
 def test_time_of_day_filter_works(client):
-    assert client.get("/library?f_time_of_day=morning").text.count('class="tile"') == 1
+    assert len(thumb_ids(client.get("/library?f_time_of_day=morning").text)) == 1
 
 
 def test_numeric_year_range_filter_works(client):
-    assert client.get("/library?n_year=2025:").text.count('class="tile"') == 1
+    assert len(thumb_ids(client.get("/library?n_year=2025:").text)) == 1
 
 
 def test_sidebar_lists_facet_values_with_counts(client):
-    body = client.get("/library").text
-    assert "X-T5" in body
-    assert "iPhone" in body
-    assert "Camera" in body
+    text = visible_text(client.get("/library").text)
+    assert "X-T5" in text
+    assert "iPhone" in text
+    assert "Camera" in text
 
 
 def test_sort_by_facet_changes_order(client):
@@ -58,14 +59,16 @@ def test_sort_by_facet_changes_order(client):
     descending = client.get("/library?sort=year_desc").text
     # The 2024 photo is the iPhone shot; the 2025 photo is the X-T5 shot. Sorting
     # by year flips which thumbnail comes first — assert on the thumb ids.
-    first_ascending = ascending.split('src="/thumb/')[1].split('"')[0]
-    first_descending = descending.split('src="/thumb/')[1].split('"')[0]
-    assert first_ascending != first_descending
+    assert thumb_ids(ascending)[0] != thumb_ids(descending)[0]
 
 
 def test_filters_survive_into_the_infinite_scroll_link(client):
-    body = client.get("/library?f_camera_model=X-T5").text
-    assert "f_camera_model=X-T5" in body or 'class="tile"' in body
+    client.app.state.context.settings.page_size = 1
+    page = Page(client.get("/library?f_camera_model=iPhone&sort=year_asc").text)
+    more = [e.attrs["hx-get"] for e in page.elements
+            if e.attrs.get("hx-get", "").startswith("/library/page")]
+    assert len(more) == 1
+    assert "f_camera_model=iPhone" in more[0]
 
 
 def test_place_filter_narrows_by_city(client):
@@ -79,16 +82,19 @@ def test_place_filter_narrows_by_city(client):
               gps_lat=50.4501, gps_lon=30.5234)  # Kyiv
     backfill_place_facets(conn)
 
-    body = client.get("/library").text
-    assert "Place" in body and "Rome" in body           # sidebar place group
-    assert client.get("/library?f_place_city=Rome").text.count('class="tile"') == 1
+    text = visible_text(client.get("/library").text)
+    assert "Place" in text and "Rome" in text           # sidebar place group
+    assert len(thumb_ids(client.get("/library?f_place_city=Rome").text)) == 1
 
 
 def test_filters_apply_in_place_without_reloading_the_sidebar(client):
-    body = client.get("/library").text
+    page = Page(client.get("/library").text)
     # the filter form swaps only #grid via htmx, so the sidebar (and its scroll)
     # is never re-rendered on a filter change; a clear-all resets everything.
-    assert 'id="grid"' in body
-    assert 'hx-target="#grid"' in body
-    assert 'hx-select="#grid"' in body
-    assert "Clear all" in body
+    assert len(page.find_all(id="grid")) == 1
+    filters = [f for f in page.find_all("form") if f.attrs.get("hx-get") == "/library"]
+    assert len(filters) == 1
+    assert filters[0].attrs.get("hx-target") == "#grid"
+    assert filters[0].attrs.get("hx-select") == "#grid"
+    clear = [a for a in page.find_all("a") if a.text.startswith("Clear all")]
+    assert clear and clear[0].attrs.get("href") == "/library"

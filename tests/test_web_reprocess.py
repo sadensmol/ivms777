@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from ingest.jobs import stage_counts
 from tests.factories import add_photo
+from tests.pages import Page, forms, visible_text
 from web.app import create_app
 
 
@@ -19,17 +20,20 @@ def client(settings):
 
 def test_upload_offers_a_reprocess_button_per_stage(client):
     body = client.get("/upload").text
+    reprocess = [f for f in forms(body) if f.action == "/reprocess"]
     # Every stage gets its own single-stage reprocess (from == to), so re-tagging
     # never rebuilds thumbnails and re-embedding never re-captions.
+    stages = {(f.hidden.get("from_stage"), f.hidden.get("to_stage")) for f in reprocess}
     for stage in ("thumbnail", "embed", "taxonomy", "caption"):
-        assert f'name="from_stage" value="{stage}"' in body
-        assert f'name="to_stage" value="{stage}"' in body
+        assert (stage, stage) in stages
     # The caption button confirms first — it alone re-runs the slow vision model.
     # The confirm never quotes a duration in minutes/hours (all UI time is seconds).
-    assert "danger js-confirm" in body
-    assert 'data-confirm="Re-caption EVERY photo' in body
-    assert "runs the captioner over the whole library" in body
-    assert "hours" not in body
+    questions = [b.attrs["data-confirm"] for b in Page(body).find_all("button")
+                 if "data-confirm" in b.attrs]
+    recaption = [q for q in questions if q.startswith("Re-caption EVERY photo")]
+    assert len(recaption) == 1
+    assert "runs the captioner over the whole library" in recaption[0]
+    assert "hours" not in visible_text(body) and "hours" not in recaption[0]
 
 
 def test_reprocess_all_rebuilds_up_to_taxonomy_but_not_captions(client):

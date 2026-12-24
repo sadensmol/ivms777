@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from albums.memory_store import Memory, replace_memories
 from config import Settings
 from tests.factories import add_photo
+from tests.pages import visible_text
 from web.app import create_app
 
 PASSWORD = "pass8chr"
@@ -77,8 +78,8 @@ def test_every_account_waiting_for_memories_gets_its_build_in_turn(app, accounts
         ben.post("/organize/memories/rebuild")
         cleo.post("/organize/memories/rebuild")
 
-        ben_sees = ben.get("/organize/memories/progress").text
-        cleo_sees = cleo.get("/organize/memories/progress").text
+        ben_sees = visible_text(ben.get("/organize/memories/progress").text)
+        cleo_sees = visible_text(cleo.get("/organize/memories/progress").text)
     finally:
         held.release.set()
         _join_all(app, "memories_build_thread")
@@ -133,8 +134,8 @@ def test_a_waiting_film_of_another_account_keeps_its_turn_when_the_running_accou
         ben.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"})
         anna.post(f"/feed/{MEMORY}/prepare", data={"lang": "ru"})
 
-        ben_sees = ben.get(f"/feed/{MEMORY}/prepare/progress?lang=en").text
-        anna_sees = anna.get(f"/feed/{MEMORY}/prepare/progress?lang=ru").text
+        ben_sees = visible_text(ben.get(f"/feed/{MEMORY}/prepare/progress?lang=en").text)
+        anna_sees = visible_text(anna.get(f"/feed/{MEMORY}/prepare/progress?lang=ru").text)
     finally:
         films.release.set()
         _join_all(app, "feed_build_thread")

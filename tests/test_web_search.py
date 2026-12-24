@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from embedding.fakes import FakeEmbedder
 from embedding.store import write_vector
 from tests.factories import add_photo
+from tests.pages import Page, thumb_ids
 from web.app import create_app
 
 
@@ -20,13 +21,12 @@ def client(settings):
 
 
 def test_search_box_is_on_the_library_page(client):
-    assert 'name="q"' in client.get("/library").text
+    assert Page(client.get("/library").text).find_all("input", name="q")
 
 
 def test_search_returns_the_matching_photo_first(client):
-    body = client.get("/library?q=beach").text
-    assert "/thumb/1" in body
-    assert body.index("/thumb/1") < body.index("/thumb/2")
+    shown = thumb_ids(client.get("/library?q=beach").text)
+    assert shown[0] == 1
 
 
 def test_keyword_match_surfaces_via_fusion(client):
@@ -37,20 +37,23 @@ def test_keyword_match_surfaces_via_fusion(client):
     conn.execute(
         "INSERT INTO photo_fts(rowid, caption, tags_text) VALUES (?, 'Zermatt ski trip', '')", (pid,)
     )
-    assert f"/thumb/{pid}" in client.get("/library?q=Zermatt").text
+    assert pid in thumb_ids(client.get("/library?q=Zermatt").text)
 
 
 def test_duplicates_toggle_is_offered(client):
-    assert "dupes=1" in client.get("/library").text
+    page = Page(client.get("/library").text)
+    toggles = [e for e in page.elements
+               if "dupes=1" in e.attrs.get("href", "") or e.attrs.get("name") == "dupes"]
+    assert toggles
 
 
 def test_duplicates_filter_shows_only_multi_source_photos(client):
     conn = client.app.state.context.conn
     dup = add_photo(conn, content_hash="dd" * 32, thumb_key="dd.jpg",
                     sources=("Pictures/a.jpg", "Backup/a.jpg"))
-    body = client.get("/library?dupes=1").text
-    assert f"/thumb/{dup}" in body
-    assert "/thumb/1" not in body  # the beach photo has a single source
+    shown = thumb_ids(client.get("/library?dupes=1").text)
+    assert dup in shown
+    assert 1 not in shown  # the beach photo has a single source
 
 
 def test_facet_filter_narrows_search_results(client):
@@ -66,6 +69,6 @@ def test_facet_filter_narrows_search_results(client):
     )
     # planned=1 skips the planner redirect (§9.1), which would otherwise rebuild
     # the param set from a planner spec and drop the explicit f_camera_model.
-    body = client.get("/library?q=beach&f_camera_model=X-T5&planned=1").text
-    assert f"/thumb/{matching}" in body
-    assert "/thumb/1" not in body  # photo 1 also matches "beach" but has no camera_model
+    shown = thumb_ids(client.get("/library?q=beach&f_camera_model=X-T5&planned=1").text)
+    assert matching in shown
+    assert 1 not in shown  # photo 1 also matches "beach" but has no camera_model

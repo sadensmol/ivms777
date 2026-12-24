@@ -28,3 +28,9 @@ serves links while the main app, the worker and the models service are all down.
 ## Memory language
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
+
+## Test suite
+
+- Keep tests and helpers with their feature, not in ticket-specific or QA-round files or folders; use tables for variations of one rule.
+- Assert meaningful behavior, not raw HTML strings or project source/configuration/documentation structure; enforce required static architecture rules through lint.
+- Never remove the last automated protection for access boundaries, input validation, money/state integrity, or staging/production regressions.

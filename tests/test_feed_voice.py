@@ -4,7 +4,6 @@ Every name asserted here was verified to load and produce audio before it was wi
 narration is mandatory, so an unknown speaker fails the film rather than degrading it.
 """
 
-import pathlib
 
 import pytest
 
@@ -79,16 +78,6 @@ def test_a_forced_energy_picks_the_register_over_the_tags():
               for lang in ("ru", "en")}
     assert pick_speaker("ru", GRIEF, energy=mood.HIGH) in bright["ru"]
     assert pick_speaker("en", GRIEF, energy=mood.HIGH) in bright["en"]
-
-
-def test_the_speaker_table_comes_from_the_catalog():
-    # No list of names lives in `feed/voice.py`: a voice added to the catalog is
-    # castable the moment it is declared (CLAUDE.md § "A model's own metadata").
-    import feed.voice as module
-
-    source = pathlib.Path(module.__file__).read_text()
-    for name in ("aidar", "xenia", "am_michael", "af_bella"):
-        assert name not in source, f"{name} is hardcoded in voice.py"
 
 
 def test_a_cast_is_checked_against_the_catalog():
