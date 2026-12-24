@@ -425,7 +425,7 @@ def _candidates(conn: sqlite3.Connection, owner_id: int) -> list[tuple[_Candidat
     for row in conn.execute(
         "SELECT id, shot_at, embedding_model FROM photos"
         " WHERE owner_id = ? AND embedding_model IS NOT NULL AND shot_at IS NOT NULL"
-        " AND thumb_key IS NOT NULL AND duplicate_of IS NULL"
+        " AND thumb_key IS NOT NULL AND duplicate_of IS NULL AND media_type = 'image'"
         " AND (stack_choice IS NULL OR stack_choice <> 'removed')"
         " ORDER BY id",
         (owner_id,),

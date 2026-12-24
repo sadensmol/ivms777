@@ -1,8 +1,12 @@
+import os
 import shutil
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
 from storage.base import StorageStat
+
+COPY_CHUNK_BYTES = 1024 * 1024
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff"})
 
@@ -33,6 +37,20 @@ class LocalStorage:
         target = self._resolve(key)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+
+    def write_file(self, key: str, source: Path) -> None:
+        """Copy a file in under `key` in bounded chunks. The copy lands under a hidden
+        temporary name and is renamed into place, so a reader never sees half a file."""
+        target = self._resolve(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=".part-", dir=target.parent)
+        try:
+            with os.fdopen(handle, "wb") as out, source.open("rb") as data:
+                shutil.copyfileobj(data, out, COPY_CHUNK_BYTES)
+            os.replace(temporary, target)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
 
     def delete(self, key: str) -> None:
         """Remove a stored object. A no-op if it is already gone, so a partial

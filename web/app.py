@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -136,11 +137,13 @@ from ingest.folders import (
 )
 from ingest.jobs import (
     STAGES,
+    cancel_unfinished,
     format_speed,
     owner_stage_counts,
     owner_stage_speed,
     reprocess,
     reprocess_one,
+    resume_clip,
 )
 from ingest.people import get_person, people_in_photos, person_photos
 from ingest.pipeline import drain_pass
@@ -220,9 +223,11 @@ VOCAB_PATH = Path(__file__).resolve().parent.parent / "vocab.yaml"
 
 # Columns every grid row needs: identity, the caption and camera/date shown in
 # the hover popup, whether it is embedded (AI status), the redundant-copy count
-# behind the ×N badge, and the hidden near-duplicates behind the ⧉ N badge (§6.1).
+# behind the ×N badge, the hidden near-duplicates behind the ⧉ N badge (§6.1), and a
+# clip's media type and length behind its duration badge (§13).
 SELECT_COLS = (
     "SELECT p.id, p.caption, p.shot_at, p.camera, p.embedding_model,"
+    " p.media_type, p.duration_seconds,"
     " (SELECT count(*) - 1 FROM photo_sources s WHERE s.photo_id = p.id) AS dupe_count,"
     " (SELECT count(*) FROM photos d WHERE d.duplicate_of = p.id) AS near_dupe_count"
     " FROM photos p"
@@ -531,7 +536,7 @@ def create_app(settings: Settings) -> FastAPI:
         """
         if not context().settings.inline_drain:
             return
-        drain_pass(context(), vocab)
+        drain_pass(context(), vocab, prepare_videos=False)
 
     register_accounts_api(app, context, templates)
     register_upload_api(app, context, drain_now)
@@ -2621,8 +2626,51 @@ def create_app(settings: Settings) -> FastAPI:
                 "map_leaf": bool(ctx_param and ctx_param.startswith("map:")),
                 "map_return": urlencode(map_return),
                 "duplicates": _duplicates_view(ctx, photo_id),
+                "clip_busy": photo["media_type"] == "video" and ctx.conn.execute(
+                    "SELECT 1 FROM jobs WHERE photo_id = ? AND status IN ('pending', 'running')"
+                    " LIMIT 1", (photo_id,),
+                ).fetchone() is not None,
+                "clip_stopped": photo["media_type"] == "video" and _clip_stopped(ctx, photo_id),
             },
         )
+
+    def _owned_clip(ctx: AppContext, photo_id: int) -> sqlite3.Row:
+        row = ctx.conn.execute(
+            "SELECT id, playback_key FROM photos"
+            " WHERE id = ? AND owner_id = ? AND media_type = 'video'",
+            (photo_id, current_owner()),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404)
+        return row
+
+    @app.get("/photo/{photo_id}/file")
+    def photo_clip_file(photo_id: int) -> Response:
+        # A clip's prepared browser copy, with byte ranges for seeking (§13). Only that
+        # copy is ever served: never the original and never a key from the request.
+        ctx = context()
+        clip = _owned_clip(ctx, photo_id)
+        path = ctx.derived.local_path(clip["playback_key"]) if clip["playback_key"] else None
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="video/mp4")
+
+    @app.post("/photo/{photo_id}/processing/cancel")
+    def cancel_clip_processing(photo_id: int) -> RedirectResponse:
+        # Cancel a clip's unfinished stages (§8). The original stays; a reprocess resumes.
+        ctx = context()
+        _owned_clip(ctx, photo_id)
+        cancel_unfinished(ctx.conn, photo_id)
+        return RedirectResponse("/upload", status_code=303)
+
+    @app.post("/photo/{photo_id}/processing/resume")
+    def resume_clip_processing(photo_id: int) -> RedirectResponse:
+        # Resume one cancelled or failed clip (§8): it is prepared again and every later
+        # stage follows. Only this clip, never the account's other clips.
+        ctx = context()
+        _owned_clip(ctx, photo_id)
+        resume_clip(ctx.conn, photo_id)
+        return RedirectResponse("/upload", status_code=303)
 
     def _duplicates_view(ctx: AppContext, photo_id: int) -> list[dict]:
         # The near-duplicate group of this photo for its Duplicates section (§6.1, §13):
@@ -2729,6 +2777,49 @@ def create_app(settings: Settings) -> FastAPI:
              "map_return": urlencode(map_return)},
         )
 
+    def _clip_stopped(ctx: AppContext, photo_id: int) -> bool:
+        # A clip whose work stopped (cancelled, or failed for good) and that nothing
+        # is processing now: the place to offer its resume (§8).
+        return ctx.conn.execute(
+            "SELECT 1 FROM jobs j WHERE j.photo_id = ? AND j.status IN ('cancelled', 'failed')"
+            " AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.photo_id = j.photo_id"
+            "                 AND b.status IN ('pending', 'running')) LIMIT 1",
+            (photo_id,),
+        ).fetchone() is not None
+
+    def _stopped_clips(ctx: AppContext, owner_id: int) -> list[dict]:
+        rows = ctx.conn.execute(
+            "SELECT p.id,"
+            " (SELECT s.rel_path FROM photo_sources s WHERE s.photo_id = p.id"
+            "  ORDER BY s.id LIMIT 1) AS path"
+            " FROM photos p WHERE p.owner_id = ? AND p.media_type = 'video'"
+            " AND EXISTS (SELECT 1 FROM jobs j WHERE j.photo_id = p.id"
+            "             AND j.status IN ('cancelled', 'failed'))"
+            " AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.photo_id = p.id"
+            "                 AND b.status IN ('pending', 'running'))"
+            " ORDER BY p.id LIMIT 20",
+            (owner_id,),
+        )
+        return [{"id": row["id"], "path": row["path"]} for row in rows]
+
+    def _clips_in_progress(ctx: AppContext, owner_id: int) -> list[dict]:
+        current: dict[int, dict] = {}
+        for row in ctx.conn.execute(
+            "SELECT p.id, j.stage, j.status, j.progress,"
+            " (SELECT s.rel_path FROM photo_sources s WHERE s.photo_id = p.id"
+            "  ORDER BY s.id LIMIT 1) AS path"
+            " FROM photos p JOIN jobs j ON j.photo_id = p.id"
+            " WHERE p.owner_id = ? AND p.media_type = 'video'"
+            " AND j.status IN ('pending', 'running') ORDER BY p.id",
+            (owner_id,),
+        ):
+            rank = (row["status"] != "running", STAGES.index(row["stage"]))
+            held = current.get(row["id"])
+            if held is None or rank < held["rank"]:
+                current[row["id"]] = {"id": row["id"], "stage": row["stage"], "path": row["path"],
+                                      "progress": row["progress"], "rank": rank}
+        return list(current.values())[:20]
+
     def progress_payload() -> dict:
         ctx = context()
         failures = list(
@@ -2765,6 +2856,10 @@ def create_app(settings: Settings) -> FastAPI:
             "folders": list_folders(ctx.conn, current_owner()),
             # The near-duplicate stacking job line (§6.3), under the stage progress.
             "stack_job": job_status(ctx.conn, current_owner()),
+            # Each clip still being processed: its current stage, how far, and Cancel (§8).
+            "clips": _clips_in_progress(ctx, current_owner()),
+            # Each clip whose processing stopped (cancelled or failed), with Resume (§8).
+            "stopped_clips": _stopped_clips(ctx, current_owner()),
         }
 
     def _memory_card_html(question: str) -> str | None:

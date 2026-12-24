@@ -409,6 +409,7 @@ def _run_tool(
             r["id"] for r in conn.execute(
                 "SELECT p2.id FROM photos p1 JOIN photos p2 ON p2.owner_id = p1.owner_id"
                 " WHERE p1.id = ? AND p2.id != p1.id AND p2.shot_at IS NOT NULL"
+                " AND p2.media_type = 'image'"
                 " AND abs(julianday(p2.shot_at) - julianday(p1.shot_at)) < 0.25"
                 " ORDER BY p2.shot_at LIMIT 5",
                 (photo_id,),

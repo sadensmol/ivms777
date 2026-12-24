@@ -102,7 +102,7 @@ def test_folder_input_takes_a_whole_folder_without_a_type_filter(client):
 
 
 def test_a_folder_whose_subfolder_holds_only_a_video_says_no_photos_were_found():
-    [state] = _pick([["Root/A/clip.mov"]])
+    [state] = _pick([["Root/A/clip.avi"]])
 
     assert state == {"status": NO_PHOTOS.format(count=0), "upload": False, "clear": False}
 
@@ -113,8 +113,8 @@ def test_non_photo_files_at_every_depth_are_skipped_and_reported():
             [
                 "Root/A/notes.txt",
                 "Root/A/B/sidecar.xmp",
-                "Root/A/B/C/movie.MP4",
-                "Root/A/B/C/clip.mov",
+                "Root/A/B/C/movie.MKV",
+                "Root/A/B/C/clip.avi",
             ]
         ]
     )
@@ -136,13 +136,13 @@ def test_a_pick_with_no_files_after_a_selection_keeps_upload_on():
 
 
 def test_the_russian_page_says_no_photos_were_found_in_russian():
-    [state] = _pick([["Root/A/clip.mov"]], language="ru")
+    [state] = _pick([["Root/A/clip.avi"]], language="ru")
 
     assert state["status"] == NO_PHOTOS_RU.format(count=0)
 
 
 def test_a_pick_of_only_a_video_of_an_added_folder_is_not_reported_as_already_added():
-    first, second = _pick([["Root/A/x.jpg", "Root/A/B/C/y.cr2"], ["Root/A/clip.mov"]])
+    first, second = _pick([["Root/A/x.jpg", "Root/A/B/C/y.cr2"], ["Root/A/clip.avi"]])
 
     assert first["upload"] is True
     assert second == {"status": NO_PHOTOS.format(count=2), "upload": True, "clear": True}

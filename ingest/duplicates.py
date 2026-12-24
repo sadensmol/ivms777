@@ -76,7 +76,8 @@ def backfill_phashes(conn: sqlite3.Connection, derived: Storage, detail_px: int)
     A thumbnail that cannot be read is skipped with a warning and tried again on the
     next pass; it never fails the pass."""
     rows = conn.execute(
-        "SELECT id, content_hash FROM photos WHERE thumb_key IS NOT NULL AND phash IS NULL"
+        "SELECT id, content_hash FROM photos"
+        " WHERE thumb_key IS NOT NULL AND phash IS NULL AND media_type = 'image'"
     ).fetchall()
     hashed = 0
     for row in rows:

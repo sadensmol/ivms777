@@ -19,7 +19,7 @@ from web.app import create_app
 
 STATIC = pathlib.Path(__file__).resolve().parent.parent / "web" / "static"
 NODE_TIMEOUT_S = 30
-NESTED_PICK = ["Root/A/x.jpg", "Root/A/B/C/y.cr2", "Root/A/clip.mov", "Root/notes.txt"]
+NESTED_PICK = ["Root/A/x.jpg", "Root/A/B/C/y.cr2", "Root/A/clip.avi", "Root/notes.txt"]
 NESTED_PHOTOS = ["Root/A/x.jpg", "Root/A/B/C/y.cr2"]
 
 HARNESS = r"""
@@ -139,3 +139,35 @@ def test_photos_from_nested_subfolders_keep_their_full_path_and_count_under_the_
         r'<span class="folder-name">([^<]*)</span>\s*<span class="muted">([^<]*)</span>', page
     )
     assert folders == [("Root", "2 photos")]
+
+
+def test_a_pick_selects_supported_clips_beside_photos():
+    [state] = _pick([["Trip/beach.jpg", "Trip/clip.mp4", "Trip/notes.txt"]])
+
+    assert state["upload"] is True
+    assert state["selected"] == ["Trip/beach.jpg", "Trip/clip.mp4"]
+
+
+def test_a_pick_selects_uppercase_clip_suffixes_at_every_depth():
+    [state] = _pick([["Root/A/B/C/movie.MP4", "Root/A/clip.MOV", "Root/x.M4v"]])
+
+    assert state["upload"] is True
+    assert state["selected"] == ["Root/A/B/C/movie.MP4", "Root/A/clip.MOV", "Root/x.M4v"]
+
+
+def test_a_pick_skips_unsupported_clips_and_other_files_beside_a_supported_clip():
+    [state] = _pick(
+        [
+            [
+                "Root/A/clip.mov",
+                "Root/A/old.avi",
+                "Root/A/b.mkv",
+                "Root/A/c.webm",
+                "Root/A/d.3gp",
+                "Root/notes.txt",
+                "Root/A/sidecar.xmp",
+            ]
+        ]
+    )
+
+    assert state["selected"] == ["Root/A/clip.mov"]

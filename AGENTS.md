@@ -29,6 +29,11 @@ serves links while the main app, the worker and the models service are all down.
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
 
+## Uploaded media (TECH-62)
+
+- Uploaded-video indexing uses the existing models gateway and memory budget; app, worker and player never load indexing models.
+- Folder deletion removes uploaded photos, videos and their derived library data through the worker; it never changes source-disk files and retains bytes still used elsewhere.
+
 ## Photo stacks
 
 - Keep near-duplicate stacks as reversible library presentation; never alter source folders or exact-copy identity.

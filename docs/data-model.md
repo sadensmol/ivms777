@@ -7,19 +7,22 @@ references (`§7`, `§9`, …) point into `docs/design.md`.
 ## Schema
 
 ```sql
--- one row per distinct image, keyed by its bytes
+-- one row per distinct image or camera clip, keyed by its bytes
 photos (
   id              INTEGER PRIMARY KEY,
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,      -- sha256 of file bytes; the identity
   storage_key     TEXT NOT NULL,      -- where the original lives in Storage
+  media_type      TEXT NOT NULL DEFAULT 'image', -- 'image' | 'video' (design §3.2b)
+  duration_seconds REAL,              -- a clip's length; NULL for a photo
+  playback_key    TEXT,               -- a clip's browser copy in derived storage (design §8)
   phash           TEXT,               -- 64-bit DCT perceptual hash, 16 hex (design §6.1)
   duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL,
                                       -- the main photo of its near-duplicate group; NULL = main or alone
   bytes           INTEGER,
   width           INTEGER,
   height          INTEGER,
-  shot_at         TEXT,               -- EXIF DateTimeOriginal, ISO-8601
+  shot_at         TEXT,               -- EXIF DateTimeOriginal, or a clip's capture tag; ISO-8601
   camera          TEXT,
   lens            TEXT,
   gps_lat         REAL,
@@ -82,6 +85,24 @@ CREATE VIRTUAL TABLE photo_vec USING vec0(
   embedding float[1152]
 );
 
+-- a clip's sampled frames (design §8); sample 0 is its poster
+video_frames (
+  id            INTEGER PRIMARY KEY,
+  photo_id      INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  sample_index  INTEGER NOT NULL,     -- 0..11, in time order
+  at_seconds    REAL NOT NULL,        -- the midpoint of the sample's span
+  storage_key   TEXT NOT NULL,        -- video/<hash>/frame-v1-<index>.jpg in derived storage
+  caption       TEXT,                 -- the frame's /caption answer
+  caption_model TEXT,
+  UNIQUE(photo_id, sample_index)
+);
+
+-- one vector per sampled frame; rowid joins to video_frames.id. Same width as
+-- photo_vec and rebuilt with it. No foreign key: a delete clears it explicitly.
+CREATE VIRTUAL TABLE video_frame_vec USING vec0(
+  embedding float[1152]
+);
+
 tags (
   id        INTEGER PRIMARY KEY,
   dimension TEXT NOT NULL,
@@ -100,10 +121,12 @@ CREATE INDEX photo_tags_tag ON photo_tags(tag_id);
 
 jobs (
   photo_id   INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
-  stage      TEXT NOT NULL,           -- thumbnail | embed | taxonomy | caption | caption_embed | faces
-  status     TEXT NOT NULL,           -- pending | running | done | failed
+  stage      TEXT NOT NULL,           -- video_prepare | thumbnail | embed | taxonomy | caption | caption_embed | faces
+  status     TEXT NOT NULL,           -- pending | running | done | failed | cancelled
   attempts   INTEGER NOT NULL DEFAULT 0,
   error      TEXT,
+  progress   REAL NOT NULL DEFAULT 0, -- 0..1 of a long stage (design §8)
+  cancel_requested INTEGER NOT NULL DEFAULT 0, -- the owner cancelled it (design §8)
   updated_at TEXT NOT NULL,
   PRIMARY KEY (photo_id, stage)
 );
@@ -572,10 +595,14 @@ CREATE INDEX videos_by_film ON videos(owner_id, group_id, language);
 `videos` is a new table and needs no schema version: the schema script creates it on the
 next start (`CREATE TABLE IF NOT EXISTS`).
 
-The schema version is 17. `accounts.tokens_granted` and `tokens_spent` (design §3.2)
+The schema version is 18. `accounts.tokens_granted` and `tokens_spent` (design §3.2)
 are added columns: every start adds them to an older database with 0, so an account from
 before tokens has the full free allowance, and they need no version step. `share_links` and `share_link_photos` (design §3.2) are new
 tables created by the schema script on every start, so they need no version step.
+Version 18 adds uploaded clips: the `photos` columns `media_type` (default `image`),
+`duration_seconds` and `playback_key`, the `jobs` columns `progress` and
+`cancel_requested`, and the new `video_frames` and `video_frame_vec` tables. Every step
+is additive: existing rows stay photos and no table is rebuilt.
 Version 17 adds accounts: it moves the model choices (`model_slot.*` in `app_settings`)
 from owner 1 to the app scope. Version 15 adds `face_groups` and `faces` and changes no
 existing table. Version 16 adds `people` and `saved_voices.person_id` (an added column,

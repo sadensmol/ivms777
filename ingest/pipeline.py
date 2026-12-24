@@ -4,7 +4,8 @@ app's best-effort inline drain after an upload (`web.app`).
 The pass is split into two groups by dependency, so a failure of the heavy
 backend never blocks the light stage (§8, stages are independent):
 
-1. **GPU/inference-free** — thumbnails, EXIF place facets, folder deletions,
+1. **GPU/inference-free** — thumbnails, then clip preparation for at most a minute
+   of starts per pass (sampled frames and the browser copy, ffmpeg only), EXIF place facets, folder deletions,
    photo removals, saved-voice deletions, perceptual hashes and near-duplicate
    groups (§6.1). These are what make an uploaded photo *appear in the library*
    (the grid shows photos with a `thumb_key`), so they must run even when the
@@ -38,17 +39,22 @@ from ingest.faces import (
 )
 from ingest.facets import backfill_place_facets
 from ingest.folders import process_folder_deletions, process_photo_removals
-from ingest.jobs import stage_counts
+from ingest.jobs import fail_blocked_clip_stages, runnable_count, stage_counts
 from ingest.stacks import params_from, run_stacking, stacking_due
 from ingest.taxonomy import backfill_taxonomy, taxonomy_handler
 from ingest.thumbs import backfill_thumbnails
+from ingest.video import video_prepare_handler
 from ingest.worker import Preempted, drain, thumbnail_handler
 from models.catalog import face_model_for
 
 logger = logging.getLogger("ivms777.pipeline")
 
+# How long one pass keeps starting clip preparations; the clip that runs past it is
+# finished, and the next clip waits for the next pass.
+CLIP_PREPARE_BUDGET_S = 60.0
 
-def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
+
+def drain_pass(context, vocab, should_preempt=lambda: False, *, prepare_videos=True) -> None:
     """Run one drain pass over `context`'s library. Never raises for a backend
     outage: the embedder/inference stages are guarded so the GPU-free thumbnail
     stage always runs (see module docstring).
@@ -57,7 +63,10 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
     conveyor (plan 18): every embed/taxonomy/caption call goes through its
     scheduler over HTTP, so the pipeline itself takes no lease and needs no
     cross-process coordinator. `should_preempt` is retained as a soft cancel hook
-    for the worker; it defaults to no-op."""
+    for the worker; it defaults to no-op.
+
+    `prepare_videos=False` leaves clip preparation for the worker: a request that
+    drains inline must never hold itself open for a transcode (§8)."""
     settings = context.settings
     conn = context.conn
 
@@ -77,12 +86,26 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
         )
     # The saved-voice deletion outbox (D33). Never raises for one row (it logs it).
     process_all_voice_deletions(conn, context.voices)
-    drain(conn, {
+    thumbnails = {
         "thumbnail": thumbnail_handler(
             context.originals, context.derived,
             settings.thumb_grid_px, settings.thumb_detail_px,
         ),
-    })
+    }
+    # Photos get their thumbnails before any clip is prepared, and a pass starts no
+    # further clip once `CLIP_PREPARE_BUDGET_S` is spent: a transcode may take hours,
+    # and it must never hold back the photos, deletions and clips of other accounts
+    # until every clip is done (§8).
+    drain(conn, thumbnails)
+    if prepare_videos:
+        drain(conn, {
+            "video_prepare": video_prepare_handler(
+                context.originals, context.derived, settings.thumb_detail_px,
+            ),
+        }, budget_s=CLIP_PREPARE_BUDGET_S)
+        drain(conn, thumbnails)  # the clip just prepared shows its poster at once
+    # A clip stage whose input failed for good fails too: it never waits forever (§8).
+    fail_blocked_clip_stages(conn)
     backfill_phashes(conn, context.derived, settings.thumb_detail_px)
     # Near-duplicate groups never cross accounts (§6.1): each account is grouped alone.
     rule = DuplicateRule(
@@ -102,13 +125,15 @@ def drain_pass(context, vocab, should_preempt=lambda: False) -> None:
     # Naming a model costs no model: repairing the legacy stamps must happen on a
     # pass that has no embed work left, so it is here and not inside the branch.
     relabel_legacy_embeds(conn, settings.embed_model_key(conn))
-    if stage_counts(conn, "embed")["pending"] or stage_counts(conn, "taxonomy")["pending"]:
+    # A clip that is not prepared yet has nothing to embed or tag: it never makes a pass
+    # build the embedder, whose taxonomy handler embeds the whole vocabulary (§8).
+    if runnable_count(conn, "embed") or runnable_count(conn, "taxonomy"):
         try:
             # `conn` so the stamped `embedding_model` names the model the user
             # actually selected, not the env override / profile default (§4.1).
             embedder, model_name = settings.build_embedder(conn)
             drain(conn, {
-                "embed": embed_handler(context.originals, embedder, model_name),
+                "embed": embed_handler(context.originals, embedder, model_name, context.derived),
                 "taxonomy": taxonomy_handler(context.derived, embedder, vocab),
             }, should_preempt=should_preempt)
         except Preempted:

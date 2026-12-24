@@ -15,10 +15,24 @@
        onclick="location.replace(this.href);return false;">‹</a>{% endif %}
     {# The faces layer (§13) is fetched after first paint by photo-faces.js and replaces
        #photo-faces; its boxes are percentages of this frame, which is the image's size. #}
+    {% if photo['media_type'] == 'video' %}
+      {# A clip plays its prepared browser copy in place, its poster first (§13). #}
+      <div class="photo-frame photo-frame-video">
+        {% if photo['playback_key'] %}
+          <video id="photo-clip" class="photo-full" src="/photo/{{ photo['id'] }}/file"
+                 poster="/thumb/{{ photo['id'] }}?size=detail" controls playsinline
+                 preload="metadata"></video>
+        {% else %}
+          <img class="photo-full" src="/thumb/{{ photo['id'] }}?size=detail" alt="">
+          <p class="hint">{{ t("The video is still being prepared for playback.") }}</p>
+        {% endif %}
+      </div>
+    {% else %}
     <div class="photo-frame" data-photo-id="{{ photo['id'] }}">
       <img class="photo-full" src="/thumb/{{ photo['id'] }}?size=detail" alt="">
       <div id="photo-faces" class="photo-faces"></div>
     </div>
+    {% endif %}
     {% if next_id %}<a class="photo-nav next" href="/photo/{{ next_id }}{{ q }}" title="{{ t("Next (→)") }}"
        onclick="location.replace(this.href);return false;">›</a>{% endif %}
   </div>
@@ -140,6 +154,26 @@
     {% endif %}
     <ul>{% for s in sources %}<li>{{ s['rel_path'] }}</li>{% endfor %}</ul>
 
+    {% if photo['media_type'] == 'video' %}
+      {# Only what the clip's own metadata says: a missing fact stays unknown. #}
+      <h3>{{ t("Video") }}</h3>
+      <table class="exif">
+        {% if photo['duration_seconds'] %}<tr><td>{{ t("Length") }}</td><td>{{ photo['duration_seconds']|clock }}</td></tr>{% endif %}
+        {% if photo['shot_at'] %}<tr><td>{{ t("Recorded") }}</td><td>{{ photo['shot_at'][:16]|replace('T', ' ') }}</td></tr>{% endif %}
+        {% if photo['camera'] %}<tr><td>{{ t("Camera") }}</td><td>{{ photo['camera'] }}</td></tr>{% endif %}
+        {% if photo['width'] and photo['height'] %}<tr><td>{{ t("Size") }}</td><td>{{ photo['width'] }} × {{ photo['height'] }}</td></tr>{% endif %}
+      </table>
+      {% if clip_busy %}
+        <form method="post" action="/photo/{{ photo['id'] }}/processing/cancel">
+          <button type="submit" class="reprocess-btn danger">{{ t("Cancel processing") }}</button>
+        </form>
+      {% elif clip_stopped %}
+        <form method="post" action="/photo/{{ photo['id'] }}/processing/resume">
+          <button type="submit" class="reprocess-btn">{{ t("Resume processing") }}</button>
+        </form>
+      {% endif %}
+    {% endif %}
+
     <h3>{{ t("EXIF") }}</h3>
     <table class="exif">
       {% for f in facets %}
@@ -220,7 +254,12 @@
     var q = "{{ ('?' + ctx_query) if ctx_query else '' }}";
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && window.photoFaces && window.photoFaces.escape()) { return; }
+      // A playing clip is a level of this leaf (§13.1 rule 7): Esc pauses it first.
+      var clip = document.getElementById("photo-clip");
+      if (e.key === "Escape" && clip && !clip.paused) { clip.pause(); return; }
       var tag = e.target && e.target.tagName;
+      // The arrows seek a focused clip instead of paging.
+      if (tag === "VIDEO" && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { return; }
       if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
         if (e.key === "Escape") { ivmsClose(); }
         return;

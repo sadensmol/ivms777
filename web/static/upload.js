@@ -8,10 +8,9 @@ const CONCURRENCY = 4;
 // keep obvious non-photos out of the upload.
 const IMAGE_PATTERN =
   /\.(jpe?g|jpe|jfif|png|gif|bmp|webp|tiff?|heic|heif|hif|avif|jxl|dng|cr2|cr3|nef|nrw|arw|sr2|srf|raf|orf|rw2|pef|raw|3fr|erf|kdc|mos|mrw|x3f|gpr)$/i;
-// Anything moving. Belt-and-braces with the image whitelist above: a folder of
-// photos may still hold clips, and those must never be uploaded.
-const VIDEO_PATTERN =
-  /\.(mp4|mov|m4v|avi|mkv|webm|wmv|flv|mpe?g|mts|m2ts|3gp|3g2|ogv|mxf|insv)$/i;
+// The camera clip containers the library takes (design §3.2b). Other video
+// formats stay out of the upload.
+const CLIP_PATTERN = /\.(mp4|mov|m4v)$/i;
 
 const picker = document.getElementById('picker');
 const startButton = document.getElementById('start');
@@ -43,15 +42,19 @@ function noteFailure(relPath, message) {
   failures.appendChild(item);
 }
 
-function isPhoto(name) {
-  return IMAGE_PATTERN.test(name) && !VIDEO_PATTERN.test(name);
+function isClip(name) {
+  return CLIP_PATTERN.test(name);
+}
+
+function isMedia(name) {
+  return IMAGE_PATTERN.test(name) || isClip(name);
 }
 
 picker.addEventListener('change', () => {
   let photos = 0;
   let added = 0;
   for (const file of picker.files) {
-    if (!isPhoto(file.name)) continue;
+    if (!isMedia(file.name)) continue;
     photos += 1;
     const relPath = file.webkitRelativePath || file.name;
     if (selectedByPath.has(relPath)) continue;
@@ -230,10 +233,18 @@ async function run() {
   let done = 0;
   setProgress(0, total);
 
+  // Clips go one at a time, so several large transfers never compete for the link.
+  let clipTurn = Promise.resolve();
+  function send(pair) {
+    if (!isClip(pair.entry.relPath)) return sendOne(uploadId, pair.entry, pair.hash);
+    clipTurn = clipTurn.then(() => sendOne(uploadId, pair.entry, pair.hash));
+    return clipTurn;
+  }
+
   async function drain() {
     while (queue.length > 0) {
       const pair = queue.shift();
-      await sendOne(uploadId, pair.entry, pair.hash);
+      await send(pair);
       done += 1;
       setProgress(done, total);
       say(t('uploading {done} / {total}', { done, total }));

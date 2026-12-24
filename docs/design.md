@@ -37,8 +37,9 @@ API.
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
 - Cloud model APIs of any kind.
-- Video files from a camera. The only videos the library holds are the ones the app
-  makes from a memory's film (§11.2).
+- Editing or trimming clips, and finding a moment of a clip between its sampled
+  frames: a clip is searched by its sampled moments only (§8). Uploaded clips are
+  never material for a memory's film (§11.1), which uses still photos only.
 
 ## 3. Constraints and targets
 
@@ -444,37 +445,40 @@ exactly its own pages and nothing else of the app.
 
 ### 3.2b Getting photos in — upload
 
-Photos arrive by browser upload, or from `ivms777-sync watch` on the machine that
-holds them (*Watched folders* below). Both use the same three steps. There is no host
-bind mount, no server-side folder picker, and no path the server walks. The server
-never sees your filesystem; it sees the bytes you chose to send.
+Photos and camera clips (MP4, MOV and M4V) arrive by browser upload, or from
+`ivms777-sync watch` on the machine that holds them (*Watched folders* below). Both use
+the same three steps. There is no host bind mount, no server-side folder picker, and no
+path the server walks. The server never sees your filesystem; it sees the bytes you
+chose to send.
 
 The upload screen accepts a whole directory (`<input webkitdirectory>`) or a
 drag-and-drop selection. The directory input has no file-type filter (`accept`):
 a browser's folder dialog may apply such a filter to the chosen folder's own
 files, so a folder that holds only subfolders could not be chosen. The page
-script keeps photos by file name instead and skips videos. Every file under the
+script keeps photos and MP4, MOV and M4V clips by file name instead (in any letter
+case) and skips every other file, other video formats included. Every file under the
 chosen folder counts, in subfolders at any depth, with its full path from that
 folder. A pick that holds no photos says so ("no photos found in the chosen folder
 or its subfolders"), never that the folder was already added. The upload then
 runs in three steps:
 
 1. **Hash locally.** A Web Worker computes each file's SHA-256, one file at a
-   time, off the main thread. WebCrypto has no incremental digest, so a file is
-   read whole — handling them one at a time bounds memory to the largest single
-   photo rather than the size of the selection. Nothing is sent yet.
-   `crypto.subtle` exists only in a *secure context* (HTTPS or `localhost`), but
-   the app is normally reached over plain HTTP on the LAN (`http://<jetson>:8000`)
-   where it is `undefined`; so the worker falls back to a pure-JS SHA-256 there.
-   The fallback digest is byte-identical to the server's `hashlib.sha256`, which
-   step 2's probe and step 3's server-side verification both depend on.
+   time, off the main thread. It reads each file in 2 MB slices and feeds them to
+   an incremental pure-JS SHA-256, so memory stays bounded by one slice even for a
+   clip of several gigabytes. WebCrypto (`crypto.subtle`) has no incremental digest
+   and exists only in a *secure context* (HTTPS or `localhost`), while the app is
+   normally reached over plain HTTP on the LAN (`http://<jetson>:8000`), so the
+   pure-JS digest is used everywhere. It is byte-identical to the server's
+   `hashlib.sha256`, which step 2's probe and step 3's server-side verification
+   both depend on. Nothing is sent yet.
 2. **Ask what is new.** The client POSTs each hash *with the path it came from*
    to `/api/upload/probe`, which answers with the subset whose bytes the server
    has never seen. Paths for content it already holds are recorded on the spot —
    that is what keeps duplicate detection correct when no bytes move.
    Re-uploading a folder you already sent transfers nothing.
 3. **Send the new bytes.** Files upload in bounded concurrent batches with a
-   per-file progress row. The relative path from the selected root travels
+   per-file progress row; clips go one at a time, so two large transfers never
+   compete. The relative path from the selected root travels
    alongside each file and is recorded, because that path is what stage 2 needs
    to find the file again on disk.
 
@@ -529,6 +533,24 @@ Originals are kept. They are written through the `Storage` interface under a
 content-addressed key and are needed for full-resolution viewing and for
 re-processing the library when a better model arrives.
 
+**A clip is received from disk, never from memory.** The app copies the multipart
+body to a temporary file in the data folder in 1 MB chunks, hashes it in chunks,
+and checks with the bundled ffmpeg (`imageio-ffmpeg`) that it holds a decodable
+video stream; a truncated, unreadable or audio-only file, or one that declares more
+than 3 hours or a frame larger than 8K UHD (7680 × 4320 pixels), is refused (415) and leaves
+no item and no stored file. Every ffmpeg call that reads an upload forces the
+QuickTime/MP4 demuxer and the local-file protocol, so a playlist or concat script
+named like a clip never makes ffmpeg open another file or a URL, and sets
+`-max_pixels` to the 8K UHD limit, so decode memory stays bounded. Only then is it copied, in chunks, under its content
+key (`Storage.write_file`, a temporary name renamed into place). Bytes already held
+by any account keep their existing key, whatever the suffix. The row is written in
+one short write transaction, which also finds a copy of the same bytes that arrived
+meanwhile and records this path as another source of it. The clip's duration, size,
+display rotation, capture date (`com.apple.quicktime.creationdate`, else
+`creation_time`) and camera model come from its container; a missing tag stays
+unknown, never the upload time. A clip is a `photos` row with `media_type =
+'video'` (§6): the same account, source, folder and library rules as a photo.
+
 **Why upload rather than a host mount.** A mounted folder is faster and copies
 nothing, but it only works when the app runs on the same machine as the photos.
 That constraint defeats the point of a hosted GPU. Upload costs disk and a first
@@ -558,14 +580,17 @@ folder and its count show without reloading the page.
 **Deleting a folder removes it from the LIBRARY, never from disk.** The source
 folder on the user's machine is a *source* and is never read, moved, or deleted by
 the app (§3.2b) — deletion only removes the library's uploaded copies and their
-derived state. It removes: the folder's `uploads` rows, every photo sourced only
-from that folder, and *all* of each deleted photo's metadata — `photo_vec`,
+derived state. It removes: the folder's `uploads` rows, every photo and clip sourced
+only from that folder, and *all* of each deleted item's metadata — `photo_vec`,
 `caption_vec`, tags, facets, FTS row, jobs, group memberships, faces, thumbnails,
-and the stored original. A photo whose identical bytes still belong to another folder is
+a clip's sampled frames with their `video_frame_vec` rows and its browser copy, and
+the stored original. A photo whose identical bytes still belong to another folder is
 kept with its faces; only that folder's `photo_sources` path is dropped. The stored
 original and thumbnails are named by content and shared between accounts (§3.2), so
 a deleted photo's files are removed only when no photo of ANY account still has the
-same bytes. The worker drains the outboxes of every account. A face group
+same bytes. The worker removes the items before the folder's `uploads` rows, so a
+cleanup that stops halfway still finds every affected item on the next pass from
+the outbox row it keeps. The worker drains the outboxes of every account. A face group
 (§6) left with no face after the cascade is deleted in the same drain.
 
 A memory (§11) whose photos all lived in the deleted folder is left with no
@@ -935,11 +960,11 @@ flowchart TB
 
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
         app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
-        worker["worker · ingest pipeline (primary writer)<br/>facets · thumbs · taxonomy · caption · faces + face groups · near-duplicate stacks (§6.3) · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
+        worker["worker · ingest pipeline (primary writer)<br/>clip preparation: sampled frames + browser copy (bundled ffmpeg, no model) · facets · thumbs · taxonomy · caption · faces + face groups · near-duplicate stacks (§6.3) · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
         models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>animates a photograph into a video clip in a killable video child (§8.1; mac/cloud)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect · /video/clip"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
-        store[("Storage<br/>originals + thumbnails + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)<br/>generated videos + their posters (data_dir/videos)")]
+        store[("Storage<br/>originals (photos and clips) + thumbnails + clip frames and browser copies + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)<br/>generated videos + their posters (data_dir/videos)")]
         bakecheck["scripts/voice_bake_check.py · manual CLI<br/>bakes one saved voice and judges it blind<br/>reads the database READ-ONLY · the adapter stays in its output folder"]
         player["player · FastAPI, its OWN process (§11.4)<br/>the share-link pages /s/JWT on the internet: grid · photo · film · login form<br/>database READ-ONLY · writes nothing · runs without app/worker/models<br/>NO models, NO torch · no host port"]
         cloudflared["cloudflared · Cloudflare tunnel (§11.4)<br/>quick tunnel by default · named tunnel by token<br/>metrics /quicktunnel names the public address"]
@@ -948,7 +973,8 @@ flowchart TB
     viewer["A viewer's browser on the internet<br/>no ivms777 account"]
 
     disk -.->|user selects| browser
-    browser -->|"upload: probe hashes + send new bytes"| app
+    browser -->|"upload: probe hashes + send new bytes (a clip spooled to disk)"| app
+    browser -->|"play an uploaded clip: GET /photo/{id}/file, byte ranges"| app
     browser -->|"read UI · SSE chat"| app
     browser -->|"Map: GET /api/map/clusters · /api/map/photos (owner-scoped, no-store) · map files and world.pmtiles byte ranges from /static/map — never another host"| app
     browser -->|"login · session cookie"| app
@@ -970,8 +996,8 @@ flowchart TB
 
     app <-->|"reads · small short writes"| db
     worker <-->|"owns writes"| db
-    app -->|"read originals / thumbnails · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake · write generated videos (ffmpeg joins the clips, §11.2)"| store
-    worker -->|"write originals / thumbnails · remove deleted saved-voice files"| store
+    app -->|"read originals / thumbnails / clip browser copies · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake · write generated videos (ffmpeg joins the clips, §11.2)"| store
+    worker -->|"write originals / thumbnails / clip frames and browser copies · remove deleted saved-voice files"| store
 
     app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed · /video/clip for a film's video (HTTP)"| models
     app -->|"slot switch + downloads: PUT /models/slots · POST /models/download (§4.1)"| models
@@ -979,7 +1005,7 @@ flowchart TB
     bakecheck -->|"/voice/bakes · /speak · /voice/embed (HTTP)"| models
     bakecheck -->|"read-only"| db
     bakecheck -->|"read takes + voice models"| store
-    worker -->|"ALL inference: embed · zero-shot tags · caption · /faces/detect (HTTP)"| models
+    worker -->|"ALL inference: embed (photos and sampled clip frames) · zero-shot tags · caption · /faces/detect (HTTP)"| models
     models -->|"gemma4-E2B: planner/chat + caption/vision (OpenAI /v1)"| infer
     models -->|"fetch weights on demand (HF / GGUF) → model cache volume"| hf[("Hugging Face<br/>weights, fetched once per model")]
 
@@ -1457,9 +1483,16 @@ The library is one SQLite file. **The full DDL — every table and index, the
 `sqlite-vec` (`photo_vec`) and FTS5 (`photo_fts`) virtual tables — lives in
 [`docs/data-model.md`](data-model.md).** The shape that matters for the design:
 
-- **`photos`** — one row per distinct image, identified by its `content_hash`
-  (sha256 of the bytes). All derived state hangs off it: EXIF, caption,
-  `caption_vec`, and the SigLIP vector in the `photo_vec` sqlite-vec table. `phash` is
+- **`photos`** — one row per distinct image or camera clip, identified by its
+  `content_hash` (sha256 of the bytes). All derived state hangs off it: EXIF, caption,
+  `caption_vec`, and the SigLIP vector in the `photo_vec` sqlite-vec table.
+  `media_type` is `image` (the default) or `video`; a clip also has
+  `duration_seconds` and `playback_key`, the key of its browser copy (§8), and keeps
+  its capture date and camera in `shot_at` and `camera`. **`video_frames`** holds a
+  clip's sampled frames (`sample_index`, `at_seconds`, the JPEG key, the frame's
+  caption), `ON DELETE CASCADE`; each frame's image vector is the `video_frame_vec`
+  row of the same id, a vec0 table of `photo_vec`'s width that is rebuilt with it and
+  cleared explicitly on delete. `phash` is
   its 64-bit perceptual hash and `duplicate_of` the main photo of its near-duplicate
   group (§6.1): NULL for a main photo and for a photo in no group. `duplicate_of` is
   `ON DELETE SET NULL`, so a deleted main photo never hides its members.
@@ -1471,7 +1504,9 @@ The library is one SQLite file. **The full DDL — every table and index, the
 - **`photo_facets`** — EXIF-derived facets in their own table, so a *fact* is never
   diluted by a model *guess* (§6.2). **`photo_tags`** holds the model-derived tags,
   each with a `score` (0..1) and a `source`, so the UI can show why a tag is present.
-- **`jobs`** — one row per (photo, stage): the resumable ingest queue (§8).
+- **`jobs`** — one row per (photo, stage): the resumable ingest queue (§8), with a
+  long stage's `progress` (0–1) and `cancel_requested`; a cancelled stage has the
+  status `cancelled`.
 - **`accounts` / `account_sessions`** — the logins (login unique case-blind, scrypt
   hash, `tokens_granted` and `tokens_spent` of the free tokens) and their sessions
   (SHA-256 of the cookie token, expiry); an account's id is the `owner_id` of what it
@@ -1935,14 +1970,53 @@ in [`docs/taxonomy.md`](taxonomy.md#vocabulary-mining).
 
 Every photo flows through a **resumable, per-stage job queue** (`jobs`, §6):
 `receive` → `facets` → `thumbnail` → `embed` → `taxonomy` → `caption` →
-`caption_embed` → `faces`. `receive`
-runs synchronously in `app`; everything after is drained by the `worker`, and
+`caption_embed` → `faces`. A clip flows through `receive` → `video_prepare` →
+`thumbnail` → `embed` → `taxonomy` → `caption` → `caption_embed`, with no `faces`.
+`receive` runs synchronously in `app`; everything after is drained by the `worker`, and
 killing/restarting the container resumes exactly where it stopped. **The exact
 per-stage mechanics, reprocess endpoints, and failure handling are in
 [`docs/ingest-pipeline.md`](ingest-pipeline.md).**
 
 The design decisions that matter:
 
+- **A clip is indexed by its sampled frames.** `video_prepare` (drain group 1, no
+  model) runs the bundled ffmpeg on the stored original: it cuts `n = min(12,
+  max(1, ceil(seconds / 10)))` upright JPEGs at the midpoints of `n` equal spans, at
+  most the detail-thumbnail edge, then makes the browser copy — H.264 + AAC (when the
+  clip has sound) in a fast-start MP4, upright, at most 1280 px on its longer edge
+  and 30 fps, never upscaled, with the source metadata dropped. ffmpeg uses two
+  threads. The browser copy has a wall-clock deadline (20 s per clip second, at
+  least 10 minutes, at most 12 hours) that kills a stalled ffmpeg and publishes no
+  copy, and its output stops at the declared length plus 2 s and at 64 MB plus 4 MB
+  per clip second. A run that reaches its deadline fails at once, with no retry.
+  `video_prepare` refuses a stored clip that declares more than 3 hours or a frame
+  larger than 8K UHD, as receipt does. A drain pass makes the thumbnails first and
+  starts no further clip once it has spent a minute preparing clips, so a long
+  transcode holds back photos, deletions and other clips for one clip at most. ffmpeg
+  writes to temporary files and publishes each file whole under
+  `video/<hash>/` in derived storage; decoded frames and encoded video never pass
+  through Python. Its progress feeds `jobs.progress`. The first frame is the poster:
+  `thumbnail` cuts the grid and detail thumbnails from it. `embed` sends the frames
+  to the image endpoint four at a time and stores one `video_frame_vec` row per
+  frame; the poster's vector is also the clip's `photo_vec` row, so similarity and
+  taxonomy treat it like a photo. `caption` calls `/caption` once per frame and
+  writes the clip's caption as the frames' captions in time order (`m:ss caption`
+  per line), with the poster's title and description. A stage that needs frames
+  that do not exist yet (`thumbnail`, `embed`, `taxonomy`, `caption`) waits with no
+  attempt counted. When the stage it reads fails for good (`video_prepare` for
+  thumbnail, embed and caption; embed or thumbnail for taxonomy; caption for
+  caption_embed), the waiting stage fails too, so no clip waits forever and the
+  stopped clip is offered Resume. A request that drains
+  inline (upload finish) never prepares a clip; the worker does. Clips never reach
+  the face stage, perceptual hashing, near-duplicate stacks or the memory pools.
+- **A long clip can be cancelled.** `POST /photo/{id}/processing/cancel` marks every
+  pending or running stage of the clip `cancelled`; a running `video_prepare` stops
+  its ffmpeg, and a result that arrives after the cancel or a deletion is never
+  recorded. No backfill restarts a cancelled stage. `POST
+  /photo/{id}/processing/resume` makes the clip's preparation and every later clip
+  stage pending again, for that clip only. The original stays. `/upload` lists each
+  clip in progress with its stage, a percentage and Cancel, and each stopped clip
+  (cancelled or failed) with Resume; the clip's own page shows the same button.
 - **Stages drain library-wide in order, not per photo** — every photo is embedded
   and tagged before any is captioned. On the 8 GB Jetson this is what keeps SigLIP
   and the captioner from being needed at once, and it means search + "similar" work
@@ -1986,8 +2060,8 @@ The design decisions that matter:
   account that has photos or a stacking job row (§3.2). It needs no model (it reads
   stored vectors), and an error in it is logged, skips only that account and never
   fails the pass.
-- **Degrade, never crash.** A drain pass runs the GPU-free stages (thumbnail, place
-  facets, deletions) first, then the inference stages; if the `models` service is
+- **Degrade, never crash.** A drain pass runs the GPU-free stages (clip preparation,
+  thumbnail, place facets, deletions) first, then the inference stages; if the `models` service is
   down the inference group is skipped and retried next pass, so photos still appear
   in the library and the upload receipt still returns.
 - **Reprocess & self-heal.** Originals are kept, so any stage can be re-run — per
@@ -2331,7 +2405,10 @@ generation and contributions of the one core:
 
 - **Semantic** — query text through the SigLIP text encoder, KNN via
   `sqlite-vec`, inside `candidates()`. Handles "dogs playing in snow" with no
-  matching caption.
+  matching caption. A clip is also found by any of its sampled frames: its distance
+  is its nearest frame's, so one clip takes one place in the result however many
+  frames match. The frames are scanned per owner, so another account's many frames
+  cannot crowd this owner's out of the top-k.
 - **Keyword** — FTS5 BM25 over captions and tag text, fused into `candidates()`
   alongside semantic. Catches proper nouns, OCR'd text, and exact words
   embeddings smear over.
@@ -2365,7 +2442,7 @@ flowchart TB
     q["Query · text OR seed_photo_id<br/>+ hard_filters + soft_tags + k + floor (§9.2)"] --> gen
 
     subgraph gen["1 · candidates() — fast, no LLM"]
-        t["text → SigLIP text→image KNN ⊕ FTS keyword, RRF-fused"]
+        t["text → SigLIP text→image KNN (photos + nearest sampled clip frame, one place per clip) ⊕ FTS keyword, RRF-fused"]
         s["seed → image-vector KNN ∪ shared-tag ∪ caption-meaning ∪ same-moment<br/>(moment needs no embedding — it alone survives tier 0)"]
     end
 
@@ -2746,7 +2823,9 @@ It composes the library into named, described *memories* — "A day at Borjomi",
 **The governing principle: the LLM decides every membership; heuristics only make
 the problem tractable.** Only main photos take part (§6.1): the pool, a Retell's photos and
 a tribute's photos skip near-duplicate members, so a memory never holds the same moment
-twice. How photos combine into a memory is a judgement call — it
+twice. Only still photos take part too: an uploaded clip (§3.2b) is never in the pool,
+the agent's "nearby" tool or the rebuild signature, so a film never opens a clip as an
+image. The date, camera and place albums do list clips, shown by their posters. How photos combine into a memory is a judgement call — it
 needs a model that has read what is *in* the photos, not a distance formula. So no
 heuristic ever decides a memory's contents. Time/place/retrieval are used *only*
 to hand the agent a small, relevant working set (897 photos will never fit one
@@ -4555,7 +4634,8 @@ that the seven top-level links swap without re-rendering the nav. The routes:
   stack, top-left beside the `⧉ N` of hidden near-duplicates (the `×N` of exact
   duplicates stays top-right, §6.1), and opens the photo leaf with
   `ctx=stack:<id>`. Prev/next on `ctx=library` steps over the tiles, as the grid shows
-  them. The toolbar links to **Review stacks (N)** when the owner has stacks.
+  them. The toolbar links to **Review stacks (N)** when the owner has stacks. A clip's
+  tile is its poster with a `▶ m:ss` duration badge bottom-right.
 - **`/stacks`** — the review page of the stacks (§6.3): every stack of the owner on one
   page, newest cover first, each a card with all its photos, cover first and marked
   **Cover**. Each other photo has **Make cover**; each photo has **Remove from stack**.
@@ -4569,7 +4649,12 @@ that the seven top-level links swap without re-rendering the nav. The routes:
   percentage and **Cancel**, polled every 1.5 s; while a run is queued, its state and
   **Cancel**; else the state and **Find stacks again**. The same job line sits on `/upload`, under the stage progress.
 - **`/photo/{id}`** — the one **leaf** view: the photo shown inside the collection it
-  was opened from (`ctx`), its AI title/description, tags, full EXIF (incl. the GPS
+  was opened from (`ctx`). A clip plays in place in a native `<video>` with its poster,
+  from `GET /photo/{id}/file` — only the prepared browser copy, with byte ranges for
+  seeking (206, 416), 404 for a photo, another account's item or a clip not prepared
+  yet — and its **Video** table shows its length, recording date, camera and size,
+  each only when known; while it is still processing, **Cancel processing** (§8).
+  The leaf shows its AI title/description, tags, full EXIF (incl. the GPS
   coordinates, which live only here), source paths, the **People** line — the names of
   the people recognised in it (§6: the person's name in `people`, never a voice's),
   each once, as plain text, never a link (a link to a person would open a leaf from a
@@ -5082,7 +5167,9 @@ in front of bfcache and break the `[grid, leaf]` invariant.
    the last face of a face group on its leaf. The photo leaf
    holds one level of its own: an open Add to person form of the faces layer (§13).
    Esc closes the form first and only then closes the photo; while a field of the form
-   has focus, ← and → type in the field and never page.
+   has focus, ← and → type in the field and never page. A playing clip is a level too:
+   the first Esc pauses it and a later Esc closes the leaf; while the player has
+   focus, ← and → seek and never page.
 
 5. **Prev/next move only *within* the current layer's order** (owner-scoped),
    carrying `ctx` forward — never leaking into a sibling album/memory or the wider

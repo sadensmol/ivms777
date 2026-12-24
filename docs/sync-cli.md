@@ -162,7 +162,9 @@ ivms777-sync verify ivms777-plan.json [--root .]
 
 **`apply`** walks `--root` (the current directory by default), hashes every file it
 finds, and matches by hash — never by path or filename, so a folder reorganized
-since upload still matches perfectly. It needs no network: the plan is
+since upload still matches perfectly. An uploaded clip is an entry like a photo, by
+the hash of its original; its sampled frames and browser copy live only in the
+library and never appear in a plan. It needs no network: the plan is
 self-contained. It prints the summary, waits for confirmation, then moves:
 
 ```

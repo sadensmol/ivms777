@@ -2,10 +2,15 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from config import Settings
 from db.connection import connect, migrate
+from inference.models_client import ModelsClient
 from models import catalog
+from modelsvc.app import create_models_app
+from tests.fixtures import ColorCaptionBackend, ColorEmbedder
+from web.deps import AppContext, build_context
 
 
 @pytest.fixture
@@ -46,3 +51,26 @@ def jetson_without_voice_copy(monkeypatch):
     monkeypatch.setattr(catalog, "TRANSCRIBERS", tuple(
         dataclasses.replace(entry, profiles=tuple(p for p in entry.profiles if p != "jetson"))
         for entry in catalog.TRANSCRIBERS))
+
+
+CLIP_WORDS = {"red": "barn", "green": "field", "blue": "sea"}
+
+
+@pytest.fixture
+def color_models(monkeypatch) -> ColorCaptionBackend:
+    backend = ColorCaptionBackend(dict(CLIP_WORDS))
+    transport = TestClient(create_models_app(backend))._transport
+    monkeypatch.setattr(
+        Settings, "build_embedder", lambda self, conn=None: (ColorEmbedder(), "fake")
+    )
+    monkeypatch.setattr(
+        Settings, "build_models_client",
+        lambda self: ModelsClient("http://modelsvc", transport=transport),
+    )
+    return backend
+
+
+@pytest.fixture
+def media_ctx(settings) -> AppContext:
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    return build_context(settings)

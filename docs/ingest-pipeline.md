@@ -16,18 +16,57 @@ by stage. Killing the container and restarting resumes exactly where it stopped.
    that already exists adds only the source row and queues nothing. This stage runs
    in `app`, synchronously with the request, and is the only work not driven by the
    job queue — everything after it is.
+   A camera clip (MP4, MOV, M4V by its suffix) is received from a temporary file on
+   disk: it is hashed in chunks, checked for a decodable video stream with the
+   bundled ffmpeg (else refused, 415, with nothing stored; so is a clip that declares
+   more than 3 hours or a frame larger than 7680 × 4320; every ffmpeg call on an
+   upload forces the QuickTime/MP4 demuxer, the `file` protocol and that `-max_pixels`
+   limit), copied in chunks under
+   its content key, and recorded as `media_type = 'video'` with its duration, upright
+   size, capture date and camera from the container (`ingest.receive.receive_file`).
+   It queues every stage below except `faces`.
 1. **facets** — derive queryable facets from the stored EXIF (§6.2).
+1b. **video_prepare** — clips only, no model (`ingest/video.py`). ffmpeg cuts
+   `min(12, max(1, ceil(seconds / 10)))` upright JPEG samples at the midpoints of
+   equal spans into `video/<hash>/frame-v1-<i>.jpg`, then makes the browser copy
+   `video/<hash>/playback-v1.mp4` (H.264 + AAC, fast start, ≤ 1280 px, ≤ 30 fps, no
+   upscale, metadata dropped; a wall-clock deadline of 20 s per clip second, at least
+   10 minutes and at most 12 hours, kills a stalled transcode; the output stops at the
+   declared length plus 2 s and at 64 MB plus 4 MB per clip second; a clip that
+   declares more than 3 hours or a larger frame is refused; a run that reaches its
+   deadline fails at once, with no retry), and records the `video_frames` rows and
+   `photos.playback_key`. It updates `jobs.progress`, stops on a cancel, and records
+   nothing when the clip was cancelled or deleted meanwhile. A re-run that replaces
+   frames queues the frame stages again. The inline drain of upload finish skips it.
+   A pass drains `thumbnail` first, then prepares clips and starts none after 60 s
+   (`CLIP_PREPARE_BUDGET_S`; the clip running then finishes), then drains `thumbnail`
+   again for the new posters.
+   After these drains, `fail_blocked_clip_stages` fails each pending clip stage whose
+   input stage failed for good (`jobs.CLIP_STAGE_INPUTS`), down the whole chain, so a
+   clip whose preparation failed ends `failed` with Resume and no stage left pending.
+   The SigLIP group runs only for `embed` or `taxonomy` jobs that can run now
+   (`jobs.runnable_count`): a clip not yet prepared never makes a pass build the
+   embedder and embed the vocabulary.
 2. **thumbnail** — two sizes (320 px grid, 1600 px detail) written to storage. HEIC
-   via `pillow-heif`.
-3. **embed** — SigLIP 2 image embedding, batched, written to `photo_vec`.
+   via `pillow-heif`. A clip's thumbnails are cut from its poster, sample 0; until
+   it exists the job waits with no attempt counted.
+3. **embed** — SigLIP 2 image embedding, batched, written to `photo_vec`. A clip's
+   samples go to the image endpoint four at a time, one `video_frame_vec` row each;
+   the poster's vector is also the clip's `photo_vec` row.
 4. **taxonomy** — SigLIP zero-shot scoring against `vocab.yaml`, plus pixel
-   statistics. Fast, runs immediately after embed.
+   statistics. Fast, runs immediately after embed. A clip with no poster vector or
+   thumbnail yet waits, with no attempt counted; a clip's `caption` waits for its
+   frames the same way.
 5. **caption** — the `worker` calls the `models` service's `POST /caption` (§5.1)
    with one photo's thumbnail; the service's `CaptionBackend` (`OpenAICaptioner`,
    §4) POSTs an OpenAI `/v1/chat/completions` request with the image to
    `llama-server` (mac/jetson) / vLLM (cloud) and returns a caption sentence
    (title/description), written straight to the DB, then rebuilds the FTS row. It
    writes **no tags** — tags are owned entirely by the SigLIP taxonomy stage (§7).
+   A clip gets one `/caption` call per sample, each stored on its `video_frames`
+   row; the clip's caption is the samples' captions in time order (`m:ss caption`
+   per line) and its title and description are the poster's. All calls finish
+   before anything is written, so a failure keeps the old captions whole.
    Slowest stage, runs last.
 
 The caption's §9 text embedding is a **separate step, not part of the caption
@@ -175,6 +214,19 @@ tagging or caption can be redone without touching the rest of the library. Only 
 model-derived stages are offered; `thumbnail` and `embed` are static (the bytes
 never change) and are not re-runnable per photo. It redirects back to the photo with
 its collection query intact.
+
+**Cancelling a clip.** `POST /photo/{id}/processing/cancel` (owner's clips only, else
+404) sets every pending or running stage of the clip to `cancelled` with
+`cancel_requested = 1` and redirects to `/upload` (303). A repeated cancel changes
+nothing. A running `video_prepare` kills its ffmpeg; `complete` and `fail` never
+overwrite a cancelled job. No backfill requeues a cancelled stage; a Reprocess of the
+library or of the photo makes it pending again and clears the cancel.
+`POST /photo/{id}/processing/resume` (owner's clips only, else 404) resumes ONE
+stopped clip: `video_prepare` and every later clip stage become pending with no
+attempts, and it redirects to `/upload` (303). `/upload` lists stopped clips with
+Resume, and the clip's page shows Resume when no stage of it is pending or running. Clips never
+get `faces`, perceptual hashes or stacks, and a reprocess range skips the stages a
+media type does not have.
 
 Every stage handler is idempotent — it overwrites its own output — so a reprocess is
 safe to trigger at any time. **Self-healing backfills** run automatically each

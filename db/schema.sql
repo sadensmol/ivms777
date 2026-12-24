@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS photos (
   owner_id        INTEGER NOT NULL,
   content_hash    TEXT NOT NULL,
   storage_key     TEXT NOT NULL,
+  media_type      TEXT NOT NULL DEFAULT 'image', -- 'image' or 'video' (§3.2b)
+  duration_seconds REAL,              -- a clip's length; NULL for a photo
+  playback_key    TEXT,               -- a clip's prepared browser copy in derived storage
   phash           TEXT,               -- 64-bit perceptual hash, 16 hex (§6.1 near-duplicates)
   duplicate_of    INTEGER REFERENCES photos(id) ON DELETE SET NULL, -- the main photo of its near-duplicate group
   bytes           INTEGER,
@@ -85,6 +88,22 @@ CREATE INDEX IF NOT EXISTS photo_facets_range ON photo_facets(key, value_num);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS photo_vec USING vec0(embedding float[1152]);
 
+-- A clip's sampled frames (§8): the moments its search and captions come from. The
+-- first one is the clip's poster. Each frame's image vector is the `video_frame_vec`
+-- row of the same id, which has no foreign key and is cleared explicitly.
+CREATE TABLE IF NOT EXISTS video_frames (
+  id            INTEGER PRIMARY KEY,
+  photo_id      INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+  sample_index  INTEGER NOT NULL,
+  at_seconds    REAL NOT NULL,
+  storage_key   TEXT NOT NULL,
+  caption       TEXT,
+  caption_model TEXT,
+  UNIQUE(photo_id, sample_index)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS video_frame_vec USING vec0(embedding float[1152]);
+
 CREATE TABLE IF NOT EXISTS tags (
   id        INTEGER PRIMARY KEY,
   dimension TEXT NOT NULL,
@@ -107,6 +126,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   status     TEXT NOT NULL,
   attempts   INTEGER NOT NULL DEFAULT 0,
   error      TEXT,
+  progress   REAL NOT NULL DEFAULT 0,          -- 0..1 of a long stage (§8)
+  cancel_requested INTEGER NOT NULL DEFAULT 0, -- the owner cancelled it (§8)
   updated_at TEXT NOT NULL,
   PRIMARY KEY (photo_id, stage)
 );
