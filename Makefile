@@ -295,9 +295,13 @@ clean-jetson: ## DANGER: wipe Jetson library (db + uploads + derived); code + mo
 test: ## Run the test suite natively
 	uv run pytest -q
 
-lint: ## Run ruff and the one-model-process boundary check
+lint: ## Run ruff and the project-file checks (model boundaries, shader, translations, app image, player deployment)
 	uv run ruff check .
 	uv run python -m scripts.check_model_boundaries --root .
+	uv run python -m scripts.check_feed_shader --root .
+	uv run python -m scripts.check_translations --root .
+	uv run python -m scripts.check_app_image --root .
+	uv run python -m scripts.check_player_deployment --root .
 
 clean: ## DANGER: wipe the LIBRARY only (db + uploads + thumbs). Keeps the llama.cpp build + GGUF cache in $(LLAMA_HOME).
 	@rm -rf "$$HOME/.ivms777/ivms777.db" "$$HOME/.ivms777/ivms777.db-wal" "$$HOME/.ivms777/ivms777.db-shm" \

@@ -2561,6 +2561,7 @@ def test_the_reload_waits_for_the_save_in_flight_and_posts_nothing_while_it_load
 
 
 REPHRASE = "/feed/memory-0/narration/rephrase"
+MODEL_MARKUP = "<img src=x onerror=alert(1)>"
 LOST = "This did not finish. Ask again."
 UNSAVED = "Not sent: an edit to the narration is not saved."
 
@@ -2853,8 +2854,21 @@ def test_one_bad_change_refuses_use_this_whole(client, models, changes, status, 
     assert _film_rows(client) == rows
 
 
-def test_model_text_is_only_ever_set_as_text():
-    assert "innerHTML" not in pathlib.Path("web/static/feed-notes.js").read_text()
+@needs_node
+def test_markup_in_the_model_text_shows_as_plain_text(client):
+    _narrated(client)
+    out = _panel(client, f"""
+      window.feedNotes.open(true, 5);
+      await h.ask('Warmer.');
+      await h.started(0);
+      await h.answer(1, 200, h.done([h.change(1, {json.dumps(MODEL_MARKUP)})]));
+      console.log(JSON.stringify({{
+        changes: h.chat().changes,
+        images: byId('rephrase').querySelectorAll('img').length,
+      }}));
+    """)
+    assert out["changes"] == [f"0:00{PASSAGES[1]}→ {MODEL_MARKUP}"]
+    assert out["images"] == 0
 
 
 @needs_node

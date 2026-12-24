@@ -55,7 +55,18 @@ how that design is verified.
   write and rename, a target that already exists, a file modified between the walk
   and the move, and a cross-filesystem move whose copy is truncated.
 - Tests and their helpers live with their feature (one test file per feature, no
-  ticket or QA-round files). Static architecture rules run as lint: `make lint` runs
-  `scripts/check_model_boundaries.py` (one model process, §5.1), and
-  `tests/test_one_model_process_gate.py` keeps the runtime import check and the
-  lint tool's own tests.
+  ticket or QA-round files). No test reads project source, configuration or docs:
+  rules about those files run as lint. `make lint` runs, after `ruff check`:
+  - `scripts/check_model_boundaries.py`: one model process (§5.1);
+  - `scripts/check_feed_shader.py`: every catalogue effect and transition has a
+    shader branch, the GLSL `FRAG` literal is whole, no GLSL call precedes its
+    declaration (§11.1);
+  - `scripts/check_translations.py`: every marked text has its Russian text (§13.2);
+  - `scripts/check_app_image.py`: the `Dockerfile` and the wheel ship every package
+    the app, worker and player import (§5);
+  - `scripts/check_player_deployment.py`: the player publishes no host port, depends
+    on no service, and runs always with cloudflared (§11.4, `AGENTS.md`).
+
+  Each tool takes `--root` and is tested over synthetic trees:
+  `tests/test_one_model_process_gate.py` (which also keeps the runtime import check)
+  and `tests/test_project_lint.py`.
