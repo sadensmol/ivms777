@@ -1,15 +1,23 @@
+from contextlib import suppress
+from pathlib import Path
+
 from albums.memory_store import Memory, read_memories, replace_memories
+from db.connection import connect
 from embedding.fakes import FakeEmbedder
 from embedding.store import read_caption_vector, write_caption_vector, write_vector
+from ingest import video
 from ingest.folders import (
     enqueue_folder_deletion,
     list_folders,
     process_folder_deletions,
 )
 from ingest.thumbs import thumb_key
+from ingest.worker import drain
+from search.semantic import search_photos
 from storage.keys import content_key
 from storage.local import LocalStorage
-from tests.factories import add_photo, add_upload
+from tests.factories import add_photo, add_upload, receive_clip
+from tests.fixtures import make_clip, process_library, sha
 
 
 def _storages(tmp_path):
@@ -171,3 +179,145 @@ def test_pruning_deletes_only_the_owners_groups_with_no_face(conn):
     groups = {r["id"] for r in conn.execute("SELECT id FROM face_groups")}
     assert empty_mine not in groups
     assert groups == {full_mine, empty_theirs}
+
+
+def _derived_of(ctx, content_hash):
+    return [key for key in ctx.derived.iter_keys() if content_hash in key]
+
+
+def _frames(ctx, photo_id):
+    return ctx.conn.execute(
+        "SELECT count(*) FROM video_frames WHERE photo_id = ?", (photo_id,)
+    ).fetchone()[0]
+
+
+def test_delete_folder_removes_its_clip_and_every_derivative_but_not_the_source_file(
+    media_ctx, color_models, tmp_path
+):
+    source = make_clip(tmp_path / "disk" / "Trip" / "clip.mov", ("red", "blue"), 7.0)
+    on_disk = source.read_bytes()
+    result = receive_clip(media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov")
+    assert result.created is True
+    process_library(media_ctx)
+    assert _derived_of(media_ctx, sha(on_disk))
+    assert _frames(media_ctx, result.photo_id) == 2
+
+    enqueue_folder_deletion(media_ctx.conn, 1, "Trip")
+    process_library(media_ctx)
+
+    conn = media_ctx.conn
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (result.photo_id,)).fetchone() is None
+    assert _frames(media_ctx, result.photo_id) == 0
+    assert conn.execute("SELECT count(*) FROM video_frame_vec").fetchone()[0] == 0
+    assert conn.execute("SELECT 1 FROM folder_deletions").fetchone() is None
+    assert list(media_ctx.originals.iter_keys()) == []
+    assert _derived_of(media_ctx, sha(on_disk)) == []
+    assert source.read_bytes() == on_disk
+
+
+def test_delete_folder_keeps_a_clip_and_its_derivatives_another_account_still_holds(
+    media_ctx, color_models, tmp_path
+):
+    source = make_clip(tmp_path / "disk" / "Trip" / "clip.mov", ("red", "blue"), 7.0)
+    content_hash = sha(source.read_bytes())
+    gone = receive_clip(media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov")
+    kept = receive_clip(
+        media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov", owner_id=2
+    )
+    assert (gone.created, kept.created) == (True, True)
+    process_library(media_ctx)
+    derived_before = _derived_of(media_ctx, content_hash)
+
+    enqueue_folder_deletion(media_ctx.conn, 1, "Trip")
+    process_library(media_ctx)
+
+    conn = media_ctx.conn
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (gone.photo_id,)).fetchone() is None
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (kept.photo_id,)).fetchone()
+    assert len(list(media_ctx.originals.iter_keys())) == 1
+    assert derived_before
+    assert _derived_of(media_ctx, content_hash) == derived_before
+    assert _frames(media_ctx, kept.photo_id) == 2
+    assert search_photos(conn, FakeEmbedder(), 2, "blue", 5) == [kept.photo_id]
+
+
+class _DeleteFolderOnPublish(LocalStorage):
+    def __init__(self, root: Path, key: str, delete_folder) -> None:
+        super().__init__(root)
+        self.key = key
+        self.delete_folder = delete_folder
+
+    def write_file(self, key: str, source: Path) -> None:
+        if key == self.key:
+            self.delete_folder()
+        super().write_file(key, source)
+
+
+class _FailFirstClipDelete(LocalStorage):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.failed = False
+
+    def delete(self, key: str) -> None:
+        if key.startswith("video/") and not self.failed:
+            self.failed = True
+            raise OSError("disk went away")
+        super().delete(key)
+
+
+def test_a_folder_deleted_while_its_clip_was_prepared_leaves_no_clip_files_or_frames(
+    media_ctx, settings, tmp_path
+):
+    source = make_clip(tmp_path / "disk" / "Trip" / "clip.mov", ("red", "blue"), 7.0)
+    content_hash = sha(source.read_bytes())
+    result = receive_clip(media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov")
+    assert result.created is True
+
+    def delete_folder():
+        other = connect(settings.db_path)
+        enqueue_folder_deletion(other, 1, "Trip")
+        process_folder_deletions(other, media_ctx.originals, media_ctx.derived, 1, 320, 1600)
+        other.close()
+
+    derived = _DeleteFolderOnPublish(
+        media_ctx.derived.root, video.playback_key(content_hash), delete_folder
+    )
+    drain(
+        media_ctx.conn,
+        {"video_prepare": video.video_prepare_handler(media_ctx.originals, derived, 320)},
+        ("video_prepare",),
+    )
+
+    conn = media_ctx.conn
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (result.photo_id,)).fetchone() is None
+    assert conn.execute("SELECT count(*) FROM video_frames").fetchone()[0] == 0
+    assert _derived_of(media_ctx, content_hash) == []
+    assert list(media_ctx.originals.iter_keys()) == []
+
+
+def test_a_folder_cleanup_that_fails_halfway_finishes_on_the_next_pass(
+    media_ctx, color_models, tmp_path
+):
+    source = make_clip(tmp_path / "disk" / "Trip" / "clip.mov", ("red", "blue"), 7.0)
+    on_disk = source.read_bytes()
+    content_hash = sha(on_disk)
+    result = receive_clip(media_ctx.conn, media_ctx.originals, source, rel_path="Trip/clip.mov")
+    process_library(media_ctx)
+    conn = media_ctx.conn
+    enqueue_folder_deletion(conn, 1, "Trip")
+
+    with suppress(OSError):
+        process_folder_deletions(
+            conn, media_ctx.originals, _FailFirstClipDelete(media_ctx.derived.root), 1, 320, 1600
+        )
+    assert conn.execute("SELECT 1 FROM folder_deletions").fetchone() is not None
+    process_library(media_ctx)
+
+    assert conn.execute("SELECT 1 FROM photos WHERE id = ?", (result.photo_id,)).fetchone() is None
+    assert conn.execute("SELECT 1 FROM folder_deletions").fetchone() is None
+    assert conn.execute("SELECT 1 FROM uploads WHERE root_label = 'Trip'").fetchone() is None
+    assert conn.execute("SELECT count(*) FROM video_frames").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM video_frame_vec").fetchone()[0] == 0
+    assert _derived_of(media_ctx, content_hash) == []
+    assert list(media_ctx.originals.iter_keys()) == []
+    assert source.read_bytes() == on_disk

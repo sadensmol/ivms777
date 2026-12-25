@@ -217,3 +217,19 @@ class TestPersonPhotoViewer:
         assert "Zed" not in page.text
         assert not any("Zed" in value for e in page.elements for value in e.attrs.values())
         assert not any("ctx=person" in target for target in page.targets())
+
+    @pytest.mark.parametrize(
+        "person", ["9" * 40, str(2**63)], ids=["forty-digits", "above-int64"]
+    )
+    def test_a_person_ctx_id_past_the_sqlite_integer_range_falls_back_to_the_library(
+        self, client, ann, person
+    ):
+        # An id past SQLite's 64-bit integer raised OverflowError, so the photo page answered 500.
+        response = TestClient(client.app, raise_server_exceptions=False).get(
+            f"/photo/{ann.middle}?ctx=person:{person}"
+        )
+
+        assert response.status_code == 200, response.status_code
+        assert _title(response.text, "Library")
+        assert close_href(response.text) == "/library"
+        assert not any("ctx=person" in target for target in Page(response.text).targets())

@@ -1,6 +1,9 @@
 import logging
+import shutil
+import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -10,17 +13,22 @@ logger = logging.getLogger("ivms777.upload")
 from i18n import UserMessage
 from ingest.receive import (
     HashMismatchError,
+    ReceiveFileParams,
+    ReceiveResult,
     UnreadableImageError,
     known_hashes,
     link_existing,
     receive,
+    receive_file,
 )
+from ingest.video import UnreadableVideoError, is_clip
 from web.accounts_api import current_owner
 from web.deps import AppContext
 
 # Refuse an upload that would leave the disk this close to full. Failing at the
 # door with a clear message beats failing halfway through a 5,000-photo library.
 FREE_SPACE_FLOOR = 512 * 1024 * 1024
+SPOOL_CHUNK_BYTES = 1024 * 1024
 
 
 class StartRequest(BaseModel):
@@ -111,24 +119,26 @@ def register(
     ) -> dict:
         ctx = context()
         _require_upload(ctx, upload_id)
-        data = file.file.read()
         try:
-            result = receive(
-                ctx.conn,
-                ctx.originals,
-                owner_id=current_owner(),
-                upload_id=upload_id,
-                rel_path=rel_path,
-                declared_hash=content_hash,
-                data=data,
-            )
+            if is_clip(rel_path):
+                result = _receive_clip(ctx, upload_id, rel_path, content_hash, file)
+            else:
+                result = receive(
+                    ctx.conn,
+                    ctx.originals,
+                    owner_id=current_owner(),
+                    upload_id=upload_id,
+                    rel_path=rel_path,
+                    declared_hash=content_hash,
+                    data=file.file.read(),
+                )
         except HashMismatchError as error:
             ctx.conn.execute(
                 "UPDATE uploads SET files_failed = files_failed + 1 WHERE id = ?",
                 (upload_id,),
             )
             raise HTTPException(status_code=422, detail=str(error)) from error
-        except UnreadableImageError as error:
+        except (UnreadableImageError, UnreadableVideoError) as error:
             ctx.conn.execute(
                 "UPDATE uploads SET files_failed = files_failed + 1 WHERE id = ?",
                 (upload_id,),
@@ -142,6 +152,20 @@ def register(
             "status": "stored" if result.created else "linked",
             "photo_id": result.photo_id,
         }
+
+    def _receive_clip(
+        ctx: AppContext, upload_id: int, rel_path: str, content_hash: str, file: UploadFile
+    ) -> ReceiveResult:
+        # A clip can be gigabytes: copy the multipart body to a temporary file in
+        # bounded chunks and receive it from disk, never as one bytes object (§3.2b).
+        with tempfile.TemporaryDirectory(prefix=".upload-", dir=ctx.settings.data_dir) as scratch:
+            spooled = Path(scratch) / "clip"
+            with spooled.open("wb") as out:
+                shutil.copyfileobj(file.file, out, SPOOL_CHUNK_BYTES)
+            return receive_file(ctx.conn, ctx.originals, ReceiveFileParams(
+                owner_id=current_owner(), upload_id=upload_id, rel_path=rel_path,
+                declared_hash=content_hash, source=spooled,
+            ))
 
     @app.post("/api/upload/finish")
     def finish(payload: FinishRequest) -> dict:

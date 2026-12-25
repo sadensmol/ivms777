@@ -9,7 +9,7 @@ from embedding.vectors import l2_normalize
 from ingest.jobs import enqueue
 from ingest.pixels import pixel_tags
 from ingest.vocab import Vocab, tag_id_map
-from ingest.worker import StageHandler
+from ingest.worker import StageDeferred, StageHandler
 from storage.base import Storage
 
 
@@ -123,9 +123,16 @@ def taxonomy_handler(derived: Storage, embedder: Embedder, vocab: Vocab) -> Stag
             by_dim[dimension].append((lbl, l2_normalize(mean)))
 
     def handle(conn: sqlite3.Connection, photo_id: int) -> None:
+        row = conn.execute(
+            "SELECT thumb_key, media_type FROM photos WHERE id = ?", (photo_id,)
+        ).fetchone()
+        image_vec = read_vector(conn, photo_id)
+        if row["media_type"] == "video" and (image_vec is None or row["thumb_key"] is None):
+            # A clip's tags come from its poster; before preparation there is nothing
+            # to tag, and a job completed now would never run again (design §8).
+            raise StageDeferred("the clip has no poster vector or thumbnail yet")
         ids = tag_id_map(conn)
         scored: list[tuple[str, str, float, str]] = []
-        image_vec = read_vector(conn, photo_id)
         if image_vec is not None:
             image_vec = l2_normalize(image_vec)
             for dimension, entries in by_dim.items():
@@ -142,9 +149,7 @@ def taxonomy_handler(derived: Storage, embedder: Embedder, vocab: Vocab) -> Stag
                     logits, max_per_dim=vocab.max_per_dim, select_ratio=vocab.select_ratio
                 ):
                     scored.append((dimension, label, prob, "siglip"))
-        thumb = conn.execute(
-            "SELECT thumb_key FROM photos WHERE id = ?", (photo_id,)
-        ).fetchone()["thumb_key"]
+        thumb = row["thumb_key"]
         path = derived.local_path(thumb) if thumb else None
         if path is not None and path.is_file():
             with Image.open(path) as image:

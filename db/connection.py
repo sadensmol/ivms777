@@ -5,7 +5,7 @@ from pathlib import Path
 import sqlite_vec
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 # The first version with accounts: model choices moved from owner 1 to the app scope.
 _ACCOUNTS_VERSION = 17
 
@@ -86,6 +86,13 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("saved_voices", "person_id", "INTEGER REFERENCES people(id) ON DELETE RESTRICT"),
     ("people", "relation", "TEXT"),
     ("faces", "dismissed", "INTEGER NOT NULL DEFAULT 0"),
+    ("photos", "media_type", "TEXT NOT NULL DEFAULT 'image'"),
+    ("photos", "duration_seconds", "REAL"),
+    ("photos", "playback_key", "TEXT"),
+    ("jobs", "progress", "REAL NOT NULL DEFAULT 0"),
+    ("jobs", "cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
+    ("accounts", "tokens_granted", "INTEGER NOT NULL DEFAULT 0"),
+    ("accounts", "tokens_spent", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 

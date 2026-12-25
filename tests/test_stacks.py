@@ -315,6 +315,21 @@ def _cancel_during_run(settings, conn) -> StackOutcome:
         app_conn.close()
 
 
+UNLIKE_AXIS = 9
+NEIGHBOUR_COSINE = 0.85
+
+
+def _stack_if_due(conn) -> None:
+    if stacking_due(conn, OWNER, PARAMS):
+        run_stacking(conn, OWNER, PARAMS)
+
+
+def _between(first: list[float], second: list[float]) -> list[float]:
+    total = [a + b for a, b in zip(first, second, strict=True)]
+    norm = math.sqrt(sum(value * value for value in total))
+    return [value / norm for value in total]
+
+
 class TestStackingRun:
     """The stacking job over stored photos, the owner's choices and the job's progress and Cancel."""
 
@@ -437,6 +452,65 @@ class TestStackingRun:
 
         assert stacking_due(conn, OWNER, PARAMS)
 
+    def test_a_reindexed_vector_that_no_longer_looks_alike_leaves_the_stack(self, settings):
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        context = build_context(settings)
+        vocab = load_vocab(VOCAB_PATH)
+        _burst(context.conn)
+        drain_pass(context, vocab)
+        assert stack_sets(list_stacks(context.conn, OWNER)) == {frozenset({1, 2, 3})}
+
+        write_vector(context.conn, 3, unit_vector(UNLIKE_AXIS))
+        drain_pass(context, vocab)
+
+        assert stack_sets(list_stacks(context.conn, OWNER)) == {frozenset({1, 2})}
+        assert 3 not in stack_membership(context.conn, OWNER)
+
+    def test_a_reindexed_vector_that_now_looks_alike_joins_the_stack(self, conn):
+        _burst(conn, photo_ids=(1, 2))
+        add_indexed_photo(conn, 3, vector=unit_vector(UNLIKE_AXIS), shot_at=shot(10))
+        run_stacking(conn, OWNER, PARAMS)
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
+
+        write_vector(conn, 3, look_alike(0.97, 3))
+        _stack_if_due(conn)
+
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2, 3})}
+
+    def test_a_chosen_cover_stays_the_cover_when_a_reindexed_photo_joins_its_stack(self, conn):
+        _burst(conn)
+        add_indexed_photo(conn, 4, vector=unit_vector(UNLIKE_AXIS), shot_at=shot(15))
+        run_stacking(conn, OWNER, PARAMS)
+        choose_cover(conn, OWNER, 3)
+
+        write_vector(conn, 4, look_alike(0.97, 4))
+        _stack_if_due(conn)
+
+        stack = _stack_holding(conn, 4)
+        assert stack is not None
+        assert set(stack.photo_ids) == {1, 2, 3, 4}
+        assert (stack.cover_id, stack.cover_chosen) == (3, True)
+
+    def test_two_stacks_merged_by_a_reindexed_photo_keep_the_latest_chosen_cover(self, conn):
+        neighbour = look_alike(NEIGHBOUR_COSINE, 1)
+        add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+        add_indexed_photo(conn, 2, vector=unit_vector(0), shot_at=shot(5))
+        add_indexed_photo(conn, 3, vector=unit_vector(UNLIKE_AXIS), shot_at=shot(10))
+        add_indexed_photo(conn, 4, vector=neighbour, shot_at=shot(15))
+        add_indexed_photo(conn, 5, vector=neighbour, shot_at=shot(20))
+        run_stacking(conn, OWNER, PARAMS)
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2}), frozenset({4, 5})}
+        choose_cover(conn, OWNER, 1)
+        choose_cover(conn, OWNER, 5)
+
+        write_vector(conn, 3, _between(unit_vector(0), neighbour))
+        _stack_if_due(conn)
+
+        stack = _stack_holding(conn, 3)
+        assert stack is not None
+        assert set(stack.photo_ids) == {1, 2, 3, 4, 5}
+        assert (stack.cover_id, stack.cover_chosen) == (5, True)
+
 
 STACK_TABLES = {"stacks", "stack_photos", "stack_runs"}
 
@@ -464,6 +538,16 @@ def _burst_stackupkeep(conn) -> None:
     for index, photo_id in enumerate((1, 2, 3)):
         vector = unit_vector(0) if index == 0 else look_alike(0.97, photo_id)
         add_indexed_photo(conn, photo_id, vector=vector, shot_at=shot(5 * index))
+
+
+def _queued_run_over_a_changed_library(conn) -> None:
+    """A stored stack {1, 2}, a new look-alike photo 3, and "Find stacks again" queued."""
+    add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+    add_indexed_photo(conn, 2, vector=look_alike(0.97, 2), shot_at=shot(5))
+    assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+    add_indexed_photo(conn, 3, vector=look_alike(0.97, 3), shot_at=shot(10))
+    request_run(conn, OWNER)
+    assert job_status(conn, OWNER).state == StackState.QUEUED
 
 
 class TestStackUpkeep:
@@ -550,6 +634,24 @@ class TestStackUpkeep:
 
         assert [row["id"] for row in conn.execute("SELECT id FROM stacks")] == [kept]
         assert set(stack_membership(conn, OWNER)) == {4, 5}
+
+    def test_cancel_of_a_queued_run_keeps_the_job_from_starting(self, conn):
+        _queued_run_over_a_changed_library(conn)
+
+        request_cancel(conn, OWNER)
+
+        assert not stacking_due(conn, OWNER, PARAMS)
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
+
+    def test_a_run_started_after_a_queued_cancel_keeps_the_stored_stacks(self, conn):
+        _queued_run_over_a_changed_library(conn)
+        assert stacking_due(conn, OWNER, PARAMS)
+
+        request_cancel(conn, OWNER)
+        outcome = run_stacking(conn, OWNER, PARAMS)
+
+        assert outcome != StackOutcome.DONE
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
 
 
 GRID = "/library/page?offset=0"
@@ -640,6 +742,23 @@ def _rerun_after_removing_photo_3(client, conn, first_id: int) -> None:
     assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
 
 
+def _vector_reads_while(conn, action) -> list[str]:
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        action()
+    finally:
+        conn.set_trace_callback(None)
+    return [statement for statement in statements if "photo_vec" in statement]
+
+
+def _reindexed_library(conn) -> None:
+    for photo_id in (1, 2):
+        add_indexed_photo(conn, photo_id, vector=unit_vector(0), shot_at=shot(5 * photo_id))
+    assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+    write_vector(conn, 2, look_alike(0.97, 2))
+
+
 class TestStackActionsAfterRerun:
     """A stacking run renumbers the stacks, so a review card shown before the run posts an old stack id."""
 
@@ -702,6 +821,39 @@ class TestStackActionsAfterRerun:
         assert GONE_CARD in visible_text(response.text)
         assert list_stacks(conn, OWNER) == []
 
+    def test_the_due_check_reads_no_image_vector(self, conn):
+        _reindexed_library(conn)
+        due: list[bool] = []
+
+        reads = _vector_reads_while(conn, lambda: due.append(stacking_due(conn, OWNER, PARAMS)))
+
+        assert due == [True]
+        assert reads == []
+
+    def test_cancel_reads_no_image_vector(self, conn):
+        _reindexed_library(conn)
+        request_run(conn, OWNER)
+
+        reads = _vector_reads_while(conn, lambda: request_cancel(conn, OWNER))
+
+        assert reads == []
+        assert not stacking_due(conn, OWNER, PARAMS)
+
+    def test_saving_stacks_reads_no_image_vector_while_it_holds_the_write_lock(self, conn):
+        _reindexed_library(conn)
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        try:
+            outcome = run_stacking(conn, OWNER, PARAMS)
+        finally:
+            conn.set_trace_callback(None)
+
+        assert outcome == StackOutcome.DONE
+        begin = statements.index("BEGIN IMMEDIATE")
+        end = next(index for index in range(begin, len(statements))
+                   if statements[index] in ("COMMIT", "ROLLBACK"))
+        assert [s for s in statements[begin:end] if "photo_vec" in s] == []
+
 
 SAVING_STAGE = "Saving stacks"
 
@@ -728,6 +880,32 @@ def _two_owners(settings):
         )
     other_stack = seed_stack(conn, cover_id=7, photo_ids=(7, 8), owner_id=OTHER_OWNER)
     return app, conn, other_stack
+
+
+SETTLE_PASSES = 3
+
+
+def _rerun_removing_during_comparison(settings, conn, photo_id: int) -> None:
+    """A queued run during which the owner takes `photo_id` out of its stack from the app,
+    while the worker reads the image vectors."""
+    request_run(conn, OWNER)
+    app_conn = connect(settings.db_path)
+    removed: list[bool] = []
+
+    def remove_on_first_vector_read(statement: str) -> None:
+        if removed or "photo_vec" not in statement:
+            return
+        if statement.lstrip().upper().startswith("SELECT"):
+            removed.append(True)
+            remove_from_stack(app_conn, OWNER, photo_id)
+
+    conn.set_trace_callback(remove_on_first_vector_read)
+    try:
+        run_stacking(conn, OWNER, PARAMS)
+    finally:
+        conn.set_trace_callback(None)
+        app_conn.close()
+    assert removed == [True]
 
 
 class TestStackRegressions:
@@ -812,6 +990,40 @@ class TestStackRegressions:
         )
         other = get_stack(conn, OTHER_OWNER, other_stack)
         assert other is not None and other.photo_ids == (7, 8)
+
+    def test_a_photo_removed_while_a_run_compares_stays_out_of_its_result(self, settings, conn):
+        add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+        for photo_id in (2, 3):
+            add_indexed_photo(conn, photo_id, vector=look_alike(0.97, photo_id),
+                              shot_at=shot(5 * photo_id))
+        assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2, 3})}
+
+        _rerun_removing_during_comparison(settings, conn, 3)
+
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2})}
+        assert 3 not in stack_membership(conn, OWNER)
+        assert conn.execute(
+            "SELECT stack_choice FROM photos WHERE id = 3"
+        ).fetchone()["stack_choice"] == "removed"
+
+    def test_a_bridge_photo_removed_while_a_run_compares_splits_the_burst(self, settings, conn):
+        neighbour = look_alike(NEIGHBOUR_COSINE, 1)
+        add_indexed_photo(conn, 1, vector=unit_vector(0), shot_at=shot(0))
+        add_indexed_photo(conn, 2, vector=_between(unit_vector(0), neighbour), shot_at=shot(5))
+        add_indexed_photo(conn, 3, vector=neighbour, shot_at=shot(10))
+        assert run_stacking(conn, OWNER, PARAMS) == StackOutcome.DONE
+        assert stack_sets(list_stacks(conn, OWNER)) == {frozenset({1, 2, 3})}
+
+        _rerun_removing_during_comparison(settings, conn, 2)
+
+        assert 2 not in stack_membership(conn, OWNER)
+        for _ in range(SETTLE_PASSES):
+            if not stacking_due(conn, OWNER, PARAMS):
+                break
+            run_stacking(conn, OWNER, PARAMS)
+        assert list_stacks(conn, OWNER) == []
+        assert conn.execute("SELECT count(*) AS n FROM photos").fetchone()["n"] == 3
 
 
 PASSWORD = "pass8chr"
@@ -1374,6 +1586,41 @@ class TestStackPages:
         )
         assert _LATIN_WORD.findall(heading) == [], heading
 
+    def test_a_stack_photo_opened_from_the_review_page_closes_to_it(self, client, conn):
+        stack_id = _library(conn, cover_id=2)
+
+        body = client.get(f"/photo/2?ctx=stack:{stack_id}&stack_origin=review").text
+
+        assert _href(body, BACK) == "/stacks"
+        next_target = _nav_target(body, "next")
+        assert next_target is not None
+        assert next_target[1].get("stack_origin") == ["review"]
+
+    def test_an_old_stack_link_to_a_member_keeps_the_filtered_library_order(self, client, conn):
+        stack_id = _library(conn, cover_id=1)
+
+        body = client.get(f"/photo/3?ctx=stack:{stack_id + 1}&{FILTER}").text
+
+        assert Page(body).collage_ids() == []
+        assert "2 / 2" in visible_text(body)
+        prev_target = _nav_target(body, "prev")
+        assert prev_target is not None
+        assert prev_target[0] == 4
+        assert _href(body, BACK) == "/library?date_from=2025-01-01"
+
+    def test_a_stack_origin_other_than_review_is_never_a_close_target(self, client, conn):
+        stack_id = _library(conn, cover_id=2)
+
+        body = client.get(
+            f"/photo/2?ctx=stack:{stack_id}&stack_origin=https://example.invalid/stacks"
+        ).text
+
+        assert _href(body, BACK) == "/library"
+        assert "example.invalid" not in body
+        next_target = _nav_target(body, "next")
+        assert next_target is not None
+        assert "stack_origin" not in next_target[1]
+
 
 GONE_ALBUM_CTX = "album:memories::memory-9"
 
@@ -1486,3 +1733,16 @@ class TestGoneContextFallback:
         links = Page(body).links()
         assert "/photo/2?ctx=similar:1" in links
         assert "/photo/4?ctx=similar:1" in links
+
+    @pytest.mark.parametrize("kind", ["stack", "similar", "duplicates"])
+    def test_a_ctx_id_past_the_sqlite_integer_range_falls_back_like_an_unknown_id(self, client, kind):
+        # An id past SQLite's 64-bit integer raised OverflowError, so the photo page answered 500.
+        lenient = TestClient(client.app, raise_server_exceptions=False)
+
+        for huge_id in ("9" * 40, str(2**63)):
+            response = lenient.get(f"/photo/2?ctx={kind}:{huge_id}&{FILTER}")
+
+            assert response.status_code == 200, (huge_id, response.status_code)
+            assert "In Library" in visible_text(response.text), huge_id
+            assert _close_href(response.text) == f"/library?{FILTER}", huge_id
+            assert not any(f"ctx={kind}" in t for t in Page(response.text).targets()), huge_id

@@ -1,3 +1,4 @@
+import io
 import sqlite3
 from pathlib import Path
 
@@ -11,11 +12,15 @@ from PIL import Image, ImageOps
 pillow_heif.register_heif_opener()
 
 from embedding.base import Embedder
-from embedding.store import write_vector
+from embedding.store import write_frame_vector, write_vector
 from embedding.vectors import l2_normalize
 from ingest.jobs import enqueue
-from ingest.worker import StageHandler
+from ingest.worker import StageDeferred, StageHandler
 from storage.base import Storage
+
+# Sampled clip frames go to the image endpoint a few at a time, so one request never
+# carries a whole clip's frames.
+FRAME_BATCH = 4
 
 
 def backfill_embeds(conn: sqlite3.Connection) -> int:
@@ -61,21 +66,50 @@ def relabel_legacy_embeds(conn: sqlite3.Connection, model_name: str) -> int:
     return cursor.rowcount
 
 
-def embed_handler(originals: Storage, embedder: Embedder, model_name: str) -> StageHandler:
+def embed_handler(
+    originals: Storage, embedder: Embedder, model_name: str, derived: Storage | None = None
+) -> StageHandler:
     def handle(conn: sqlite3.Connection, photo_id: int) -> None:
         row = conn.execute(
-            "SELECT storage_key FROM photos WHERE id = ?", (photo_id,)
+            "SELECT storage_key, media_type FROM photos WHERE id = ?", (photo_id,)
         ).fetchone()
-        source: Path | None = originals.local_path(row["storage_key"])
-        if source is None or not source.is_file():
-            raise FileNotFoundError(row["storage_key"])
-        with Image.open(source) as image:
-            image.load()
-            upright = ImageOps.exif_transpose(image).convert("RGB")
-        vector = l2_normalize(embedder.embed_images([upright])[0])
-        write_vector(conn, photo_id, vector)
+        if row["media_type"] == "video":
+            if derived is None:
+                raise StageDeferred("no derived storage to read the clip's frames from")
+            _embed_frames(conn, derived, embedder, photo_id)
+        else:
+            source: Path | None = originals.local_path(row["storage_key"])
+            if source is None or not source.is_file():
+                raise FileNotFoundError(row["storage_key"])
+            with Image.open(source) as image:
+                image.load()
+                upright = ImageOps.exif_transpose(image).convert("RGB")
+            write_vector(conn, photo_id, l2_normalize(embedder.embed_images([upright])[0]))
         conn.execute(
             "UPDATE photos SET embedding_model = ? WHERE id = ?", (model_name, photo_id)
         )
 
     return handle
+
+
+def _embed_frames(
+    conn: sqlite3.Connection, derived: Storage, embedder: Embedder, photo_id: int
+) -> None:
+    """Embed every sampled frame of a clip (design §8). The poster's vector is also the
+    clip's own image vector, so seed similarity and taxonomy read it like a photo's."""
+    frames = conn.execute(
+        "SELECT id, storage_key FROM video_frames WHERE photo_id = ? ORDER BY sample_index",
+        (photo_id,),
+    ).fetchall()
+    if not frames:
+        raise StageDeferred("the clip has no sampled frames yet")
+    vectors: list[list[float]] = []
+    for start in range(0, len(frames), FRAME_BATCH):
+        images = []
+        for frame in frames[start:start + FRAME_BATCH]:
+            with Image.open(io.BytesIO(derived.read(frame["storage_key"]))) as image:
+                images.append(image.convert("RGB"))
+        vectors.extend(l2_normalize(vector) for vector in embedder.embed_images(images))
+    for frame, vector in zip(frames, vectors, strict=True):
+        write_frame_vector(conn, frame["id"], vector)
+    write_vector(conn, photo_id, vectors[0])

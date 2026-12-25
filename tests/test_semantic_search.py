@@ -6,7 +6,8 @@ from inference.fakes import FakeInferenceClient
 from search import planner as planner_module
 from search import retriever as retriever_module
 from search.semantic import search_photos, similar_photos
-from tests.factories import add_photo
+from tests.factories import add_photo, receive_clip
+from tests.fixtures import make_clip, process_library
 
 
 @pytest.fixture
@@ -241,3 +242,36 @@ def test_similar_finds_a_tag_match_outside_the_seeds_image_knn_top(conn):
     results = similar_photos(conn, owner_id=1, photo_id=1, k=5, score_min=0.0)
 
     assert 2 in {r["id"] for r in results}
+
+
+def _clip(ctx, path, colors, *, owner_id=1):
+    result = receive_clip(
+        ctx.conn, ctx.originals, make_clip(path, colors, 7.0),
+        rel_path=f"Trip/{path.name}", owner_id=owner_id,
+    )
+    assert result.created is True
+    return result.photo_id
+
+
+def test_search_finds_a_clip_once_by_content_only_in_a_later_frame(
+    media_ctx, color_models, tmp_path
+):
+    clip_id = _clip(media_ctx, tmp_path / "trip.mp4", ("red", "green", "blue"))
+    process_library(media_ctx)
+
+    ids = search_photos(media_ctx.conn, FakeEmbedder(), owner_id=1, query="blue", k=5)
+
+    assert ids == [clip_id]
+
+
+def test_frame_hits_collapse_per_clip_before_k_and_stay_inside_the_account(
+    media_ctx, color_models, tmp_path
+):
+    mixed = _clip(media_ctx, tmp_path / "mixed.mp4", ("red", "green", "blue"))
+    all_blue = _clip(media_ctx, tmp_path / "sea.mp4", ("blue", "blue", "blue"))
+    _clip(media_ctx, tmp_path / "foreign.mov", ("blue", "blue", "blue", "blue"), owner_id=2)
+    process_library(media_ctx)
+
+    ids = search_photos(media_ctx.conn, FakeEmbedder(), owner_id=1, query="blue", k=2)
+
+    assert sorted(ids) == sorted([mixed, all_blue])

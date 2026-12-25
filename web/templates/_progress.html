@@ -16,6 +16,33 @@
       </form>
     </div>
   {% endfor %}
+  {% if clips %}
+    <h3>{{ t("Videos in progress") }}</h3>
+    <ul class="clip-progress">
+      {% for clip in clips %}
+        <li>
+          <span>{{ clip['path'] }} — {{ t(clip['stage'].replace('_', ' '), context="stage") }} {{ (clip['progress'] * 100)|round|int }}%</span>
+          <progress max="1" value="{{ clip['progress'] }}"></progress>
+          <form method="post" action="/photo/{{ clip['id'] }}/processing/cancel" class="reprocess-one">
+            <button type="submit" class="reprocess-btn danger">{{ t("Cancel processing") }}</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  {% if stopped_clips %}
+    <h3>{{ t("Stopped videos") }}</h3>
+    <ul class="clip-progress">
+      {% for clip in stopped_clips %}
+        <li>
+          <span>{{ clip['path'] }}</span>
+          <form method="post" action="/photo/{{ clip['id'] }}/processing/resume" class="reprocess-one">
+            <button type="submit" class="reprocess-btn">{{ t("Resume processing") }}</button>
+          </form>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
   {% if failures %}
     <h3 class="failed">{{ t("Failed files") }}</h3>
     <ul>

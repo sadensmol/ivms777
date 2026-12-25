@@ -18,6 +18,7 @@ from fastapi.templating import Jinja2Templates
 
 from ingest.stacks import (
     StackNotFound,
+    StackOutcome,
     choose_cover,
     get_stack,
     job_status,
@@ -96,8 +97,10 @@ def register(
             params = params_from(ctx.settings)
 
             def run() -> None:
-                if stacking_due(ctx.conn, owner_id, params):
-                    run_stacking(ctx.conn, owner_id, params)
+                # A run outdated by a library change queues itself again (SKIPPED).
+                while (stacking_due(ctx.conn, owner_id, params)
+                       and run_stacking(ctx.conn, owner_id, params) == StackOutcome.SKIPPED):
+                    pass
 
             threading.Thread(target=run, daemon=True).start()
         return _job_line(request)

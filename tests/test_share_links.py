@@ -982,6 +982,28 @@ def test_another_account_reaches_a_links_photos_only_through_the_link(login_app)
     assert anna.get(f"/s/{token}/img/{photo_id}").status_code == 200
 
 
+def test_a_viewer_who_opened_a_link_reaches_no_owner_route(login_app):
+    _, ben = _two_accounts_with_a_memory_each(login_app)
+    link = share(ben, "memories", "memory-0")
+    photo_id = BEN_PHOTOS[0]
+    viewer = TestClient(login_app, follow_redirects=False)
+    assert viewer.get(f"/s/{link}").status_code == 200
+    assert viewer.get(f"/s/{link}/img/{photo_id}").status_code == 200
+
+    answers = {
+        path: viewer.get(path)
+        for path in ("/library", "/organize", "/shares", f"/photo/{photo_id}", f"/thumb/{photo_id}")
+    }
+    made = viewer.post(
+        "/shares", data={"by": "memories", "key": "memory-0", "grain": "", "expires_on": ""}
+    )
+
+    for path, answer in [*answers.items(), ("POST /shares", made)]:
+        assert answer.status_code == 303, path
+        assert urlsplit(answer.headers["location"]).path == "/login", path
+    assert link_count(ben) == 1
+
+
 def test_with_names_off_a_shared_page_hides_the_owners_named_person(login_app):
     _, ben = _two_accounts_with_a_memory_each(login_app)
     conn = login_app.state.context.conn

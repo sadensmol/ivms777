@@ -21,7 +21,7 @@ from enum import StrEnum
 import numpy as np
 
 from config import Settings
-from embedding.store import read_vectors
+from embedding.store import read_vectors, vectors_revision
 from i18n import UserMessage
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,10 @@ class StackNotFound(StackError):
 
 class _Cancelled(Exception):
     """The owner asked the running job to stop."""
+
+
+class _Outdated(Exception):
+    """The library changed while the run compared it."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -162,29 +166,36 @@ def stacking_due(conn: sqlite3.Connection, owner_id: int, params: StackParams) -
         return False
     if row["requested_at"] is not None:
         return True
-    signature = _signature(_candidates(conn, owner_id), params)
-    return signature not in (row["signature"], row["cancelled_signature"])
+    fingerprint = _library_fingerprint(conn, owner_id)
+    return (_signature(fingerprint, params) != row["signature"]
+            and fingerprint != row["cancelled_signature"])
 
 
 def run_stacking(conn: sqlite3.Connection, owner_id: int, params: StackParams) -> StackOutcome:
     """Find the owner's stacks and replace the stored ones in one transaction.
 
-    SKIPPED when another fresh run holds the job; CANCELLED, with nothing written, when
-    the owner asked it to stop."""
+    SKIPPED when another fresh run holds the job, or when the library changed while it
+    compared (a new run is then queued); CANCELLED, with nothing written, when the owner
+    asked it to stop or cancelled this very library."""
     if not _claim(conn, owner_id):
         return StackOutcome.SKIPPED
     try:
         candidates = _candidates(conn, owner_id)
-        signature = _signature(candidates, params)
+        fingerprint = _fingerprint(candidates, vectors_revision(conn, owner_id))
         ordered = sorted(candidates, key=lambda pair: (pair[0].shot_at, pair[0].photo_id))
         _progress(conn, owner_id, STAGE_COMPARING, 0, len(ordered))
         try:
             groups = find_stacks(_stream(conn, owner_id, ordered), params)
-            _save(conn, owner_id, groups, signature)
+            _save(conn, owner_id, groups, fingerprint, params)
         except _Cancelled:
-            _finish(conn, owner_id, "cancelled", cancelled_signature=signature)
+            _finish(conn, owner_id, "cancelled")
             logger.info("stacking for owner %s cancelled", owner_id)
             return StackOutcome.CANCELLED
+        except _Outdated:
+            _finish(conn, owner_id, "idle", rerun=True)
+            logger.info("stacking for owner %s outdated by a library change; queued again",
+                        owner_id)
+            return StackOutcome.SKIPPED
     except BaseException:
         _finish(conn, owner_id, "idle")
         raise
@@ -194,12 +205,12 @@ def run_stacking(conn: sqlite3.Connection, owner_id: int, params: StackParams) -
 
 
 def request_run(conn: sqlite3.Connection, owner_id: int) -> None:
-    """Queue a run ("Find stacks again"). A running job is cancelled, so the queued run
-    starts on the next pass instead of being refused."""
+    """Queue a run ("Find stacks again") and forget an earlier cancel. A running job is
+    cancelled, so the queued run starts on the next pass instead of being refused."""
     now = _now()
     _ensure_row(conn, owner_id)
     conn.execute(
-        "UPDATE stack_runs SET requested_at = ?,"
+        "UPDATE stack_runs SET requested_at = ?, cancelled_signature = NULL,"
         " cancel_requested_at = CASE WHEN state = 'running' THEN ? ELSE cancel_requested_at END"
         " WHERE owner_id = ?",
         (now, now, owner_id),
@@ -207,11 +218,17 @@ def request_run(conn: sqlite3.Connection, owner_id: int) -> None:
 
 
 def request_cancel(conn: sqlite3.Connection, owner_id: int) -> None:
-    """Ask the running job to stop, and drop a queued run."""
+    """Ask the running job to stop and drop a queued run. The library as it is now is
+    remembered, so no run publishes stacks for it until it changes or the owner asks."""
+    fingerprint = _library_fingerprint(conn, owner_id)
     _ensure_row(conn, owner_id)
     conn.execute(
-        "UPDATE stack_runs SET cancel_requested_at = ?, requested_at = NULL WHERE owner_id = ?",
-        (_now(), owner_id),
+        "UPDATE stack_runs SET cancel_requested_at = ?, requested_at = NULL,"
+        " cancelled_signature = ?,"
+        " state = CASE WHEN state <> 'running' AND requested_at IS NOT NULL"
+        "   THEN 'cancelled' ELSE state END"
+        " WHERE owner_id = ?",
+        (_now(), fingerprint, owner_id),
     )
 
 
@@ -408,7 +425,7 @@ def _candidates(conn: sqlite3.Connection, owner_id: int) -> list[tuple[_Candidat
     for row in conn.execute(
         "SELECT id, shot_at, embedding_model FROM photos"
         " WHERE owner_id = ? AND embedding_model IS NOT NULL AND shot_at IS NOT NULL"
-        " AND thumb_key IS NOT NULL AND duplicate_of IS NULL"
+        " AND thumb_key IS NOT NULL AND duplicate_of IS NULL AND media_type = 'image'"
         " AND (stack_choice IS NULL OR stack_choice <> 'removed')"
         " ORDER BY id",
         (owner_id,),
@@ -420,11 +437,19 @@ def _candidates(conn: sqlite3.Connection, owner_id: int) -> list[tuple[_Candidat
     return found
 
 
-def _signature(candidates: list[tuple[_Candidate, str]], params: StackParams) -> str:
-    payload = json.dumps([
-        params.min_cosine, params.max_gap_seconds,
-        [[c.photo_id, c.shot_at.isoformat(), model] for c, model in candidates],
-    ])
+def _library_fingerprint(conn: sqlite3.Connection, owner_id: int) -> str:
+    """The owner's stackable library as it is now; reads no vector."""
+    return _fingerprint(_candidates(conn, owner_id), vectors_revision(conn, owner_id))
+
+
+def _fingerprint(candidates: list[tuple[_Candidate, str]], revision: str | None) -> str:
+    payload = json.dumps([revision, [[c.photo_id, c.shot_at.isoformat(), model]
+                                     for c, model in candidates]])
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _signature(fingerprint: str, params: StackParams) -> str:
+    payload = json.dumps([params.min_cosine, params.max_gap_seconds, fingerprint])
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
@@ -449,12 +474,19 @@ def _stream(
 
 
 def _save(conn: sqlite3.Connection, owner_id: int, groups: list[list[int]],
-          signature: str) -> None:
+          fingerprint: str, params: StackParams) -> None:
+    """Replace the stored stacks, unless the owner cancelled, cancelled this library, or
+    the library no longer is the one `groups` were found in."""
     _progress(conn, owner_id, STAGE_SAVING, 0, len(groups))
     now = _now()
     conn.execute("BEGIN IMMEDIATE")
     try:
         if _cancel_requested(conn, owner_id):
+            raise _Cancelled()
+        if _library_fingerprint(conn, owner_id) != fingerprint:
+            raise _Outdated()
+        row = _run_row(conn, owner_id)
+        if row is not None and row["cancelled_signature"] == fingerprint:
             raise _Cancelled()
         conn.execute("DELETE FROM stacks WHERE owner_id = ?", (owner_id,))
         for group in groups:
@@ -470,7 +502,7 @@ def _save(conn: sqlite3.Connection, owner_id: int, groups: list[list[int]],
             "UPDATE stack_runs SET state = 'done', stage = NULL, done = total, signature = ?,"
             " cancelled_signature = NULL, cancel_requested_at = NULL, finished_at = ?,"
             " updated_at = ? WHERE owner_id = ?",
-            (signature, now, now, owner_id),
+            (_signature(fingerprint, params), now, now, owner_id),
         )
     except BaseException:
         conn.execute("ROLLBACK")
@@ -491,14 +523,14 @@ def _claim(conn: sqlite3.Connection, owner_id: int) -> bool:
     return claimed.rowcount == 1
 
 
-def _finish(conn: sqlite3.Connection, owner_id: int, state: str,
-            cancelled_signature: str | None = None) -> None:
+def _finish(conn: sqlite3.Connection, owner_id: int, state: str, *,
+            rerun: bool = False) -> None:
     now = _now()
     conn.execute(
         "UPDATE stack_runs SET state = ?, stage = NULL, cancel_requested_at = NULL,"
-        " cancelled_signature = COALESCE(?, cancelled_signature), finished_at = ?,"
-        " updated_at = ? WHERE owner_id = ?",
-        (state, cancelled_signature, now, now, owner_id),
+        " requested_at = CASE WHEN ? THEN COALESCE(requested_at, ?) ELSE requested_at END,"
+        " finished_at = ?, updated_at = ? WHERE owner_id = ?",
+        (state, rerun, now, now, now, owner_id),
     )
 
 

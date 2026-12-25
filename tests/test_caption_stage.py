@@ -4,17 +4,20 @@ import pytest
 from fastapi.testclient import TestClient
 
 from albums.tribute import tribute_candidates
+from embedding.fakes import FakeEmbedder
 from inference.models_client import ModelsClient
 from ingest.caption import backfill_captions, caption_handler
-from ingest.jobs import enqueue, stage_counts
+from ingest.jobs import enqueue, reprocess_one, stage_counts
 from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
 from ingest.worker import drain
 from modelsvc.app import create_models_app
+from search.keyword import keyword_search
 from search.people import PersonPhotos
+from search.retriever import Query, candidates
 from storage.local import LocalStorage
-from tests.factories import add_face, add_face_group, add_person, add_photo
-from tests.fixtures import make_jpeg
+from tests.factories import add_face, add_face_group, add_person, add_photo, receive_clip
+from tests.fixtures import make_clip, make_jpeg, process_library
 
 VOCAB = load_vocab(Path("vocab.yaml"))
 
@@ -415,3 +418,34 @@ def test_a_caption_skipped_for_a_missing_thumbnail_heals_once_the_thumbnail_exis
 
     assert skipped == (0, {STUCK_ID: ("done", 0)}, None)
     assert (len(backend.calls), _caption_of(conn, STUCK_ID)) == (1, CAPTION["caption"])
+
+
+def _captioned_clip(ctx, tmp_path):
+    clip = make_clip(tmp_path / "src" / "trip.mp4", ("red", "green", "blue"), 7.0)
+    result = receive_clip(ctx.conn, ctx.originals, clip, rel_path="Trip/trip.mp4")
+    assert result.created is True
+    process_library(ctx)
+    return result.photo_id
+
+
+def test_search_finds_a_clip_by_the_caption_of_a_later_frame(media_ctx, color_models, tmp_path):
+    clip_id = _captioned_clip(media_ctx, tmp_path)
+
+    found = candidates(media_ctx.conn, FakeEmbedder(), 1, Query(text="field", k=5))
+
+    assert found.count(clip_id) == 1
+    assert keyword_search(media_ctx.conn, 1, "field", 10) == [clip_id]
+    assert keyword_search(media_ctx.conn, 1, "sea", 10) == [clip_id]
+
+
+def test_re_captioning_a_clip_replaces_its_old_frame_captions_in_search(
+    media_ctx, color_models, tmp_path
+):
+    clip_id = _captioned_clip(media_ctx, tmp_path)
+    color_models.words["blue"] = "boat"
+
+    reprocess_one(media_ctx.conn, clip_id, "caption")
+    process_library(media_ctx)
+
+    assert keyword_search(media_ctx.conn, 1, "boat", 10) == [clip_id]
+    assert keyword_search(media_ctx.conn, 1, "sea", 10) == []

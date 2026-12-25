@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import re
 import string
@@ -20,6 +22,7 @@ from feed.language import set_language as set_film_language
 from feed.saved_voices import create_voice
 from feed.voice_hearing import hear_takes
 from feed.voice_preview import PreviewJob, PreviewText
+from inference.fakes import FakeInferenceClient
 from inference.models_client import ModelsClient
 from ingest.people import Relation, set_relation
 from ingest.vocab import load_vocab
@@ -40,6 +43,7 @@ from tests.pages import (
 from tests.test_voice_hearing import FakeASR, a_take
 from tests.test_voice_preview import HookedStorage
 from tests.test_web_feed import FakeModels
+from web.accounts_api import NO_TOKENS
 from web.app import create_app
 
 NAV_LABELS = ("Upload", "Library", "Chat", "Organize", "People", "Voices")
@@ -496,6 +500,27 @@ def _assert_russian_page(client, page: str) -> None:
     assert has_cyrillic(visible_text(main(body))), page
 
 
+SIGNUP_PASS = "pass8chr"
+ADMIN_LOGIN = "ru_admin"
+USER_LOGIN = "ru_user"
+USER_ID = 2
+QUESTION = "hello there"
+
+
+def _accounts(tmp_path) -> tuple[TestClient, TestClient]:
+    app = create_app(Settings(
+        data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+        models_base_url="http://models.invalid:9000", require_login=True,
+    ))
+    clients = []
+    for login in (ADMIN_LOGIN, USER_LOGIN):
+        client = TestClient(app, follow_redirects=False)
+        signed_up = client.post("/signup", data={"login": login, "password": SIGNUP_PASS})
+        assert signed_up.status_code == 303
+        clients.append(client)
+    return clients[0], clients[1]
+
+
 class TestPagesInRussian:
     """With Russian chosen, every page sets `<html lang='ru'>` and shows its fixed text in Russian."""
 
@@ -515,6 +540,42 @@ class TestPagesInRussian:
 
         _assert_russian_page(client, f"/photo/{photo}")
         _assert_russian_page(client, f"/people/{person}")
+
+    def test_the_accounts_page_renders_in_russian(self, tmp_path):
+        admin, _ = _accounts(tmp_path)
+        store_language(admin, "ru")
+
+        _assert_russian_page(admin, "/admin/accounts")
+        assert "unlimited" not in visible_text(admin.get("/admin/accounts").text)
+
+    def test_the_token_count_in_the_nav_reads_in_russian(self, tmp_path):
+        _, user = _accounts(tmp_path)
+        set_setting(user.app.state.context.conn, USER_ID, SETTING_KEY, "ru")
+
+        count = nav(user.get("/library").text).text
+
+        assert "token" not in count
+        assert re.search(r"\b100\s+[А-Яа-яЁё]", count)
+
+    def test_the_no_tokens_refusal_reads_in_russian(self, tmp_path, monkeypatch):
+        fake = FakeInferenceClient(responses=[json.dumps({"tool": "none", "query": None})],
+                                   streams=[["Hello."]])
+        monkeypatch.setattr(Settings, "build_inference_client", lambda self: (fake, "fake"))
+        _, user = _accounts(tmp_path)
+        conn = user.app.state.context.conn
+        set_setting(conn, USER_ID, SETTING_KEY, "ru")
+        conn.execute("UPDATE accounts SET tokens_spent = ? WHERE id = ?",
+                     (user.app.state.context.settings.free_tokens, USER_ID))
+
+        marker = hmac.new(user.cookies["ivms777_session"].encode("ascii"), b"ivms777 csrf",
+                          hashlib.sha256).hexdigest()
+        body = user.get("/chat/stream", params={"q": QUESTION, "csrf": marker}).text
+        deltas = [json.loads(line[len("data: "):])["delta"] for line in body.splitlines()
+                  if line.startswith("data: ") and '"delta"' in line]
+        refusal = "".join(deltas)
+
+        assert refusal == i18n.translate("ru", NO_TOKENS)
+        assert has_cyrillic(refusal)
 
 
 def _refuse_taken_name(client):

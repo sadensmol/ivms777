@@ -792,12 +792,22 @@ def test_the_payload_cannot_close_its_own_script_tag(client):
     assert Page(html).find_all("b") == []
 
 
-def test_only_close_and_cancel_are_offered_while_a_film_is_being_made(client):
+def test_only_close_and_cancel_are_offered_while_a_film_is_being_made(client, monkeypatch):
     # A run has already read the notes and cannot act on an edit, and the language
     # pills would switch to a film nobody is building (§11.1).
+    # Regression: on a busy host the fake build ended before the GET, so is-building was gone.
+    release = threading.Event()
+    answer = FakeModels.text_complete
+
+    def held(self, *args, **kwargs):
+        assert release.wait(10)
+        return answer(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeModels, "text_complete", held)
     client.post("/feed/memory-0/note", data={"at": 2, "text": "before the build"})
     client.post("/feed/memory-0/prepare", data={"lang": "en"}, follow_redirects=False)
     body = client.get("/feed/memory-0").text
+    release.set()
     buttons = Page(body).buttons()
     assert "×" in buttons
     assert not _offers_download(body)

@@ -318,6 +318,28 @@ class TestPeopleFilter:
         rest = _query(location).get("q", [""])[0].lower()
         assert "anna" not in rest and "maria" not in rest
 
+    @pytest.mark.parametrize(
+        "bad_id",
+        [
+            pytest.param("9" * 40, id="forty-digits"),
+            pytest.param(str(2**63), id="above-int64"),
+            pytest.param("²", id="superscript-digit"),
+        ],
+    )
+    def test_an_out_of_range_person_id_is_ignored_like_an_unknown_one(self, lib, bad_id):
+        # An id past SQLite's integer range or a non-ASCII digit made these pages answer HTTP 500.
+        client = TestClient(lib.client.app, raise_server_exceptions=False)
+        selection = {"person": f"{lib.anna},{bad_id}"}
+
+        library = client.get("/library", params=selection)
+        leaf = client.get("/photo/3", params={"ctx": "library", **selection})
+
+        assert library.status_code == 200, library.status_code
+        assert _tiles(library.text) == [5, 3, 1]
+        assert leaf.status_code == 200, leaf.status_code
+        assert urlsplit(_href(leaf.text, "Previous (←)")).path == "/photo/5"
+        assert urlsplit(_href(leaf.text, "Next (→)")).path == "/photo/1"
+
 
 class TestPeopleFilterRegressions:
     """Regressions of the People filter: the clauses the main tests do not pin."""

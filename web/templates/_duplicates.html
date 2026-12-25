@@ -12,7 +12,7 @@
         {% if d.id == photo_id %}
           <img src="/thumb/{{ d.id }}" loading="lazy" alt="">
         {% else %}
-          <a href="/photo/{{ d.id }}?ctx=duplicates:{{ photo_id }}"
+          <a href="/photo/{{ d.id }}?ctx=duplicates:{{ photo_id }}{% if map_return %}&{{ map_return }}{% endif %}"
              onclick="location.replace(this.href);return false;">
             <img src="/thumb/{{ d.id }}" loading="lazy" alt="">
           </a>
@@ -25,7 +25,7 @@
           <span class="hint">{{ t("Removing…") }}</span>
         {% else %}
           <button class="reprocess-btn danger"
-                  hx-post="/photo/{{ photo_id }}/duplicates/{{ d.id }}/remove"
+                  hx-post="/photo/{{ photo_id }}/duplicates/{{ d.id }}/remove{% if map_return %}?{{ map_return }}{% endif %}"
                   hx-target="#duplicates" hx-swap="outerHTML"
                   hx-confirm="{{ t("Remove this photo from the library? The file on your disk stays.") }}">{{ t("Remove from library") }}</button>
         {% endif %}
@@ -33,7 +33,7 @@
     {% endfor %}
   </div>
   <button class="show-more"
-          hx-post="/photo/{{ photo_id }}/duplicates/remove-all"
+          hx-post="/photo/{{ photo_id }}/duplicates/remove-all{% if map_return %}?{{ map_return }}{% endif %}"
           hx-target="#duplicates" hx-swap="outerHTML"
           hx-confirm="{{ t("Remove every photo of this group except the main photo from the library? The files on your disk stay.") }}">{{ t("Remove all duplicates — keep the main photo") }}</button>
   <p class="duplicate-error" hidden></p>

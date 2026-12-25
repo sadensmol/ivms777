@@ -1599,7 +1599,10 @@ def test_a_cancel_during_the_publication_waits_for_it_and_the_test_stays(client,
     voice, _ = ready_voice(client)
     gated = GatedStorage(ctx(client).voices, _audio_for(EN_2))
     monkeypatch.setattr(ctx(client), "voices", gated)
+    # Regression: a store that began before the start response read the state held that response 10 s.
+    spoken = models.hold(EN_2)
     _test(client, voice.id)
+    spoken.set()
     assert gated.entered.wait(10)
     replies = {}
     canceller = threading.Thread(

@@ -7,10 +7,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from accounts.store import csrf_token
 from albums.memory_store import Memory, replace_memories
 from config import Settings
 from tests.factories import add_photo
 from tests.pages import visible_text
+from web.accounts_api import CSRF_HEADER, SESSION_COOKIE
 from web.app import create_app
 
 PASSWORD = "pass8chr"
@@ -53,6 +55,7 @@ def accounts(app) -> list[TestClient]:
     for login in LOGINS:
         client = TestClient(app, follow_redirects=False)
         assert client.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+        client.headers[CSRF_HEADER] = csrf_token(client.cookies[SESSION_COOKIE])
         clients.append(client)
     return clients
 
