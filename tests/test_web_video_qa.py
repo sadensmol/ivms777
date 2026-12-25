@@ -1,5 +1,6 @@
-"""TECH-85 AC1, AC4, AC5, AC7, AC9, AC10, AC11, AC13, AC14: Make video on the film page,
-the Generated videos grid and the video page (design §11.2, §13, §13.1, §13.2).
+"""TECH-85 AC1, AC4, AC5, AC7, AC9, AC11, AC13, AC14 and TECH-186 AC2, AC6, AC8: Make
+video on the film page, the Generated videos grid and the video page (design §11.2, §13,
+§13.1, §13.2).
 
 The models client is `FakeVideoModels` (tests/test_video_build_qa.py): a fake at the
 real `ModelsClient` contract, so the job, the stitch and the store all run for real.
@@ -13,14 +14,18 @@ import pytest
 from fastapi.testclient import TestClient
 
 from config import Settings
+from feed import video as video_module
 from feed.video import VideoStorage
+from inference.models_client import FilmError, VideoSpec
 from storage.local import LocalStorage
-from tests.i18n_qa.support import main, store_language, visible_text
+from tests.i18n_qa.support import has_cyrillic, main, store_language, visible_text
 from tests.test_video_build_qa import (
+    JOB,
     FakeVideoModels,
     close_color,
     insert_attempt,
     insert_ready_video,
+    job_status,
     make_ready_film,
     mean_color,
 )
@@ -35,12 +40,19 @@ QUICK_SHOTS = (1.0, 1.0)
 PASSWORD = "pass8chr"
 VIDEO_TITLE = "Harbour morning, generated"
 STAGE_NAMES = re.compile(
-    r"reading the film|writing the camera directions|animating|joining the shots"
-    r"|adding the voice and music|saving the video")
+    r"reading the film|writing the camera directions|waiting for a GPU|renting a GPU"
+    r"|starting the video model|animating|returning the GPU|fetching the clips"
+    r"|joining the shots|adding the voice and music|saving the video")
 GENERATED_BADGE = re.compile(r"\bGenerated\b(?! videos)")
 VIDEO_LINK = re.compile(r'href="/video/(\d+)\?ctx=videos"')
 RED = (200, 30, 30)
 BLUE = (30, 30, 200)
+OTHER_JOB = "9b2e7d41-0c3a-4f6e-8a1d-5e4f3c2b1a09"
+NOT_SET_UP = VideoSpec(offered=False, model=None,
+                       reason="the video service is not set up on this device")
+NOT_SET_UP_LINE = "no video service set up"
+NOT_SET_UP_LINE_RU = "не настроен сервис видео"
+SETTLE_S = 0.3
 
 
 def _stores(settings: Settings) -> VideoStorage:
@@ -75,6 +87,15 @@ def _app(settings: Settings, monkeypatch, fake: FakeVideoModels):
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(Settings, "build_models_client", lambda self: fake)
     return create_app(settings)
+
+
+def _text(html: str) -> str:
+    return " ".join(visible_text(html).split())
+
+
+@pytest.fixture(autouse=True)
+def quick_polls(monkeypatch):
+    monkeypatch.setattr(video_module, "POLL_SECONDS", 0.0, raising=False)
 
 
 @pytest.fixture
@@ -256,32 +277,142 @@ def test_the_film_page_shows_a_job_stopped_by_a_restart_as_interrupted(client):
     assert "interrupted" in visible_text(body).lower()
 
 
-# --- AC10: no video model on the jetson -----------------------------------------------
+# --- TECH-186 AC6: Make video is offered only where the video service is set up ------
 
 
-@pytest.fixture
-def jetson(tmp_path, monkeypatch):
-    settings = Settings(data_dir=tmp_path, profile="jetson", use_fake_embedder=True,
-                        use_fake_inference=True, models_base_url="http://models.invalid:9000",
-                        require_login=False)
-    app = _app(settings, monkeypatch, FakeVideoModels())
+def _profile_settings(tmp_path, profile: str) -> Settings:
+    return Settings(data_dir=tmp_path, profile=profile, use_fake_embedder=True,
+                    use_fake_inference=True, models_base_url="http://models.invalid:9000",
+                    require_login=False)
+
+
+@pytest.mark.parametrize("profile", ["mac", "jetson", "cloud"])
+def test_without_the_video_service_the_film_page_says_it_is_not_set_up_and_refuses(
+        tmp_path, monkeypatch, profile):
+    unset = FakeVideoModels(spec=NOT_SET_UP)
+    app = _app(_profile_settings(tmp_path, profile), monkeypatch, unset)
+    make_ready_film(app.state.context.conn, _stores(app.state.context.settings),
+                    seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        page = browser.get(FILM_PAGE).text
+        refused = browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+
+    assert NOT_SET_UP_LINE in _text(page).lower(), _text(page)
+    assert f'action="{MAKE_VIDEO}"' not in page
+    assert 400 <= refused.status_code < 600, refused.status_code
+    assert NOT_SET_UP_LINE in _text(refused.text).lower(), refused.text
+    assert unset.films == [] and unset.pictures == []
+
+
+def test_without_the_video_service_the_russian_film_page_says_it_is_not_set_up(
+        settings, monkeypatch):
+    app = _app(settings, monkeypatch, FakeVideoModels(spec=NOT_SET_UP))
     make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
-    with TestClient(app) as test_client:
-        yield test_client
+    with TestClient(app) as browser:
+        store_language(browser, "ru")
+        page = browser.get(FILM_PAGE).text
+
+    assert NOT_SET_UP_LINE_RU in _text(page), _text(page)
+    assert f'action="{MAKE_VIDEO}"' not in page
 
 
-def test_the_jetson_film_page_says_it_has_no_video_model(jetson):
-    body = jetson.get(FILM_PAGE).text
+def test_the_jetson_film_page_offers_make_video_when_the_video_service_is_set_up(
+        tmp_path, monkeypatch):
+    app = _app(_profile_settings(tmp_path, "jetson"), monkeypatch, FakeVideoModels())
+    make_ready_film(app.state.context.conn, _stores(app.state.context.settings),
+                    seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        page = browser.get(FILM_PAGE).text
 
-    assert "no video model" in visible_text(body).lower()
-    assert f'action="{MAKE_VIDEO}"' not in body
+    assert f'action="{MAKE_VIDEO}"' in page
+    assert "Make video" in visible_text(page)
 
 
-def test_a_direct_make_video_on_the_jetson_is_refused_with_the_reason(jetson):
-    response = jetson.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+# --- TECH-186 AC2: the stages of the film job in Russian -----------------------------
 
-    assert 400 <= response.status_code < 600, response.status_code
-    assert "no video model" in response.text.lower()
+
+def test_the_russian_progress_names_the_gpu_rent_stage(settings, monkeypatch):
+    held = FakeVideoModels(statuses=(job_status("running", "renting_gpu", 0),), hold_poll=1)
+    app = _app(settings, monkeypatch, held)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        store_language(browser, "ru")
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            assert held.entered.wait(EVENT_WAIT_S), "the job never polled its stage twice"
+            progress = _text(browser.get(f"{MAKE_VIDEO}/progress?lang=en").text)
+        finally:
+            browser.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"}, follow_redirects=False)
+            _settle(app, held)
+
+    stage, _, percent = progress.partition("·")
+    assert re.search(r"\b\d{1,3}%", percent), progress
+    assert "renting a GPU" not in progress, progress
+    assert has_cyrillic(stage), progress
+
+
+# --- TECH-186 AC4: the film page shows the video service's failure ------------------
+
+
+def test_a_failed_film_job_shows_the_video_service_reason_on_the_film_page(
+        settings, monkeypatch):
+    failing = FakeVideoModels(statuses=(job_status("failed", "finished", 0, error=FilmError(
+        code="time_cap_reached", message="QA-CAP-ON-PAGE")),))
+    app = _app(settings, monkeypatch, failing)
+    conn = app.state.context.conn
+    make_ready_film(conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            failed = _wait_until(lambda: conn.execute(
+                "SELECT count(*) FROM videos WHERE status = 'failed'").fetchone()[0] == 1,
+                timeout=EVENT_WAIT_S)
+            page = _text(browser.get(FILM_PAGE).text)
+        finally:
+            _settle(app, failing)
+
+    assert failed, "the film job was not stored as failed"
+    assert "video service" in page.lower(), page
+    assert "time_cap_reached" in page, page
+    assert "QA-CAP-ON-PAGE" in page, page
+
+
+# --- TECH-186 AC8: an app restart cancels the job of an interrupted attempt -----------
+
+
+def test_an_app_restart_cancels_the_video_job_of_an_interrupted_attempt(
+        client, settings, monkeypatch):
+    insert_attempt(client.app.state.context.conn, owner_id=1, group_id=_film_group(client),
+                   status="running", decisions={"job": JOB})
+    after = FakeVideoModels()
+
+    restarted = _app(settings, monkeypatch, after)
+    with TestClient(restarted) as again:
+        cancelled = _wait_until(lambda: JOB in after.cancelled, timeout=EVENT_WAIT_S)
+        body = again.get(FILM_PAGE).text
+
+    assert cancelled, after.cancelled
+    assert after.cancelled == [JOB]
+    assert "interrupted" in visible_text(body).lower()
+
+
+def test_an_app_restart_cancels_only_running_attempts_that_hold_a_job(
+        client, settings, monkeypatch):
+    conn, group_id = client.app.state.context.conn, _film_group(client)
+    insert_attempt(conn, owner_id=1, group_id=group_id, status="running", language="ru")
+    insert_attempt(conn, owner_id=1, group_id=group_id, status="failed", error="QA failed",
+                   decisions={"job": OTHER_JOB})
+    insert_attempt(conn, owner_id=1, group_id=group_id, status="running",
+                   decisions={"job": JOB})
+    after = FakeVideoModels()
+
+    restarted = _app(settings, monkeypatch, after)
+    with TestClient(restarted):
+        cancelled = _wait_until(lambda: JOB in after.cancelled, timeout=EVENT_WAIT_S)
+        time.sleep(SETTLE_S)
+
+    assert cancelled, after.cancelled
+    assert after.cancelled == [JOB]
 
 
 # --- AC9, AC11: accounts ----------------------------------------------------------------
@@ -310,9 +441,9 @@ def test_a_second_account_waits_for_the_running_video_and_never_cancels_it(accou
     make_ready_film(conn, _stores(settings), owner_id=2, seconds=QUICK_SHOTS,
                     colors=(BLUE, BLUE))
     def colors() -> list[str]:
-        return ["anna" if close_color(mean_color(call.image), RED)
-                else "ben" if close_color(mean_color(call.image), BLUE) else "other"
-                for call in held.clips]
+        return ["anna" if close_color(mean_color(image), RED)
+                else "ben" if close_color(mean_color(image), BLUE) else "other"
+                for image in held.pictures]
 
     try:
         anna.post(MAKE_VIDEO, data={"lang": "en"})
@@ -324,7 +455,7 @@ def test_a_second_account_waits_for_the_running_video_and_never_cancels_it(accou
     finally:
         _settle(app, held)
 
-    assert while_anna_runs == ["anna"]
+    assert while_anna_runs and set(while_anna_runs) == {"anna"}
     assert done, colors()
     seen = colors()
     first_ben = seen.index("ben")

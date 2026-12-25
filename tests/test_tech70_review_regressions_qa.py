@@ -43,7 +43,7 @@ def test_the_built_wheel_ships_animation_and_the_models_entrypoint_dependencies(
     assert result.returncode == 0, result.stdout + result.stderr
     wheels = list((tmp_path / "wheel").glob("*.whl"))
     assert len(wheels) == 1
-    required = {"modelsvc/app.py", "animation/__init__.py", "animation/ltx_video.py"}
+    required = {"modelsvc/app.py", "animation/__init__.py", "animation/anemica.py"}
     entrypoint = ast.parse((REPO / "modelsvc/app.py").read_text(encoding="utf-8"))
     for node in entrypoint.body:
         if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
