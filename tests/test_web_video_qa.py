@@ -10,6 +10,7 @@ import re
 import time
 from collections.abc import Callable
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -556,3 +557,27 @@ def test_the_new_video_texts_are_shown_in_russian(client, settings):
     page_text = visible_text(main(page))
     assert "Download" not in page_text
     assert "Generated" not in page_text
+
+
+def test_an_app_restart_cancels_every_interrupted_job_when_one_cancel_fails(
+        client, settings, monkeypatch):
+    # One cancel that fails must not leave the next interrupted job's rented GPU running.
+    class FirstCancelFails(FakeVideoModels):
+        def cancel_film(self, job: str, *, timeout: float = 30.0) -> None:
+            super().cancel_film(job, timeout=timeout)
+            if job == OTHER_JOB:
+                raise httpx.ConnectError("QA models service down")
+
+    conn, group_id = client.app.state.context.conn, _film_group(client)
+    insert_attempt(conn, owner_id=1, group_id=group_id, status="running",
+                   decisions={"job": OTHER_JOB})
+    insert_attempt(conn, owner_id=1, group_id=group_id, status="running", language="ru",
+                   decisions={"job": JOB})
+    after = FirstCancelFails()
+
+    restarted = _app(settings, monkeypatch, after)
+    with TestClient(restarted):
+        both = _wait_until(lambda: {OTHER_JOB, JOB} <= set(after.cancelled),
+                           timeout=EVENT_WAIT_S)
+
+    assert both, after.cancelled
