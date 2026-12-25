@@ -1357,8 +1357,8 @@ def test_the_test_panel_sits_outside_the_list_and_the_texts_inside_it(client):
     body = leaf(client, voice.id)
     listing = _voices(body)
     panel = section(body, "div", id="voice-preview")
-    assert panel and not section(listing, "div", id="voice-preview")
     assert Page(panel).buttons().count("Generate") == 1
+    assert "Generate" not in Page(listing).buttons()
     field = Page(panel).find_all("textarea")
     assert [(e.attrs.get("maxlength"), e.attrs.get("placeholder")) for e in field] == [
         ("300", f"Type what «{voice.name}» should say")]
@@ -2244,9 +2244,9 @@ def test_the_leaf_header_menu_tabs_and_outside_parts(client):
                          "voice keep their sound until you regenerate them.")]
     assert _tabs(body) == {"recordings": "true", "test": "false"}
     listing = _voices(body)
-    for outside in ("voice-recorder", "voice-preview"):
-        assert section(body, "div", id=outside), outside
-        assert not section(listing, "div", id=outside), outside
+    for control in ("Start recording", "Generate"):
+        assert control in Page(body).buttons(), control
+        assert control not in Page(listing).buttons(), control
     assert not any("data-from-grid" in e.attrs for e in Page(body).elements)
 
 

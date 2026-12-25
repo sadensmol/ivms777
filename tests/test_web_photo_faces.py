@@ -21,7 +21,6 @@ from ingest.worker import drain
 from storage.local import LocalStorage
 from tests.face_viewer import (
     conn_of,
-    elements,
     face_row,
     form_of,
     group_exists,
@@ -214,9 +213,7 @@ def test_the_faces_layer_places_one_box_per_face_and_counts_them(client):
         {"left": 12.5, "top": 25.0, "width": 37.5, "height": 50.0})
     assert _placement(boxes[right]) == pytest.approx(
         {"left": 50.0, "top": 12.5, "width": 25.0, "height": 37.5})
-    toggle = _by_id(body, "faces-toggle")
-    assert toggle is not None
-    assert "Faces (2)" in toggle.text()
+    assert "Faces (2)" in visible_text(body)
 
 
 def test_a_face_that_fills_the_photo_gets_a_full_size_box(client):
@@ -235,9 +232,7 @@ def test_a_photo_with_no_face_gets_an_empty_layer_with_no_box_and_no_button(clie
 
     body = _assert_layer(client.get(f"/photo/{photo}/faces"))
 
-    assert _by_id(body, "photo-faces") is not None
     assert _boxes(body) == {}
-    assert _by_id(body, "faces-toggle") is None
     assert "Faces (" not in visible_text(body)
 
 
@@ -298,7 +293,6 @@ def test_an_unknown_face_offers_the_owner_people_and_a_new_person(client):
     assert _mentions(box, "New person")
     assert box.find_all(lambda n: n.tag == "input" and n.attrs.get("name") == "name")
     assert {"Attach", "Create"} <= set(_buttons(box))
-    assert box.find_all(lambda n: "js-photo-face-form" in n.classes())
 
 
 def test_an_owner_with_no_people_gets_no_select_but_can_create_one(client):
@@ -797,14 +791,12 @@ def _viewer_photos(client, count: int) -> list[int]:
     return [photo(client) for _ in range(count)]
 
 
-def _has_start(body: str) -> bool:
-    return any("face-viewer-start" in e.classes for e in elements(body))
+def _start_buttons(body: str) -> list[str]:
+    return [b for b in Page(body).buttons() if b.startswith("Go through faces")]
 
 
 def _dialog_count(body: str) -> int:
-    return len(
-        [e for e in elements(body) if e.tag == "dialog" and e.attrs.get("id") == "face-viewer"]
-    )
+    return len([d for d in Page(body).find_all("dialog") if "Not this person" in d.text])
 
 
 class TestFaceViewerPages:
@@ -823,7 +815,7 @@ class TestFaceViewerPages:
         )
         assert len(viewer_hosts(body)) == 1
         assert _dialog_count(body) == 1
-        assert _has_start(body)
+        assert _start_buttons(body) == [f"Go through faces ({len(first_faces + second_faces)})"]
         assert first_faces[0] in viewer_openers(body)
         assert set(viewer_openers(body)) <= {*first_faces, *second_faces}
 

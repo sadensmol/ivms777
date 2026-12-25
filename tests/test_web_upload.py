@@ -139,6 +139,14 @@ def _pick(picks: list[list[str]], language: str = "en") -> list[dict]:
     return json.loads(result.stdout)
 
 
+def _reloaded(client, triggered: list[list[str]]) -> list[str | None]:
+    """The fragment URL each `refresh` event of the upload script reloads on the served page."""
+    page = Page(client.get("/upload").text)
+    loaders = {f"#{e.attrs['id']}": e.attrs.get("hx-get") for e in page.elements if "id" in e.attrs}
+    return sorted((loaders.get(target) for target, event in triggered if event == "refresh"),
+                  key=str)
+
+
 def _without_selection(state: dict) -> dict:
     return {key: value for key, value in state.items() if key != "selected"}
 
@@ -288,20 +296,19 @@ def test_an_empty_library_fragment_says_there_are_no_folders(client):
     assert "No folders yet — add one below." in visible_text(response.text)
 
 
-def test_a_finished_upload_reloads_the_folder_list():
+def test_a_finished_upload_reloads_the_folder_list(client):
     result = _upload_ends(200)
 
     assert result["ended"] is True
-    assert ["#folders", "refresh"] in result["triggered"]
-    assert ["#progress", "refresh"] in result["triggered"]
+    assert _reloaded(client, result["triggered"]) == ["/upload/folders", "/upload/progress"]
 
 
-def test_a_failed_upload_still_reloads_the_folder_list():
+def test_a_failed_upload_still_reloads_the_folder_list(client):
     result = _upload_ends(500)
 
     assert result["ended"] is True
     assert result["status"].startswith("upload failed:")
-    assert result["triggered"] == [["#folders", "refresh"]]
+    assert _reloaded(client, result["triggered"]) == ["/upload/folders"]
 
 
 @pytest.mark.parametrize("url", ["/upload", "/upload/folders"])

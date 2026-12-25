@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -4846,32 +4846,6 @@ def _run_page(client_layout, scenario: str, *, local: dict[str, str] | None = No
                           check=False)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
-
-
-def _elements(node: dict) -> Iterator[dict]:
-    for child in node["children"]:
-        if isinstance(child, dict):
-            yield child
-            yield from _elements(child)
-
-
-def _classes(node: dict) -> list[str]:
-    return node["attrs"].get("class", "").split()
-
-
-def _text_layout(node: dict) -> str:
-    return "".join(child if isinstance(child, str) else _text_layout(child)
-                   for child in node["children"])
-
-
-def _by_id(root: dict, element_id: str) -> dict | None:
-    return next((el for el in _elements(root) if el["attrs"].get("id") == element_id), None)
-
-
-def _page_tree(client_layout) -> dict:
-    tree = _Tree()
-    tree.feed(client_layout.get(PAGE).text)
-    return tree.root
 
 
 def test_regenerate_is_the_first_button_of_the_settings_form_beside_its_fields(client_layout):

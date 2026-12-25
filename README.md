@@ -289,9 +289,13 @@ containers, see above); jetson and cloud always run containerised.
 
 ```bash
 uv sync                # app/worker/CLI stay torch-free
-uv run pytest
-uv run ruff check .
+make test              # the test suite
+make lint              # ruff, then the project-file checks
 ```
+
+`make lint` is part of the loop: it runs `ruff check` and the checks of rules no test
+reads, such as the one-model-process boundary, the shader/catalogue parity, the Russian
+catalog, the app image packages and the player deployment (`docs/testing.md`).
 
 `uv sync --extra models` additionally installs torch/transformers, needed only
 to run the `models` service itself or its `slow`-marked tests

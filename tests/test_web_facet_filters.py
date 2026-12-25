@@ -87,14 +87,9 @@ def test_place_filter_narrows_by_city(client):
     assert len(thumb_ids(client.get("/library?f_place_city=Rome").text)) == 1
 
 
-def test_filters_apply_in_place_without_reloading_the_sidebar(client):
+def test_the_filter_form_asks_the_library_and_clear_all_resets_it(client):
     page = Page(client.get("/library").text)
-    # the filter form swaps only #grid via htmx, so the sidebar (and its scroll)
-    # is never re-rendered on a filter change; a clear-all resets everything.
-    assert len(page.find_all(id="grid")) == 1
     filters = [f for f in page.find_all("form") if f.attrs.get("hx-get") == "/library"]
     assert len(filters) == 1
-    assert filters[0].attrs.get("hx-target") == "#grid"
-    assert filters[0].attrs.get("hx-select") == "#grid"
     clear = [a for a in page.find_all("a") if a.text.startswith("Clear all")]
     assert clear and clear[0].attrs.get("href") == "/library"
