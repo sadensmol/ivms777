@@ -346,6 +346,24 @@ class FakeBackend:
                 "seconds": (len(frames) - 1) / FPS, "fps": FPS, "width": VIDEO_WIDTH,
                 "height": height, "model": "fake-video"}
 
+    def video_spec(self) -> dict:
+        return {"offered": False, "reason": ""}
+
+    def start_film(self, shots: list[dict]) -> str:
+        """An in-memory film job that is finished at once: every shot's photograph held
+        still for its seconds, as a real MP4."""
+        return ""
+
+    def film_status(self, job: str) -> dict:
+        return {"status": "queued", "stage": "queued", "percent": 0, "error": None,
+                "shots_ready": []}
+
+    def cancel_film(self, job: str) -> dict:
+        return {"status": "queued"}
+
+    def film_clip(self, job: str, shot: int) -> bytes:
+        return b""
+
     def detect_faces(self, image: bytes) -> dict:
         if self._catalog.face_model_for(self._profile) is None:
             raise FaceNotOffered("finding faces is not offered on this device yet")

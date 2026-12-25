@@ -680,6 +680,39 @@ def video_model_for(profile: str) -> ModelEntry | None:
     return None
 
 
+@dataclass(frozen=True)
+class VideoService:
+    """A video model that runs outside this box, behind its own job API (§4.1, §11.2):
+    nothing to fetch, load or budget, only the limits its API accepts."""
+
+    key: str
+    display: str
+    max_shots: int
+    min_seconds: int
+    max_seconds: int
+    max_photo_bytes: int
+    max_prompt_chars: int
+    max_body_bytes: int
+    frame: tuple[int, int]  # the width and height it renders at
+    note: str
+
+
+VIDEO_SERVICE = VideoService(
+    key="anemica-wan2.2-i2v",
+    display="anemica · Wan 2.2 image-to-video",
+    max_shots=40,
+    min_seconds=1,
+    max_seconds=30,
+    max_photo_bytes=2 * 1024 * 1024,
+    max_prompt_chars=2000,
+    max_body_bytes=24 * 1024 * 1024,
+    frame=(832, 480),
+    note="Our own photo-to-video service: one job per film on a rented Vast.ai GPU, "
+         "clips saved to its R2 bucket for 7 days. The limits are anemica's "
+         "docs/api.md (POST /jobs).",
+)
+
+
 def cloning_languages(profile: str) -> tuple[str, ...]:
     """The film languages a saved voice can narrate on `profile`, in the order the
     feed lists its languages."""

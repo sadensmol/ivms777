@@ -77,6 +77,11 @@ def start_video(conn: sqlite3.Connection, owner_id: int, group_id: int, language
     return int(video_id)
 
 
+def note_job(conn: sqlite3.Connection, video_id: int, job: str) -> None:
+    """Record the video service's job id on a `running` attempt, so an app restart can
+    cancel that job (§11.2)."""
+
+
 def finish_video(conn: sqlite3.Connection, store: Storage, video_id: int,
                  finished: FinishedVideo) -> None:
     """Mark the attempt ready, then delete the older ready video of the same memory and

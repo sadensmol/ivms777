@@ -16,6 +16,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import nullcontext
 
+from animation.anemica import AnemicaClient, R2Reader
 from models import catalog
 from modelsvc.activity import Activity
 from modelsvc.backends.base import (
@@ -63,6 +64,8 @@ class CompositeBackend:
         profile: str = "mac",
         activity: Activity | None = None,
         bakes: VoiceBakes | None = None,
+        anemica: AnemicaClient | None = None,
+        r2: R2Reader | None = None,
     ) -> None:
         self._embed = embed
         self._caption = caption
@@ -83,6 +86,10 @@ class CompositeBackend:
         self._activity = activity if activity is not None else Activity()
         self._bakes = bakes
         self._gate = bakes.gate if bakes is not None else VoiceGate()
+        # Make video's job API and the bucket its clips are read from (§5.1, §11.2).
+        # None when the models service has no anemica secrets.
+        self._anemica = anemica
+        self._r2 = r2
 
     # --- conveyor plumbing ---
     def _run(self, needed, priority, label, fn):
@@ -248,6 +255,22 @@ class CompositeBackend:
             raise VideoInputRefused(result["refused"])
         return {key: result[key] for key in
                 ("video", "last_frame", "seconds", "fps", "width", "height", "model")}
+
+    def video_spec(self) -> dict:
+        return {"offered": False, "reason": ""}
+
+    def start_film(self, shots: list[dict]) -> str:
+        return ""
+
+    def film_status(self, job: str) -> dict:
+        return {"status": "queued", "stage": "queued", "percent": 0, "error": None,
+                "shots_ready": []}
+
+    def cancel_film(self, job: str) -> dict:
+        return {"status": "queued"}
+
+    def film_clip(self, job: str, shot: int) -> bytes:
+        return b""
 
     def detect_faces(self, image: bytes) -> dict:
         entry = catalog.face_model_for(self._profile)

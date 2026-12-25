@@ -30,6 +30,44 @@ class DetectedFace:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class VideoSpec:
+    """Whether the models service offers Make video (`GET /video/spec`, design §11.2),
+    and why not when it does not."""
+
+    offered: bool
+    model: str | None
+    reason: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FilmShot:
+    """One shot of a film job: an upright JPEG, its camera direction and its length in
+    whole seconds."""
+
+    image: bytes
+    prompt: str
+    seconds: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FilmError:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FilmStatus:
+    """A film job as `GET /video/films/{job}` answers it: anemica's status and stage,
+    its percent, its error, and the 0-based shots whose clip is saved."""
+
+    status: str
+    stage: str
+    percent: int
+    error: FilmError | None
+    shots_ready: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class VideoClip:
     """One clip `POST /video/clip` made (design §11.2): the MP4 bytes and the PNG of its
     last frame, which the next chained clip of the same shot starts from."""
@@ -364,6 +402,28 @@ class ModelsClient:
         body = response.json()
         model = f"{body['model']}@{body['revision']}"
         return [_detected_face(face, model) for face in body["faces"]]
+
+    def video_spec(self, *, timeout: float = 3.0) -> VideoSpec:
+        """Whether Make video is offered (`GET /video/spec`). A models service that
+        cannot be reached answers "not offered" with that reason."""
+        return VideoSpec(offered=False, model=None, reason=None)
+
+    def start_film(self, shots: list[FilmShot], *, timeout: float = 120.0) -> str:
+        """Start one film job (`POST /video/films`) and return its id. A non-2xx raises
+        `httpx.HTTPStatusError`."""
+        return ""
+
+    def film_status(self, job: str, *, timeout: float = 30.0) -> FilmStatus:
+        """The job as `GET /video/films/{job}` answers it."""
+        return FilmStatus(status="queued", stage="queued", percent=0, error=None,
+                          shots_ready=())
+
+    def cancel_film(self, job: str, *, timeout: float = 30.0) -> None:
+        """Cancel the job (`POST /video/films/{job}/cancel`)."""
+
+    def film_clip(self, job: str, shot: int, *, timeout: float = 300.0) -> bytes:
+        """The MP4 of one shot (0-based) of a finished job."""
+        return b""
 
     def video_clip(self, image: bytes, prompt: str, seconds: float, *,
                    seed: int | None = None, timeout: float = 1800.0) -> VideoClip:

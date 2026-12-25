@@ -330,6 +330,48 @@ class VideoClipResponse(BaseModel):
     model: str
 
 
+class VideoSpecResponse(BaseModel):
+    """Whether Make video is offered here (design §5.1, §11.2)."""
+
+    offered: bool
+    model: str | None = None
+    reason: str | None = None
+
+
+class FilmShotRequest(BaseModel):
+    """One shot of a film job: base64 of an upright JPEG or PNG, its camera direction
+    and its length in whole seconds."""
+
+    image: str
+    prompt: str
+    seconds: int
+
+
+class FilmRequest(BaseModel):
+    shots: list[FilmShotRequest]
+
+
+class FilmStartResponse(BaseModel):
+    job: str
+
+
+class FilmError(BaseModel):
+    code: str
+    message: str
+
+
+class FilmStatusResponse(BaseModel):
+    status: str
+    stage: str
+    percent: int
+    error: FilmError | None = None
+    shots_ready: list[int]  # 0-based shot indexes whose clip is saved
+
+
+class FilmCancelResponse(BaseModel):
+    status: str
+
+
 class SetSlotsRequest(BaseModel):
     slots: dict[str, str]
 
@@ -761,6 +803,26 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
             last_frame=base64.b64encode(result["last_frame"]).decode(),
             seconds=result["seconds"], fps=result["fps"], width=result["width"],
             height=result["height"], model=result["model"])
+
+    @app.get("/video/spec", response_model=VideoSpecResponse)
+    def video_spec() -> VideoSpecResponse:
+        return VideoSpecResponse(offered=False)
+
+    @app.post("/video/films", response_model=FilmStartResponse)
+    def start_film(req: FilmRequest) -> FilmStartResponse:
+        return FilmStartResponse(job="")
+
+    @app.get("/video/films/{job}", response_model=FilmStatusResponse)
+    def film_status(job: str) -> FilmStatusResponse:
+        return FilmStatusResponse(status="queued", stage="queued", percent=0, shots_ready=[])
+
+    @app.post("/video/films/{job}/cancel", response_model=FilmCancelResponse)
+    def cancel_film(job: str) -> FilmCancelResponse:
+        return FilmCancelResponse(status="queued")
+
+    @app.get("/video/films/{job}/clips/{shot}")
+    def film_clip(job: str, shot: int) -> Response:
+        return Response(content=b"", media_type="video/mp4")
 
     return app
 

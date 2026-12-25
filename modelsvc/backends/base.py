@@ -68,6 +68,11 @@ class VideoInputRefused(ValueError):
     422 with the reason."""
 
 
+class VideoServiceFailed(RuntimeError):
+    """The video service (anemica or its R2 bucket) refused, failed or could not be
+    reached. The HTTP layer answers 502 with the reason, which never holds a secret."""
+
+
 class ModelBackend(Protocol):
     def embed_image(self, images: list[bytes]) -> list[list[float]]:
         """SigLIP image embeddings (ingest `embed`, "similar")."""
@@ -288,6 +293,31 @@ class ModelBackend(Protocol):
         height, model}`. The clip keeps the image's orientation. Raises
         `VideoNotOffered` (no video model on this profile) or `VideoInputRefused`.
         """
+        ...
+
+    def video_spec(self) -> dict:
+        """Whether Make video is offered here (design §5.1 `/video/spec`):
+        `{offered: True, model}` or `{offered: False, reason}`."""
+        ...
+
+    def start_film(self, shots: list[dict]) -> str:
+        """Start one film job (`POST /video/films`): `shots` are `{image: bytes, prompt,
+        seconds: int}` in shot order. Returns the job id. Raises `VideoNotOffered`,
+        `VideoInputRefused` or `VideoServiceFailed`."""
+        ...
+
+    def film_status(self, job: str) -> dict:
+        """The job's `{status, stage, percent, error: {code, message} | None,
+        shots_ready: [0-based shot index]}` (`GET /video/films/{job}`)."""
+        ...
+
+    def cancel_film(self, job: str) -> dict:
+        """Cancel the job (`POST /video/films/{job}/cancel`): `{status}`."""
+        ...
+
+    def film_clip(self, job: str, shot: int) -> bytes:
+        """The MP4 of one shot (0-based) of a job, read from the R2 bucket
+        (`GET /video/films/{job}/clips/{shot}`)."""
         ...
 
     def catalog(self) -> dict:
