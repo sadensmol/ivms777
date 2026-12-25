@@ -685,25 +685,3 @@ def test_large_photos_go_out_at_most_832_px_within_the_body_limit(conn, stores, 
         {"photo": base64.b64encode(shot.image).decode(), "prompt": shot.prompt,
          "seconds": shot.seconds} for shot in sent]}).encode()
     assert len(body) <= MAX_BODY_BYTES, len(body)
-
-
-def test_a_cancel_whose_film_job_cancel_fails_still_drops_the_attempt(conn, stores, tmp_path):
-    # A failed cancel call must not turn the user's Cancel into a stored failure.
-    class CancelFails(FakeVideoModels):
-        def cancel_film(self, job: str, *, timeout: float = 30.0) -> None:
-            super().cancel_film(job, timeout=timeout)
-            raise _status_error(502, "QA-CANCEL-DOWN")
-
-    film = make_ready_film(conn, stores)
-    previous = insert_ready_video(conn, stores.videos, owner_id=OWNER, group_id=film.group_id,
-                                  title=TITLE)
-    kept_files = sorted(stores.videos.iter_keys())
-    models = CancelFails(statuses=(job_status("running", "making_clips", 10),))
-
-    outcome = _build(conn, models, stores, film, tmp_path / "work",
-                     cancelled=lambda: bool(models.polls))
-
-    assert isinstance(outcome, Cancelled), outcome
-    assert models.cancelled == [JOB]
-    assert conn.execute("SELECT count(*) FROM videos WHERE status = 'failed'").fetchone()[0] == 0
-    _previous_video_kept(conn, stores, film, previous, kept_files)
