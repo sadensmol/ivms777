@@ -141,22 +141,28 @@ server: it is the browser recording what it plays. For a video made on the serve
 
 ### Make video — a real video, made on the server
 
-On a Mac or the cloud, a ready film also offers **Make video** (design §11.2). It
-needs no browser: you can close the page while it runs.
+A ready film also offers **Make video** (design §11.2), on every profile. It needs no
+browser: you can close the page while it runs.
 
-- A local video model (LTX-Video 2B distilled, in the `models` service) animates each
-  photograph of the film into a short clip, steered by the story line, the photo's
-  description and its tags. A long shot is a chain of clips, each starting on the last
-  frame of the one before.
+- **anemica**, our own photo-to-video service, animates every photograph of the film
+  with Wan 2.2 on a Vast.ai GPU rented for that one job, steered by the story line, the
+  photo's description and its tags. This is the one feature whose photographs leave the
+  box: anemica keeps them and the clips in its R2 bucket for 7 days.
 - ffmpeg joins the clips at the film's times and transitions, with the narration and
   the music under it, into one 1280×720 MP4.
 - The video is saved to **Library → Generated videos** automatically. Open it to play
   it or download the MP4. It is marked **Generated** and is kept out of search, chat,
   Organize and the stage-2 plan.
-- It is one job at a time with the films: it shows a stage, a percentage and Cancel.
-  Making it again replaces the old video once the new one is finished.
-- The Jetson has no video model (it does not fit the 8 GB board), so its film page
-  says so instead of offering the button.
+- It is one job at a time with the films: it shows a stage (renting a GPU, animating
+  the shots, …), a percentage and Cancel. Cancel, a failure and an app restart cancel
+  the rented GPU's job. Making it again replaces the old video once the new one is
+  finished.
+- To turn it on, give the **models service** the anemica settings:
+  `IVMS777_ANEMICA_URL`, `IVMS777_ANEMICA_API_KEY`, `IVMS777_ANEMICA_R2_ENDPOINT`,
+  `IVMS777_ANEMICA_R2_ACCESS_KEY_ID` and `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY` (a
+  read-only R2 token), in the shell that runs `make up` or the compose deploy. They are
+  secrets: never commit them. Without them the film page says no video service is set
+  up.
 
 ## Share a link on the internet
 

@@ -28,3 +28,10 @@ serves links while the main app, the worker and the models service are all down.
 ## Memory language
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
+
+## Make video uses anemica (TECH-186)
+
+- Make video is the ONLY feature whose photographs leave the box: they go to anemica, our own service (a rented Vast.ai GPU and R2, deleted after 7 days). Every other inference stays on hardware you control (design §1, §11.2).
+- Only the models service talks to anemica; `app` and `worker` reach it through the models service, like every model.
+- The anemica address, its API key and the R2 read token are secrets: they live only in the models service environment, never in the repo, a log, an API reply or a stored error.
+- A film job on a rented GPU costs money: every way out of a video job (Cancel, failure, an app restart) cancels the anemica job.

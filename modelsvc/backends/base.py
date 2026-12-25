@@ -59,13 +59,17 @@ class FaceImageRefused(ValueError):
 
 
 class VideoNotOffered(RuntimeError):
-    """No video model runs on this profile (`catalog.video_model_for`, §11.2). The HTTP
-    layer answers 503."""
+    """The models service has no anemica secrets (design §5.1, §11.2). The HTTP layer
+    answers 503."""
 
 
 class VideoInputRefused(ValueError):
-    """An image or a clip request the video model cannot take. The HTTP layer answers
-    422 with the reason."""
+    """A film job anemica would refuse. The HTTP layer answers 422 with the reason."""
+
+
+class VideoClipMissing(LookupError):
+    """anemica saved no clip for that shot. The HTTP layer answers 404 with the
+    reason."""
 
 
 class VideoServiceFailed(RuntimeError):
@@ -284,17 +288,6 @@ class ModelBackend(Protocol):
         """
         ...
 
-    def video_clip(self, image: bytes, prompt: str, seconds: float,
-                   seed: int | None = None) -> dict:
-        """One short clip that animates one image, steered by `prompt` (design §5.1
-        `/video/clip`, §11.2).
-
-        Returns `{video: bytes (MP4), last_frame: bytes (PNG), seconds, fps, width,
-        height, model}`. The clip keeps the image's orientation. Raises
-        `VideoNotOffered` (no video model on this profile) or `VideoInputRefused`.
-        """
-        ...
-
     def video_spec(self) -> dict:
         """Whether Make video is offered here (design §5.1 `/video/spec`):
         `{offered: True, model}` or `{offered: False, reason}`."""
@@ -317,7 +310,8 @@ class ModelBackend(Protocol):
 
     def film_clip(self, job: str, shot: int) -> bytes:
         """The MP4 of one shot (0-based) of a job, read from the R2 bucket
-        (`GET /video/films/{job}/clips/{shot}`)."""
+        (`GET /video/films/{job}/clips/{shot}`). Raises `VideoClipMissing` when anemica
+        saved no clip for it."""
         ...
 
     def catalog(self) -> dict:

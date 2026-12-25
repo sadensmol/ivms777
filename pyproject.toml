@@ -71,10 +71,6 @@ models = [
     # TRIAL ONLY (design §4.1): the second Jetson voice-copy candidate, removed with its
     # override below when it loses the board trial.
     "qwen-tts==0.1.1",
-    # The video model (design §4.1, §11.2): LTX-Video through `diffusers`, mac/cloud only.
-    # `sentencepiece` is its T5 tokenizer.
-    "diffusers>=0.33.0",
-    "sentencepiece>=0.2.0",
 ]
 
 [dependency-groups]

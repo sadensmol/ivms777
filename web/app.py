@@ -108,6 +108,7 @@ from feed.video_store import (
     latest_attempt,
     list_ready_videos,
     read_video,
+    running_jobs,
 )
 from feed.voice import offered, resolve
 from i18n import (
@@ -157,7 +158,7 @@ from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
 from models import catalog as model_catalog
 from models import slots as model_slots
-from models.catalog import cloning_entry_for, video_model_for
+from models.catalog import cloning_entry_for
 from models.resources import snapshot
 from search import signals
 from search.dates import date_where
@@ -363,12 +364,46 @@ def _order_clause(sort: str | None) -> tuple[str, list]:
 # admit lives behind "Show more" (§9), never mixed in with the real matches.
 SIMILAR_K = 12
 # Why Make video is not offered, and why a direct request is refused (§11.2).
-NO_VIDEO_MODEL = "This device has no video model, so it cannot make a video of this film."
+NO_VIDEO_SERVICE = ("This device has no video service set up, so it cannot make a video of "
+                    "this film.")
+
+
+def _video_offered(ctx: AppContext) -> bool:
+    """Whether the models service offers Make video (`GET /video/spec`, §5.1). A service
+    that gives no readable answer offers none."""
+    try:
+        return ctx.settings.build_models_client().video_spec().offered
+    except Exception as exc:  # noqa: BLE001 — no answer means no video service, never a 500
+        logger.warning("video spec: no answer from the models service (%s)", type(exc).__name__)
+        return False
+
+
+def _cancel_interrupted_videos(ctx: AppContext) -> None:
+    """Cancel the film job of every video attempt an app restart left `running` (§11.2):
+    a rented GPU must not run on for a job nobody polls. The attempts stay `running`, so
+    the film page says they were interrupted. The calls run on a daemon thread, so a
+    models service that is down never holds up the start."""
+    jobs = running_jobs(ctx.conn)
+    if not jobs:
+        return
+
+    def cancel() -> None:
+        client = ctx.settings.build_models_client()
+        for job in jobs:
+            try:
+                client.cancel_film(job)
+                logger.info("film job %s of an interrupted video cancelled", job)
+            except Exception as exc:  # noqa: BLE001 — anemica's own caps end the job
+                logger.warning("film job %s of an interrupted video could not be cancelled: %s",
+                               job, type(exc).__name__)
+
+    threading.Thread(target=cancel, name="cancel-interrupted-videos", daemon=True).start()
 
 
 def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="ivms777")
     app.state.context = build_context(settings)
+    _cancel_interrupted_videos(app.state.context)
     templates = Jinja2Templates(directory=str(TEMPLATE_DIR),
                                 context_processors=[template_context])
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -2080,8 +2115,8 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         language = _language(lang)
         group_id = _memory_group(key)
-        if video_model_for(ctx.settings.profile) is None:
-            raise HTTPException(status_code=409, detail=UserMessage(NO_VIDEO_MODEL))
+        if not _video_offered(ctx):
+            raise HTTPException(status_code=409, detail=UserMessage(NO_VIDEO_SERVICE))
         presentation = read_presentation(ctx.conn, group_id, language)
         if (presentation is None or presentation.status != "ready"
                 or presentation.narration_key is None):
@@ -2101,7 +2136,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     def _film_video(group_id: int, key: str, language: str) -> dict:
         """The video part of a ready film's page (§11.2): whether this device has a video
-        model, the job of this film, the last attempt's failure, and its ready video."""
+        service set up, the job of this film, the last attempt's failure, and its ready
+        video."""
         ctx = context()
         owner_id = current_owner()
         making = _building_here(key, language, "video") or _queued_here(key, language, "video")
@@ -2114,7 +2150,7 @@ def create_app(settings: Settings) -> FastAPI:
                 problem = translate(ui_language(), "The last video run was interrupted before "
                                     "it finished — the app restarted. Nothing was saved. Make "
                                     "it again.")
-        return {"offered": video_model_for(ctx.settings.profile) is not None,
+        return {"offered": _video_offered(ctx),
                 "making": making, "problem": problem,
                 "ready": film_video(ctx.conn, owner_id, group_id, language) is not None}
 

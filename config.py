@@ -324,7 +324,10 @@ class Settings(BaseSettings):
     @property
     def anemica_ready(self) -> bool:
         """Whether every anemica and R2 secret is set (an empty value counts as unset)."""
-        return False
+        values = (self.anemica_url, self.anemica_api_key, self.anemica_r2_endpoint,
+                  self.anemica_r2_access_key_id, self.anemica_r2_secret_access_key)
+        return all((value.get_secret_value() if isinstance(value, SecretStr) else value)
+                   for value in values)
 
     @model_validator(mode="after")
     def _apply_profile_defaults(self) -> "Settings":

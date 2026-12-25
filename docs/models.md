@@ -59,7 +59,7 @@ What ships:
 | `music` | `musicgen-medium` (default on mac, mac-only) · `musicgen-small` (default on jetson/cloud) |
 | *(no slot)* `catalog.TRANSCRIBERS` | `whisper-large-v3-turbo` (the speech recognition of a take — its words, heard after it is saved; English + Russian; mac, jetson and cloud). Outside `CATALOG` and `SLOTS`: no user choice; `transcriber_for(profile)` names it. |
 | *(no slot)* `catalog.SPEAKER_EMBEDDERS` | `ecapa-voxceleb` (the speaker-similarity meter — a 192-value speaker embedding of a clip; mac only). Outside `CATALOG` and `SLOTS`: no user choice; `speaker_embedder_for(profile)` names it. |
-| *(no slot)* `catalog.VIDEO_MODELS` | `ltxv-2b-0.9.6-distilled` (one clip of a film's video from a photograph and a prompt — `POST /video/clip`, design §11.2; mac and cloud; LTXV Open Weights License 0.X). Outside `CATALOG` and `SLOTS`: no user choice; `video_model_for(profile)` names it. |
+| *(no slot)* `catalog.VIDEO_SERVICE` | `anemica-wan2.2-i2v` (Make video, design §11.2: Wan 2.2 image-to-video on anemica, our own service, one job per film on a rented Vast.ai GPU; every profile, when the models service holds the anemica secrets). Nothing to fetch or load here; the entry declares only the limits of anemica's API. |
 | *(no slot)* `catalog.FACE_MODELS` | `buffalo-l` (the faces of a photo — a box, a score and a 512-value vector per face; mac, jetson and cloud; non-commercial weights). Outside `CATALOG` and `SLOTS`: no user choice; `face_model_for(profile)` names it. |
 
 Everything beyond the defaults carries an **estimated** `cost_mb` until it is
@@ -1015,25 +1015,22 @@ of one person (design §4.1, §5.1 `/faces/detect`, §8, §8.1). One model does 
 `torch` and `torchvision` together from the CUDA 13.2 index (design §3.1), so the pair
 stays matched there too.
 
-### The video model — LTX-Video 2B 0.9.6 distilled
+### The video model — Wan 2.2 on anemica
 
-| | LTX-Video 2B 0.9.6 distilled |
+| | anemica · Wan 2.2 image-to-video |
 |---|---|
-| Repo | `Lightricks/LTX-Video`, pinned at `8984fa25007f376c1a299016d0957a37a2f797bb` |
-| Files | `ltxv-2b-0.9.6-distilled-04-25.safetensors` (transformer + VAE, 6047 MB), `text_encoder/*` (T5-XXL, fp32, 18166 MB), `tokenizer/*`, `scheduler/*`, `model_index.json`, the licence |
-| Licence | LTXV Open Weights License 0.X — free below its revenue threshold; read it before any commercial use |
-| Driver | `diffusers` `LTXImageToVideoPipeline`, transformer and VAE `from_single_file`, bfloat16, VAE tiling |
-| Sampling | 8 steps on the distilled schedule (`1000, 993, 987, 981, 975, 909, 725, 0.03`), guidance 1.0, decode timestep 0.05 |
-| Frame | 768×512 landscape, 512×768 portrait, 704×704 square; 8k + 1 frames at 24 fps |
-| Profiles | mac, cloud — the jetson's 5000 MB budget cannot hold the T5 encoder alone (no CPU offload, design §3.1) |
-| Cost | 18000 MB, **estimated**: T5 about 9.5 GB in bfloat16 + transformer about 4 GB + VAE + activations |
-| Child | `animation.ltx_video:LTXVideo` in the `video` unit; `clip(image, prompt, seconds, seed)` |
+| Where it runs | anemica, our own photo-to-video service: a Cloudflare Worker that rents one Vast.ai GPU per film job and runs ComfyUI with Wan 2.2 on it. Nothing runs or is fetched on this box |
+| API | `POST /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel` with a Bearer key; each clip read from the R2 bucket `anemica-films` with a read-only token (design §5.1) |
+| Limits | at most 40 shots a job; whole seconds 1 to 30 a shot; a prompt of 1 to 2000 characters; a JPEG or PNG of at most 2 MiB; at most 24 MiB a request (`catalog.VIDEO_SERVICE`) |
+| Frame | 832×480; a long shot is chained by anemica from the last frame of each 5 s segment |
+| Profiles | mac, jetson, cloud |
+| Data | the film's photographs and its clips stay in R2 for 7 days |
+| Cost | money, not memory: one rented GPU per job, capped by anemica at 240 minutes and 8 USD a job by default |
+| Settings | `IVMS777_ANEMICA_URL`, `IVMS777_ANEMICA_API_KEY`, `IVMS777_ANEMICA_R2_ENDPOINT`, `IVMS777_ANEMICA_R2_ACCESS_KEY_ID`, `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY` (secrets of the models service only), `IVMS777_ANEMICA_R2_BUCKET` (default `anemica-films`) |
 
-Why this one: it takes the photograph AND a text prompt, so the story steers the motion,
-and the distilled checkpoint needs 8 steps. Wan2.2 TI2V 5B moves better but is far
-slower for a 40-shot film; Stable Video Diffusion takes no prompt. None of them has run
-on this project's hardware yet: its speed and real cost are measured on the first real
-Make video (design §8.1).
+Why this one: LTX-Video 2B, the local model before TECH-186, needed 18 GB and never fit
+the jetson. Wan 2.2 moves better, and a rented GPU makes Make video work on every
+profile without loading anything here.
 
 ## Switching a slot
 

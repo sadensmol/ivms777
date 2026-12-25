@@ -104,7 +104,24 @@ def build_backend(settings) -> ModelBackend:
         profile=settings.profile,
         activity=activity,
         bakes=bakes,
+        **_video_service(settings),
     )
+
+
+def _video_service(settings) -> dict:
+    """The anemica client and the R2 reader of Make video (§5.1), or none when a secret
+    is missing: the backend then answers that the video service is not set up."""
+    if not settings.anemica_ready:
+        return {}
+    from animation.anemica import AnemicaClient, R2Reader
+
+    return {
+        "anemica": AnemicaClient(settings.anemica_url,
+                                 settings.anemica_api_key.get_secret_value()),
+        "r2": R2Reader(settings.anemica_r2_endpoint, settings.anemica_r2_bucket,
+                       settings.anemica_r2_access_key_id.get_secret_value(),
+                       settings.anemica_r2_secret_access_key.get_secret_value()),
+    }
 
 
 def build_caption_backend(settings, inf=None, *, entry=None) -> CaptionBackend:

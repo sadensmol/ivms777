@@ -9,17 +9,19 @@ it only calls `backend`.
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import json
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
-from animation.ltx_video import WEIGHTS_MISSING as VIDEO_WEIGHTS_MISSING
 from audio.whisper_asr import MAX_SECONDS as TRANSCRIBE_MAX_SECONDS
 from embedding.face_model import WEIGHTS_MISSING as FACE_WEIGHTS_MISSING
+from models.catalog import VIDEO_SERVICE
 from modelsvc.backends.base import (
     CloningUnavailable,
     FaceImageRefused,
@@ -30,8 +32,10 @@ from modelsvc.backends.base import (
     SpeakerEmbedRefused,
     TranscribeNotOffered,
     TranscribeRefused,
+    VideoClipMissing,
     VideoInputRefused,
     VideoNotOffered,
+    VideoServiceFailed,
 )
 from modelsvc.governor import UnitLeased
 from modelsvc.voice_bakes import (
@@ -81,6 +85,9 @@ MAX_REFERENCE_BYTES = 4 * 1024 * 1024
 # References with a baked voice model, per request; the estimate of one is ≈ 18 MB.
 MAX_ADAPTERS = 4
 MAX_ADAPTER_BYTES = 64 * 1024 * 1024
+# The photo formats anemica takes, by their first bytes (§5.1 `/video/films`).
+JPEG_MAGIC = b"\xff\xd8\xff"
+PNG_MAGIC = b"\x89PNG"
 
 
 class VoiceConditioning(BaseModel):
@@ -310,26 +317,6 @@ class FaceDetectResponse(BaseModel):
     elapsed_s: float
 
 
-class VideoClipRequest(BaseModel):
-    """One clip of a generated video (design §5.1, §11.2): `image` is base64 of the
-    upright photograph or of the previous clip's last frame."""
-
-    image: str
-    prompt: str
-    seconds: float = Field(gt=0)
-    seed: int | None = None
-
-
-class VideoClipResponse(BaseModel):
-    video: str            # base64 MP4
-    last_frame: str       # base64 PNG — the next chained clip starts from it
-    seconds: float
-    fps: int
-    width: int
-    height: int
-    model: str
-
-
 class VideoSpecResponse(BaseModel):
     """Whether Make video is offered here (design §5.1, §11.2)."""
 
@@ -430,6 +417,50 @@ def _audio_response(result: dict) -> "AudioResponse":
         adapters=result.get("adapters", {}),
         controls=result.get("controls", {}),
     )
+
+
+@contextlib.contextmanager
+def _video_errors() -> Iterator[None]:
+    """The HTTP answer of each way a film job call can fail (design §5.1)."""
+    try:
+        yield
+    except VideoNotOffered as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except VideoInputRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except VideoClipMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VideoServiceFailed as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _film_shots(req: FilmRequest) -> list[dict]:
+    """The request's shots as the backend takes them (bytes, not base64), after every
+    check anemica would make (`catalog.VIDEO_SERVICE`). Raises `ValueError` with the
+    reason."""
+    limits = VIDEO_SERVICE
+    if not 1 <= len(req.shots) <= limits.max_shots:
+        raise ValueError(f"a film job needs 1 to {limits.max_shots} shots, got {len(req.shots)}")
+    shots = []
+    for number, shot in enumerate(req.shots, start=1):
+        if not limits.min_seconds <= shot.seconds <= limits.max_seconds:
+            raise ValueError(f"shot {number} must last a whole {limits.min_seconds} to "
+                             f"{limits.max_seconds} seconds, got {shot.seconds}")
+        if not 1 <= len(shot.prompt) <= limits.max_prompt_chars:
+            raise ValueError(f"the prompt of shot {number} must be 1 to "
+                             f"{limits.max_prompt_chars} characters")
+        image = _b64(shot.image, f"the photo of shot {number}")
+        if not image.startswith((JPEG_MAGIC, PNG_MAGIC)):
+            raise ValueError(f"the photo of shot {number} is not a JPEG or PNG")
+        if len(image) > limits.max_photo_bytes:
+            raise ValueError(f"the photo of shot {number} is over "
+                             f"{limits.max_photo_bytes // (1024 * 1024)} MiB")
+        shots.append({"image": image, "prompt": shot.prompt, "seconds": shot.seconds})
+    body = len(json.dumps({"shots": [{"photo": shot.image, "prompt": shot.prompt,
+                                      "seconds": shot.seconds} for shot in req.shots]}))
+    if body > limits.max_body_bytes:
+        raise ValueError(f"the film job is over {limits.max_body_bytes // (1024 * 1024)} MiB")
+    return shots
 
 
 def _b64(value: str, what: str) -> bytes:
@@ -783,46 +814,33 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
             raise HTTPException(status_code=status, detail=str(exc) or type(exc).__name__) from exc
         return FaceDetectResponse(**result)
 
-    @app.post("/video/clip", response_model=VideoClipResponse)
-    def video_clip(req: VideoClipRequest) -> VideoClipResponse:
-        try:
-            image = _b64(req.image, "the image")
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        try:
-            result = backend.video_clip(image, req.prompt, req.seconds, req.seed)
-        except VideoNotOffered as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except VideoInputRefused as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except Exception as exc:  # a load or model error, with its own message
-            status = 503 if VIDEO_WEIGHTS_MISSING in str(exc) else 500
-            raise HTTPException(status_code=status, detail=str(exc) or type(exc).__name__) from exc
-        return VideoClipResponse(
-            video=base64.b64encode(result["video"]).decode(),
-            last_frame=base64.b64encode(result["last_frame"]).decode(),
-            seconds=result["seconds"], fps=result["fps"], width=result["width"],
-            height=result["height"], model=result["model"])
-
     @app.get("/video/spec", response_model=VideoSpecResponse)
     def video_spec() -> VideoSpecResponse:
-        return VideoSpecResponse(offered=False)
+        return VideoSpecResponse(**backend.video_spec())
 
     @app.post("/video/films", response_model=FilmStartResponse)
     def start_film(req: FilmRequest) -> FilmStartResponse:
-        return FilmStartResponse(job="")
+        try:
+            shots = _film_shots(req)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        with _video_errors():
+            return FilmStartResponse(job=backend.start_film(shots))
 
     @app.get("/video/films/{job}", response_model=FilmStatusResponse)
     def film_status(job: str) -> FilmStatusResponse:
-        return FilmStatusResponse(status="queued", stage="queued", percent=0, shots_ready=[])
+        with _video_errors():
+            return FilmStatusResponse(**backend.film_status(job))
 
     @app.post("/video/films/{job}/cancel", response_model=FilmCancelResponse)
     def cancel_film(job: str) -> FilmCancelResponse:
-        return FilmCancelResponse(status="queued")
+        with _video_errors():
+            return FilmCancelResponse(**backend.cancel_film(job))
 
     @app.get("/video/films/{job}/clips/{shot}")
     def film_clip(job: str, shot: int) -> Response:
-        return Response(content=b"", media_type="video/mp4")
+        with _video_errors():
+            return Response(content=backend.film_clip(job, shot), media_type="video/mp4")
 
     return app
 
