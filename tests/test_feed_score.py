@@ -143,3 +143,44 @@ def test_sections_are_frozen():
     assert isinstance(section, ScoreSection)
     with pytest.raises(dataclasses.FrozenInstanceError):
         section.brief = "no"
+
+
+ASKED = "Upbeat jazz piano trio, playful and bright."
+
+
+PLAN = ((0, "solo piano opening"), (5, "strings swell"))
+
+
+HINT = "warm ambient drone"
+
+
+def sig_idea(pid, **tags):
+    return ShotSignal(photo_id=pid, width=4000, height=3000, shot_at=None,
+                      caption=f"caption {pid}", description=f"description {pid}",
+                      place=None, tags=tags, scores={}, vector=None)
+
+
+SIGNALS_idea = ([sig_idea(i, light="daylight", setting="cafe", occasion="birthday") for i in range(1, 6)]
+           + [sig_idea(i, season_weather="snow", light="low light") for i in range(6, 11)])
+
+
+PASSAGES_idea = [(float(i * 12), i) for i in range(10)]
+
+
+def test_every_section_brief_starts_with_the_asked_music_before_the_measured_mood():
+    without = plan_sections(SIGNALS_idea, PASSAGES_idea, runtime=120.0, energy=CALM)
+    asked = plan_sections(SIGNALS_idea, PASSAGES_idea, runtime=120.0, energy=CALM, asked=ASKED)
+    assert len(asked) == len(without) == 4
+    for plain, led in zip(without, asked):
+        assert led.brief.startswith(ASKED), led.brief
+        assert plain.brief in led.brief
+
+
+def test_the_asked_music_leads_the_storys_own_plan_and_is_trimmed():
+    sections = plan_sections(SIGNALS_idea, PASSAGES_idea, runtime=120.0, energy=HIGH,
+                             model_plan=PLAN, hint=HINT, asked=f"  {ASKED}  ")
+    assert sections
+    for section in sections:
+        assert section.brief.startswith(ASKED), section.brief
+    assert "solo piano opening" in sections[0].brief
+    assert sections[0].brief.index(ASKED) < sections[0].brief.index("solo piano opening")

@@ -24,6 +24,7 @@ from ingest.worker import drain
 from storage.local import LocalStorage
 from tests.factories import add_photo, receive_clip
 from tests.fixtures import make_clip, process_library
+from tests.pages import Page
 from web.app import create_app
 
 
@@ -278,9 +279,9 @@ def test_a_clip_whose_preparation_timed_out_stops_shows_resume_and_resumes(
     resume = f"/photo/{photo_id}/processing/resume"
     cancel = f"/photo/{photo_id}/processing/cancel"
     for page in ("/upload/progress", f"/photo/{photo_id}"):
-        html = client.get(page).text
-        assert resume in html, page
-        assert cancel not in html, page
+        targets = Page(client.get(page).text).targets()
+        assert resume in targets, page
+        assert cancel not in targets, page
 
     text_calls = []
     embed_texts = FakeEmbedder.embed_texts

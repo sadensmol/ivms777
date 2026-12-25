@@ -59,3 +59,9 @@ serves links while the main app, the worker and the models service are all down.
 
 - Watched-folder upload runs on the photo computer and uses the browser's existing hash-probe-then-send flow; the app never walks source folders.
 - Watch mode only reads source folders: never change, move, rename, delete, or add files there, including journals and caches; see [docs/sync-cli.md](docs/sync-cli.md).
+
+## Test suite
+
+- Keep tests and helpers with their feature, not in ticket-specific or QA-round files or folders; use tables for variations of one rule.
+- Assert meaningful behavior, not raw HTML strings or project source/configuration/documentation structure; enforce required static architecture rules through lint.
+- Never remove the last automated protection for access boundaries, input validation, money/state integrity, or staging/production regressions.

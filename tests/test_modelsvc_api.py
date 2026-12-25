@@ -3,12 +3,17 @@ torch, no transformers, no Ollama. Task 1 of the models-service refactor."""
 
 import base64
 import hashlib
+import io
 import json
+import math
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
+from inference.models_client import ModelsClient
 from modelsvc.app import create_models_app
 from modelsvc.backends.base import CloningUnavailable
 from modelsvc.backends.fake import FAKE_BAKE_ADAPTER, FAKE_CONTEXT, FakeBackend
@@ -177,7 +182,6 @@ def test_music_is_clamped_to_the_models_ceiling():
     assert duration_seconds(base64.b64decode(resp.json()["audio"])) <= 47.0
 
 
-
 def test_speak_defaults_to_english():
     with _client() as tc:
         assert tc.post("/speak", json={"text": "hello"}).status_code == 200
@@ -190,8 +194,6 @@ def test_the_language_picks_the_voice_without_the_user_choosing():
     with _client() as tc:
         assert tc.post("/speak", json={"text": "привет", "language": "ru"}).status_code == 200
         assert tc.post("/speak", json={"text": "hello", "language": "en"}).status_code == 200
-
-
 
 
 def test_music_always_has_a_model_to_use():
@@ -215,9 +217,6 @@ def test_text_context_reports_what_the_server_accepts():
         resp = tc.get("/text/context")
     assert resp.status_code == 200
     assert resp.json()["context"] == FAKE_CONTEXT
-
-
-# --- the score (§11.1) --------------------------------------------------------------
 
 
 def test_music_accepts_a_whole_score_and_says_where_each_section_landed():
@@ -1147,3 +1146,103 @@ def test_a_face_vector_of_another_size_is_an_error():
         resp = tc.post("/faces/detect", json=_detect_body())
     assert resp.status_code == 500
     assert "7 values, not 512" in resp.json()["detail"]
+
+
+PROMPT = "the boat rocks gently as the morning light moves across the water"
+SECONDS = 2.0
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def _jpeg(size: tuple[int, int] = (160, 120)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (200, 40, 40)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _body(image: bytes, *, seconds: float = SECONDS, prompt: str = PROMPT) -> dict:
+    return {"image": base64.b64encode(image).decode(), "prompt": prompt, "seconds": seconds}
+
+
+def _models_client(profile: str) -> ModelsClient:
+    transport = TestClient(create_models_app(FakeBackend(profile)))._transport
+    return ModelsClient("http://modelsvc", transport=transport)
+
+
+def test_a_clip_answers_an_mp4_and_its_last_frame():
+    with TestClient(create_models_app(FakeBackend("mac"))) as service:
+        response = service.post("/video/clip", json=_body(_jpeg()))
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert base64.b64decode(body["video"])[4:8] == b"ftyp"
+    last_frame = base64.b64decode(body["last_frame"])
+    assert last_frame[:8] == PNG_SIGNATURE
+    assert body["seconds"] > 0
+    assert body["fps"] > 0
+    assert body["width"] > 0 and body["height"] > 0
+    assert body["model"]
+
+
+@pytest.mark.parametrize(("image", "seconds"), [
+    pytest.param(b"this is not an image", SECONDS, id="not-an-image"),
+    pytest.param(None, 0.0, id="zero-seconds"),
+    pytest.param(None, -1.0, id="negative-seconds"),
+])
+def test_a_clip_of_bad_input_is_a_422(image, seconds):
+    with TestClient(create_models_app(FakeBackend("mac"))) as service:
+        response = service.post("/video/clip", json=_body(image or _jpeg(), seconds=seconds))
+
+    assert response.status_code == 422, response.text
+
+
+def test_a_clip_on_a_profile_without_a_video_model_is_a_503():
+    with TestClient(create_models_app(FakeBackend("jetson"))) as service:
+        response = service.post("/video/clip", json=_body(_jpeg()))
+
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"]
+
+
+def test_the_client_round_trips_a_clip():
+    clip = _models_client("mac").video_clip(_jpeg(), PROMPT, SECONDS)
+
+    assert clip.video[4:8] == b"ftyp"
+    assert clip.last_frame[:8] == PNG_SIGNATURE
+    assert clip.seconds > 0
+    assert clip.width > 0 and clip.height > 0
+    assert clip.model
+
+
+def test_the_client_raises_when_the_profile_has_no_video_model():
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        _models_client("jetson").video_clip(_jpeg(), PROMPT, SECONDS)
+
+    assert refused.value.response.status_code == 503
+
+
+TOKEN_TEXT = "Бабушке восемьдесят лет"
+MIXED_TEXT = "С днём рождения, бабушка Нина! 🎂🎉 Happy birthday"
+
+
+class _SilentTokensBackend(FakeBackend):
+    def text_tokens(self, text: str) -> int | None:
+        return None
+
+
+def test_text_tokens_endpoint_answers_the_backend_count():
+    with TestClient(create_models_app(FakeBackend())) as tc:
+        resp = tc.post("/text/tokens", json={"text": MIXED_TEXT})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"tokens": math.ceil(len(MIXED_TEXT) / 3)}
+
+
+def test_text_tokens_endpoint_answers_null_when_the_backend_cannot_count():
+    with TestClient(create_models_app(FakeBackend())) as tc:
+        counted = tc.post("/text/tokens", json={"text": TOKEN_TEXT})
+    with TestClient(create_models_app(_SilentTokensBackend())) as tc:
+        silent = tc.post("/text/tokens", json={"text": TOKEN_TEXT})
+
+    assert counted.json() == {"tokens": math.ceil(len(TOKEN_TEXT) / 3)}
+    assert silent.status_code == 200
+    assert silent.json() == {"tokens": None}

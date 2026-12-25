@@ -1,7 +1,18 @@
 import json
+import logging
+import re
+from collections.abc import Callable
 
-from albums.compose import MAX_CAPTION_CHARS, MAX_SUMMARY_PHOTOS, compose_memory
-from albums.memory_store import Memory
+import pytest
+
+from albums.compose import (
+    MAX_CAPTION_CHARS,
+    MAX_SUMMARY_PHOTOS,
+    compose_memory,
+    ensure_memory_text,
+    write_memory_text,
+)
+from albums.memory_store import Memory, MemoryText, memory_text, replace_memories
 from albums.seeds import Candidate
 from inference.fakes import FakeInferenceClient
 from tests.factories import add_photo
@@ -280,3 +291,289 @@ def test_an_answer_missing_its_description_logs_why(conn, caplog):
     with caplog.at_level("WARNING", logger="albums.compose"):
         compose_memory(conn, client, "planner", 1, Candidate([1, 2, 3]), signature="s")
     assert "description" in caplog.text
+
+
+ANSWER = json.dumps({"action": "answer", "keep": True, "title": "Lake house, July",
+                     "description": "Grandma's 80th birthday at the lake house.",
+                     "drop_photo_ids": []})
+
+
+TOLD_STORY = ("telling a friend", "write like a person")
+
+
+class RecordingClient:
+    """Answers every call with `reply` and keeps each call's system message."""
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.systems: list[str] = []
+
+    def complete(self, model, messages, **_kwargs) -> str:
+        self.systems.append(next((str(m["content"]) for m in messages
+                                  if m.get("role") == "system"), ""))
+        return self.reply
+
+
+def _agent_prompt(conn) -> str:
+    for pid in (1, 2, 3):
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  caption="a photo", shot_at="2025-07-12T10:00:00")
+    client = RecordingClient(ANSWER)
+    memory = compose_memory(conn, client, "planner", 1, Candidate([1, 2, 3]), signature="s")
+    assert memory is not None
+    return client.systems[0]
+
+
+def _text_prompt() -> str:
+    client = RecordingClient(json.dumps({"title": "Дача", "description": "Юбилей."},
+                                        ensure_ascii=False))
+    write_memory_text(client, "planner", "Lake house", "A birthday.", "ru")
+    assert client.systems, "the Russian text call was never made"
+    return client.systems[0]
+
+
+def _has_word(text: str, word: str) -> bool:
+    return re.search(rf"\b{word}", text, re.IGNORECASE) is not None
+
+
+def test_the_memory_prompt_asks_for_what_holds_the_photographs_together(conn):
+    prompt = _agent_prompt(conn).casefold()
+    assert "thread" in prompt
+    assert "occasion" in prompt
+    assert _has_word(prompt, "place") or _has_word(prompt, "where")
+    assert _has_word(prompt, "time") or _has_word(prompt, "when")
+
+
+def test_the_memory_prompt_asks_for_no_told_story_and_no_feelings(conn):
+    prompt = _agent_prompt(conn).casefold()
+    for phrase in TOLD_STORY:
+        assert phrase not in prompt, phrase
+    assert "only what is really there" in prompt
+
+
+def test_the_russian_text_prompt_drops_the_voice_of_a_person_telling_a_friend():
+    prompt = _text_prompt().casefold()
+    assert "telling a friend" not in prompt
+    assert "russian" in prompt
+    assert "add nothing" in prompt
+
+
+OWNER = 1
+
+
+MODEL = "planner"
+
+
+MISSING_GROUP = 999
+
+
+TITLE = "A rainy day in the woods"
+
+
+DESCRIPTION = "We were out in the woods, and it was raining pretty hard."
+
+
+ENGLISH = MemoryText(title=TITLE, description=DESCRIPTION)
+
+
+RUSSIAN = MemoryText(title="Дождливый день в лесу",
+                     description="Мы были в лесу, и шёл сильный дождь.")
+
+
+RETOLD_TITLE = "Mushrooms after the rain"
+
+
+RETOLD_DESCRIPTION = "The rain stopped and we picked mushrooms."
+
+
+def _reply(text: MemoryText) -> str:
+    return json.dumps({"title": text.title, "description": text.description},
+                      ensure_ascii=False)
+
+
+class FakeTextModel:
+    """The inference client the film job hands over. Each call takes the next reply (the
+    last one repeats); a reply is the model's answer, or an exception the call raises.
+    `during_call` runs inside the call, as another writer would while the model works."""
+
+    def __init__(self, *replies: object, during_call: Callable[[], None] | None = None):
+        self.replies = list(replies)
+        self.during_call = during_call
+        self.prompts: list[str] = []
+
+    def complete(self, model, messages, **_kwargs) -> str:
+        self.prompts.append("\n".join(str(message.get("content", "")) for message in messages))
+        if self.during_call is not None:
+            self.during_call()
+        reply = self.replies[min(len(self.prompts), len(self.replies)) - 1]
+        if isinstance(reply, Exception):
+            raise reply
+        return str(reply)
+
+
+def _memory(conn, texts: dict[str, MemoryText]) -> int:
+    for pid in (1, 2, 3):
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  caption="x", shot_at=f"2025-07-12T1{pid}:00:00")
+    replace_memories(conn, OWNER, [Memory(TITLE, DESCRIPTION, [1, 2, 3], "sig", kind="theme",
+                                          texts=texts)])
+    return int(conn.execute("SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"])
+
+
+def _row(conn, group_id: int) -> tuple[str, str, dict]:
+    row = conn.execute("SELECT name, description, params FROM groups WHERE id = ?",
+                       (group_id,)).fetchone()
+    return row["name"], row["description"], json.loads(row["params"] or "{}")
+
+
+def test_a_memory_without_russian_text_gets_it_written_from_the_english_one(conn):
+    group_id = _memory(conn, {})
+    model = FakeTextModel(_reply(RUSSIAN))
+
+    written = ensure_memory_text(conn, model, MODEL, group_id, "ru")
+
+    assert written == RUSSIAN
+    assert memory_text(conn, group_id, "ru") == RUSSIAN
+    assert len(model.prompts) == 1
+    assert TITLE in model.prompts[0]
+    assert DESCRIPTION in model.prompts[0]
+
+
+def test_the_written_russian_text_is_stored_beside_the_other_settings(conn):
+    group_id = _memory(conn, {})
+
+    ensure_memory_text(conn, FakeTextModel(_reply(RUSSIAN)), MODEL, group_id, "ru")
+
+    name, description, params = _row(conn, group_id)
+    assert params.get("texts", {}).get("ru") == {"title": RUSSIAN.title,
+                                                 "description": RUSSIAN.description}
+    assert params["signature"] == "sig"
+    assert params["kind"] == "theme"
+    assert (name, description) == (TITLE, DESCRIPTION)
+
+
+def test_a_group_that_is_not_a_memory_is_refused_without_a_call(conn):
+    model = FakeTextModel(_reply(RUSSIAN))
+
+    with pytest.raises(LookupError):
+        ensure_memory_text(conn, model, MODEL, MISSING_GROUP, "ru")
+
+    assert model.prompts == []
+
+
+def test_a_stored_russian_text_is_returned_without_a_call(conn):
+    group_id = _memory(conn, {"ru": RUSSIAN})
+    before = _row(conn, group_id)
+    model = FakeTextModel(_reply(MemoryText(title="Другое", description="Другое.")))
+
+    written = ensure_memory_text(conn, model, MODEL, group_id, "ru")
+
+    assert written == RUSSIAN
+    assert model.prompts == []
+    assert _row(conn, group_id) == before
+
+
+def test_a_second_russian_build_reads_the_stored_text_and_makes_no_new_call(conn):
+    group_id = _memory(conn, {})
+    model = FakeTextModel(_reply(RUSSIAN))
+
+    first = ensure_memory_text(conn, model, MODEL, group_id, "ru")
+    second = ensure_memory_text(conn, model, MODEL, group_id, "ru")
+
+    assert (first, second) == (RUSSIAN, RUSSIAN)
+    assert len(model.prompts) == 1
+
+
+def test_an_english_film_reads_the_english_text_without_a_call(conn):
+    group_id = _memory(conn, {})
+    before = _row(conn, group_id)
+    model = FakeTextModel(_reply(RUSSIAN))
+
+    written = ensure_memory_text(conn, model, MODEL, group_id, "en")
+
+    assert written == ENGLISH
+    assert model.prompts == []
+    assert _row(conn, group_id) == before
+
+
+def test_an_english_film_of_a_memory_with_russian_text_still_reads_english(conn):
+    group_id = _memory(conn, {"ru": RUSSIAN})
+    before = _row(conn, group_id)
+    model = FakeTextModel(_reply(RUSSIAN))
+
+    written = ensure_memory_text(conn, model, MODEL, group_id, "en")
+
+    assert written == ENGLISH
+    assert model.prompts == []
+    assert _row(conn, group_id) == before
+
+
+@pytest.mark.parametrize("failure", [
+    pytest.param(RuntimeError("500 Internal Server Error"), id="raises"),
+    pytest.param("this is not json at all", id="junk"),
+    pytest.param(json.dumps({"title": RUSSIAN.title}, ensure_ascii=False), id="no-description"),
+    pytest.param(json.dumps({"description": RUSSIAN.description}, ensure_ascii=False),
+                 id="no-title"),
+    pytest.param(json.dumps({"title": "  ", "description": ""}), id="blank"),
+])
+def test_a_failed_call_returns_the_english_text_stores_nothing_and_warns(
+    conn, caplog, failure,
+):
+    group_id = _memory(conn, {})
+    before = _row(conn, group_id)
+    model = FakeTextModel(failure)
+
+    with caplog.at_level(logging.WARNING):
+        written = ensure_memory_text(conn, model, MODEL, group_id, "ru")
+
+    assert written == ENGLISH
+    assert len(model.prompts) == 1
+    assert _row(conn, group_id) == before
+    assert "texts" not in _row(conn, group_id)[2]
+    warned = [record.getMessage() for record in caplog.records
+              if record.levelno >= logging.WARNING and TITLE in record.getMessage()]
+    assert warned, "no warning names the memory whose Russian text failed"
+
+
+def test_the_next_russian_build_after_a_failed_call_tries_again_and_stores(conn):
+    group_id = _memory(conn, {})
+    model = FakeTextModel(RuntimeError("500 Internal Server Error"), _reply(RUSSIAN))
+
+    first = ensure_memory_text(conn, model, MODEL, group_id, "ru")
+    second = ensure_memory_text(conn, model, MODEL, group_id, "ru")
+
+    assert first == ENGLISH
+    assert second == RUSSIAN
+    assert len(model.prompts) == 2
+    assert memory_text(conn, group_id, "ru") == RUSSIAN
+
+
+def _retell(conn, group_id: int, title: str, description: str) -> Callable[[], None]:
+    def retell() -> None:
+        conn.execute("UPDATE groups SET name = ?, description = ? WHERE id = ?",
+                     (title, description, group_id))
+    return retell
+
+
+def test_a_retell_during_the_call_keeps_the_russian_text_of_the_old_words_out(conn):
+    group_id = _memory(conn, {})
+    model = FakeTextModel(_reply(RUSSIAN), during_call=_retell(
+        conn, group_id, RETOLD_TITLE, RETOLD_DESCRIPTION))
+
+    ensure_memory_text(conn, model, MODEL, group_id, "ru")
+
+    assert len(model.prompts) == 1
+    assert "texts" not in _row(conn, group_id)[2]
+    assert memory_text(conn, group_id, "ru") == MemoryText(RETOLD_TITLE, RETOLD_DESCRIPTION)
+
+
+def test_a_retell_that_changes_only_the_description_also_keeps_the_text_out(conn):
+    group_id = _memory(conn, {})
+    model = FakeTextModel(_reply(RUSSIAN), during_call=_retell(
+        conn, group_id, TITLE, RETOLD_DESCRIPTION))
+
+    ensure_memory_text(conn, model, MODEL, group_id, "ru")
+
+    assert len(model.prompts) == 1
+    assert "texts" not in _row(conn, group_id)[2]
+    assert memory_text(conn, group_id, "ru") == MemoryText(TITLE, RETOLD_DESCRIPTION)

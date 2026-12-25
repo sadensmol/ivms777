@@ -22,7 +22,9 @@ how that design is verified.
 - One optional, explicitly-marked test loads the real SigLIP model and asserts
   that a picture of a beach ranks above a picture of a keyboard for the query
   "beach". Skipped by default.
-- Route tests use FastAPI's `TestClient` and assert on rendered HTML fragments.
+- Route tests use FastAPI's `TestClient` and assert on status codes, JSON, stored state,
+  headers, and the visible text, form controls and links of the parsed page
+  (`tests/pages.py`), never on raw HTML strings.
 - Upload is tested end to end through `TestClient`: probe returns only unknown
   hashes, a body whose bytes do not match the declared hash is rejected, the
   same file sent twice creates one `photos` row and two `photo_sources` rows.
@@ -45,7 +47,7 @@ how that design is verified.
   `huggingface_hub` module, `pickle` in place of `torch.save`. No test imports
   `audio/kokoro_voice.py` or `audio/musicgen.py`; those two children run only on a
   machine with the `models` extra.
-- The share-link player (design §11.4) tests offline in `tests/share_qa/`: the player
+- The share-link player (design §11.4) tests offline in `tests/player/`: the player
   on its own over `share_links` rows (JWT links that do not work, the stored token
   refused, the password form and unlock, the people-name rule, the headers), the
   address `/shares` copies against a fake cloudflared `/quicktunnel` server, and a fresh
@@ -62,3 +64,19 @@ how that design is verified.
 - Failure injection covers the paths that can lose data: a crash between journal
   write and rename, a target that already exists, a file modified between the walk
   and the move, and a cross-filesystem move whose copy is truncated.
+- Tests and their helpers live with their feature (one test file per feature, no
+  ticket or QA-round files). No test reads project source, configuration or docs:
+  rules about those files run as lint. `make lint` runs, after `ruff check`:
+  - `scripts/check_model_boundaries.py`: one model process (§5.1);
+  - `scripts/check_feed_shader.py`: every catalogue effect and transition has a
+    shader branch, the GLSL `FRAG` literal is whole, no GLSL call precedes its
+    declaration (§11.1);
+  - `scripts/check_translations.py`: every marked text has its Russian text (§13.2);
+  - `scripts/check_app_image.py`: the `Dockerfile` and the wheel ship every package
+    the app, worker and player import (§5);
+  - `scripts/check_player_deployment.py`: the player publishes no host port, depends
+    on no service, and runs always with cloudflared (§11.4, `AGENTS.md`).
+
+  Each tool takes `--root` and is tested over synthetic trees:
+  `tests/test_one_model_process_gate.py` (which also keeps the runtime import check)
+  and `tests/test_project_lint.py`.

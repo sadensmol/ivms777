@@ -1,3 +1,4 @@
+import sqlite3
 import struct
 import subprocess
 import threading
@@ -206,6 +207,54 @@ def test_link_existing_records_a_path_without_any_bytes(conn, originals):
     assert link_existing(
         conn, owner_id=1, upload_id=upload_id, rel_path="x.jpg", content_hash="ff" * 32
     ) is None
+
+
+REFUSAL = "jobs table refused the write"
+STAGES = {"thumbnail", "embed", "taxonomy", "caption", "caption_embed"}
+
+
+def _counts(conn: sqlite3.Connection) -> dict[str, int]:
+    return {table: conn.execute(f"SELECT count(*) AS c FROM {table}").fetchone()["c"]
+            for table in ("photos", "photo_facets", "photo_sources", "jobs")}
+
+
+def test_a_write_that_fails_midway_leaves_no_part_of_the_photo(conn, originals):
+    upload_id = add_upload(conn)
+    data = jpeg_bytes_with_exif()
+    conn.execute(
+        "CREATE TEMP TRIGGER refuse_caption_job BEFORE INSERT ON jobs"
+        f" WHEN NEW.stage = 'caption' BEGIN SELECT RAISE(ABORT, '{REFUSAL}'); END"
+    )
+
+    with pytest.raises(sqlite3.IntegrityError, match=REFUSAL):
+        receive(conn, originals, owner_id=1, upload_id=upload_id,
+                rel_path="a.jpg", declared_hash=sha(data), data=data)
+
+    assert _counts(conn) == {"photos": 0, "photo_facets": 0, "photo_sources": 0, "jobs": 0}
+    assert conn.in_transaction is False
+
+
+def test_the_same_bytes_received_again_after_a_failed_write_become_a_whole_photo(
+    conn, originals
+):
+    upload_id = add_upload(conn)
+    data = jpeg_bytes_with_exif()
+    conn.execute(
+        "CREATE TEMP TRIGGER refuse_caption_job BEFORE INSERT ON jobs"
+        f" WHEN NEW.stage = 'caption' BEGIN SELECT RAISE(ABORT, '{REFUSAL}'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match=REFUSAL):
+        receive(conn, originals, owner_id=1, upload_id=upload_id,
+                rel_path="a.jpg", declared_hash=sha(data), data=data)
+    conn.execute("DROP TRIGGER refuse_caption_job")
+
+    result = receive(conn, originals, owner_id=1, upload_id=upload_id,
+                     rel_path="a.jpg", declared_hash=sha(data), data=data)
+
+    assert result.created is True
+    stages = {row["stage"] for row in conn.execute(
+        "SELECT stage FROM jobs WHERE photo_id = ?", (result.photo_id,))}
+    assert stages == STAGES
 
 
 def _stored_files(originals):

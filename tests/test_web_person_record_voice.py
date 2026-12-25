@@ -33,6 +33,7 @@ class _Page(HTMLParser):
         self.options: list[tuple[str, bool, str]] = []
         self._href: str | None = None
         self._text: list[str] = []
+        self._all_text: list[str] = []
         self._option: tuple[str, bool] | None = None
         self._in_person_select = False
         self.feed(body)
@@ -61,6 +62,11 @@ class _Page(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         self._text.append(data)
+        self._all_text.append(data)
+
+    @property
+    def text(self) -> str:
+        return " ".join("".join(self._all_text).split())
 
     def hrefs(self) -> set[str]:
         return {href for href, _ in self.links}
@@ -91,10 +97,10 @@ def _conn(client):
     return client.app.state.context.conn
 
 
-def _person_page(client, person_id: int) -> tuple[str, _Page]:
+def _person_page(client, person_id: int) -> _Page:
     response = client.get(f"/people/{person_id}")
     assert response.status_code == 200
-    return response.text, _Page(response.text)
+    return _Page(response.text)
 
 
 def _voices_form(client, person: str) -> _Page:
@@ -106,7 +112,7 @@ def _voices_form(client, person: str) -> _Page:
 def test_the_person_page_links_to_record_a_voice_when_the_person_has_none(client):
     ann = add_person(_conn(client), name="Ann")
 
-    _, page = _person_page(client, ann)
+    page = _person_page(client, ann)
 
     assert (f"/voices?person={ann}", RECORD_LINK_TEXT) in page.links
 
@@ -115,27 +121,27 @@ def test_the_person_page_links_to_record_a_voice_when_the_person_has_one(client)
     ann = add_person(_conn(client), name="Ann")
     create_voice(_conn(client), OWNER, "Nana", person_id=ann)
 
-    body, page = _person_page(client, ann)
+    page = _person_page(client, ann)
 
-    assert "Nana" in body
+    assert "Nana" in page.text
     assert (f"/voices?person={ann}", RECORD_LINK_TEXT) in page.links
 
 
 def test_the_person_page_on_jetson_links_to_record_a_voice(jetson):
     ann = add_person(_conn(jetson), name="Ann")
 
-    body, page = _person_page(jetson, ann)
+    page = _person_page(jetson, ann)
 
-    assert NO_VOICE_COPY not in body
+    assert NO_VOICE_COPY not in page.text
     assert (f"/voices?person={ann}", RECORD_LINK_TEXT) in page.links
 
 
 def test_no_voice_copy_shows_the_reason_and_no_record_link(jetson_without_voice_copy, jetson):
     ann = add_person(_conn(jetson), name="Ann")
 
-    body, page = _person_page(jetson, ann)
+    page = _person_page(jetson, ann)
 
-    assert NO_VOICE_COPY in body
+    assert NO_VOICE_COPY in page.text
     assert not any(href.startswith("/voices?person=") for href in page.hrefs())
 
 
@@ -144,9 +150,9 @@ def test_no_voice_copy_still_lists_the_persons_voices_beside_the_reason(
     ann = add_person(_conn(jetson), name="Ann")
     create_voice(_conn(jetson), OWNER, "Nana", person_id=ann)
 
-    body, page = _person_page(jetson, ann)
+    page = _person_page(jetson, ann)
 
-    assert "Nana" in body and NO_VOICE_COPY in body
+    assert "Nana" in page.text and NO_VOICE_COPY in page.text
     assert not any(href.startswith("/voices?person=") for href in page.hrefs())
 
 
@@ -211,7 +217,7 @@ def test_a_person_the_owner_has_not_gives_the_default_form(client, value):
 
 
 def _create_from_the_form(client, person_id: int, typed_name: str) -> None:
-    _, person_page = _person_page(client, person_id)
+    person_page = _person_page(client, person_id)
     record = [href for href, text in person_page.links if text == RECORD_LINK_TEXT]
     assert record == [f"/voices?person={person_id}"]
     response = client.get(record[0])
@@ -231,8 +237,8 @@ def test_a_voice_created_from_the_linked_form_is_listed_on_the_person_page(clien
 
     _create_from_the_form(client, ann, typed_name="")
 
-    body, _ = _person_page(client, ann)
-    assert "No voices yet." not in body
+    page = _person_page(client, ann)
+    assert "No voices yet." not in page.text
     assert [name for (name,) in _conn(client).execute(
         "SELECT name FROM saved_voices WHERE person_id = ?", (ann,))] == ["Ann"]
 
@@ -243,8 +249,8 @@ def test_a_second_voice_from_the_linked_form_joins_the_first(client):
 
     _create_from_the_form(client, ann, typed_name="Nana singing")
 
-    body, _ = _person_page(client, ann)
-    assert "Nana" in body and "Nana singing" in body
+    page = _person_page(client, ann)
+    assert "Nana" in page.text and "Nana singing" in page.text
     assert _conn(client).execute(
         "SELECT COUNT(*) FROM saved_voices WHERE person_id = ?", (ann,)).fetchone()[0] == 2
 
@@ -254,7 +260,7 @@ def test_the_person_page_links_only_to_people_and_the_voices_grid(client):
     voice = create_voice(_conn(client), OWNER, "Nana", person_id=ann)
     _group(client, 2, person_id=ann)
 
-    _, page = _person_page(client, ann)
+    page = _person_page(client, ann)
     hrefs = page.hrefs()
 
     assert {href for href in hrefs if href.startswith(("/voices/", "/voices?"))} == {f"/voices?person={ann}"}

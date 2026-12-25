@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from feed.saved_voices import create_voice, process_voice_deletions, request_voice_deletion
 from storage.local import LocalStorage
 from tests.factories import add_face, add_face_group, add_person, add_photo
+from tests.pages import Page
 from web.app import create_app
 
 OWNER = 1
@@ -35,8 +36,8 @@ def _photo_of(client, person: int, shot_at: str | None) -> int:
 
 
 def _thumbs(body: str) -> list[int]:
-    section = body[body.index('class="person-photos"'):]
-    return [int(found) for found in re.findall(r'<img src="/thumb/(\d+)"', section)]
+    return [int(found[1]) for link in Page(body).links()
+            if (found := re.match(r"/photo/(\d+)\?ctx=person:", link))]
 
 
 def _delete_voice(client, voice_id: int, tmp_path) -> None:

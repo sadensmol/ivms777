@@ -141,7 +141,8 @@ Both `llama-server` (mac/jetson) and vLLM (cloud) expose an OpenAI-compatible AP
 so one HTTP client covers every profile. Only `base_url` and the model name differ.
 
 `feed/` and `audio/` sit on opposite sides of the one-model-process line (design
-§5.1). `feed/` is a thin client — no torch, covered by
+§5.1). `feed/` is a thin client — no torch, covered by the `make lint` boundary check
+(`scripts/check_model_boundaries.py`) and the runtime import check in
 `tests/test_one_model_process_gate.py` — while `audio/` is models-service-only and,
 like `modelsvc/`, exempt from that gate. `storage/wav.py` is the only module both
 import, which is exactly why it is numpy + stdlib and nothing more.

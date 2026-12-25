@@ -7,6 +7,7 @@ from ingest.receive import receive
 from ingest.worker import drain, thumbnail_handler
 from tests.factories import add_photo, add_upload, receive_clip
 from tests.fixtures import jpeg_bytes_with_exif, make_clip, process_library, sha
+from tests.pages import Page, visible_text
 from web.app import create_app
 
 
@@ -26,14 +27,23 @@ def client(settings):
         yield test_client
 
 
+def _nav(body: str, title: str) -> str | None:
+    found = Page(body).titled_links(title)
+    return found[0] if found else None
+
+
+def _thumbs(page: Page) -> set[str]:
+    return {src.split("?", 1)[0] for src in page.images()}
+
+
 def _first_id(client):
     return client.app.state.context.conn.execute("SELECT id FROM photos LIMIT 1").fetchone()["id"]
 
 
 def test_photo_page_shows_exif_and_source_path(client):
-    body = client.get(f"/photo/{_first_id(client)}").text
-    assert "X-T5" in body
-    assert "Pictures/holiday/a.jpg" in body
+    text = visible_text(client.get(f"/photo/{_first_id(client)}").text)
+    assert "X-T5" in text
+    assert "Pictures/holiday/a.jpg" in text
 
 
 def test_photo_page_shows_every_duplicate_path_and_wasted_space(client):
@@ -46,9 +56,9 @@ def test_photo_page_shows_every_duplicate_path_and_wasted_space(client):
         " VALUES (?, ?, 'Backup/a.jpg', 'a.jpg')",
         (base, upload_id),
     )
-    body = client.get(f"/photo/{base}").text
-    assert "Pictures/holiday/a.jpg" in body
-    assert "Backup/a.jpg" in body
+    text = visible_text(client.get(f"/photo/{base}").text)
+    assert "Pictures/holiday/a.jpg" in text
+    assert "Backup/a.jpg" in text
 
 
 def test_photo_page_serves_the_detail_image(client):
@@ -74,32 +84,16 @@ def test_photo_page_links_to_newer_and_older_neighbors(client):
     _dated(conn, 102, "2030-06-01T00:00:00")  # this one
     _dated(conn, 103, "2030-12-01T00:00:00")  # newer
     body = client.get("/photo/102").text
-    assert 'class="photo-nav prev" href="/photo/103"' in body  # ‹ newer
-    assert 'class="photo-nav next" href="/photo/101"' in body  # › older
+    assert _nav(body, "Previous (←)") == "/photo/103"
+    assert _nav(body, "Next (→)") == "/photo/101"
 
 
 def test_photo_page_omits_the_newer_arrow_at_the_newest(client):
     conn = client.app.state.context.conn
     _dated(conn, 301, "2099-01-01T00:00:00")  # newest in the whole library
     body = client.get("/photo/301").text
-    assert "photo-nav prev" not in body   # nothing newer
-    assert "photo-nav next" in body       # something older exists
-
-
-def test_close_and_paging_preserve_the_library_view(client):
-    body = client.get(f"/photo/{_first_id(client)}").text
-    assert "history.back()" in body    # close returns to the exact filtered/scrolled library
-    assert "location.replace" in body  # paging replaces history so close still lands on the list
-
-
-def test_arrow_key_navigation_script_carries_the_neighbor_ids(client):
-    conn = client.app.state.context.conn
-    _dated(conn, 401, "2025-03-01T00:00:00")
-    _dated(conn, 402, "2025-04-01T00:00:00")
-    _dated(conn, 403, "2025-05-01T00:00:00")
-    body = client.get("/photo/402").text
-    assert "ArrowLeft" in body and "ArrowRight" in body
-    assert "var prev = 403, next = 401" in body  # ← newer, → older
+    assert _nav(body, "Previous (←)") is None
+    assert _nav(body, "Next (→)") is not None
 
 
 def test_photo_page_shows_ai_title_description_and_caption(client):
@@ -110,11 +104,9 @@ def test_photo_page_shows_ai_title_description_and_caption(client):
         " WHERE id = ?",
         ("a dog on a beach", "fake-vlm", "Beach day", "A dog runs on the sand.", base),
     )
-    body = client.get(f"/photo/{base}").text
-    assert "Beach day" in body                # ai_title
-    assert "A dog runs on the sand." in body  # ai_description
-    assert "a dog on a beach" in body         # caption
-    assert "fake-vlm" in body                 # caption model
+    text = visible_text(client.get(f"/photo/{base}").text)
+    for shown in ("Beach day", "A dog runs on the sand.", "a dog on a beach", "fake-vlm"):
+        assert shown in text, shown
 
 
 def test_photo_page_shows_model_tags_grouped_by_dimension(client):
@@ -128,20 +120,19 @@ def test_photo_page_shows_model_tags_grouped_by_dimension(client):
         "INSERT INTO photo_tags(photo_id, tag_id, score, source) VALUES (?, ?, 0.87, 'siglip')",
         (base, tag_id),
     )
-    body = client.get(f"/photo/{base}").text
-    assert "beach" in body
-    assert "setting" in body
-    assert "siglip" in body  # the source badge
+    text = visible_text(client.get(f"/photo/{base}").text)
+    assert "beach" in text
+    assert "setting" in text
+    assert "siglip" in text
 
 
 def test_photo_page_defers_the_similar_strip(client):
     # The similar-photos scan is expensive; the page must render immediately and
     # hand the strip to an async HTMX fetch instead of blocking on it.
     photo_id = _first_id(client)
-    body = client.get(f"/photo/{photo_id}").text
-    assert "similar-item" not in body
-    assert f'hx-get="/photo/{photo_id}/similar"' in body
-    assert 'hx-trigger="load"' in body
+    page = Page(client.get(f"/photo/{photo_id}").text)
+    assert not [link for link in page.links() if "ctx=similar:" in link]
+    assert page.find_all(hx_get=f"/photo/{photo_id}/similar", hx_trigger="load")
 
 
 def test_similar_strip_lists_other_photos_with_reasons_and_ctx(client):
@@ -152,10 +143,10 @@ def test_similar_strip_lists_other_photos_with_reasons_and_ctx(client):
     write_vector(ctx.conn, base, fake.embed_texts(["a"])[0])
     other = add_photo(ctx.conn, content_hash="bb" * 32, thumb_key="bb.jpg")
     write_vector(ctx.conn, other, fake.embed_texts(["a"])[0])  # identical → nearest
-    body = client.get(f"/photo/{base}/similar").text
-    assert f"/thumb/{other}" in body
-    assert "why-line" in body                                    # reasons overlaid on the photo
-    assert f'href="/photo/{other}?ctx=similar:{base}"' in body   # drills into the similar layer
+    page = Page(client.get(f"/photo/{base}/similar").text)
+    [item] = page.find_all("a", href=f"/photo/{other}?ctx=similar:{base}")
+    assert f"/thumb/{other}" in {e.attrs.get("src", "").split("?")[0] for e in item.descendants}
+    assert item.text
 
 
 def test_similar_photo_closes_up_to_its_origin_photo_then_to_the_grid(client):
@@ -168,17 +159,9 @@ def test_similar_photo_closes_up_to_its_origin_photo_then_to_the_grid(client):
 
     body = client.get(f"/photo/{other}?ctx=similar:{base}").text
 
-    assert "Similar to" in body  # origin shown as context
-    # Close goes UP one level — to the origin photo, in its own library layer, so
-    # ITS close then goes up to the grid (§13.1 rule 4): similar -> origin -> grid.
-    assert f'class="photo-close" href="/photo/{base}?ctx=library"' in body
-    assert "location.replace(ivmsOrigin)" in body  # replace, never a push (rule 3)
-    assert "var ivmsCloseReplaces = true" in body
-
-    # …and the origin photo itself closes to the grid with a plain history.back().
-    origin_body = client.get(f"/photo/{base}?ctx=library").text
-    assert 'class="photo-close" href="/library"' in origin_body
-    assert "var ivmsCloseReplaces = false" in origin_body
+    assert "Similar to" in visible_text(body)
+    assert _nav(body, "Back") == f"/photo/{base}?ctx=library"
+    assert _nav(client.get(f"/photo/{base}?ctx=library").text, "Back") == "/library"
 
 
 def test_similar_layer_shows_both_photos_own_words_before_the_table(client):
@@ -201,13 +184,13 @@ def test_similar_layer_shows_both_photos_own_words_before_the_table(client):
 
     body = client.get(f"/photo/{other}?ctx=similar:{base}").text
 
-    head = body[: body.index("Why similar")]
+    shown = visible_text(body)
+    head = shown[: shown.index("Why similar")]
     for text in ("Beach day", "A dog runs on the sand.", "a dog on a beach",
                  "Park day", "A dog runs on the grass.", "a dog in a park"):
         assert text in head
-    assert head.index("Beach day") < head.index("Park day")  # Base, then This
-    # …and the leaf's own block below the table does not repeat them.
-    assert body.count("Park day") == 1
+    assert head.index("Beach day") < head.index("Park day")
+    assert shown.count("Park day") == 1
 
 
 # --- "Show more" — the loose tail (§9) --------------------------------------
@@ -226,8 +209,7 @@ def test_show_more_is_offered_only_when_the_strict_strip_is_short(client):
     ctx = client.app.state.context
     base = _first_id(client)
     write_vector(ctx.conn, base, FakeEmbedder().embed_texts(["a"])[0])
-    body = client.get(f"/photo/{base}/similar").text
-    assert "Show more" in body
+    assert "Show more" in visible_text(client.get(f"/photo/{base}/similar").text)
 
 
 def test_show_more_reveals_looser_matches_the_strict_pass_refused(client):
@@ -241,13 +223,12 @@ def test_show_more_reveals_looser_matches_the_strict_pass_refused(client):
     # Same minute, same spot, but nothing else in common — a moment-only pair.
     nearby = _moment_photo(ctx, "dd" * 32, shot_at="2023-12-01T14:02:00", caption="something else")
 
-    strict = client.get(f"/photo/{base}/similar").text
-    assert f"/thumb/{nearby}" not in strict          # too weak for the default strip
+    strict = Page(client.get(f"/photo/{base}/similar").text)
+    assert f"/thumb/{nearby}" not in _thumbs(strict)
 
-    loose = client.get(f"/photo/{base}/similar?loose=1").text
-    assert f"/thumb/{nearby}" in loose               # …but worth offering
-    assert "same time &amp; place" in loose
-    assert "similar-loose" in loose                  # rendered as visibly weaker
+    loose = Page(client.get(f"/photo/{base}/similar?loose=1").text)
+    assert f"/thumb/{nearby}" in _thumbs(loose)
+    assert "same time & place" in loose.text
 
 
 def test_the_loose_pass_never_repeats_a_strict_result(client):
@@ -258,8 +239,8 @@ def test_the_loose_pass_never_repeats_a_strict_result(client):
     twin = add_photo(ctx.conn, content_hash="ee" * 32, thumb_key="ee.jpg")
     write_vector(ctx.conn, twin, fake.embed_texts(["a"])[0])   # identical → strict hit
 
-    assert f"/thumb/{twin}" in client.get(f"/photo/{base}/similar").text
-    assert f"/thumb/{twin}" not in client.get(f"/photo/{base}/similar?loose=1").text
+    assert f"/thumb/{twin}" in _thumbs(Page(client.get(f"/photo/{base}/similar").text))
+    assert f"/thumb/{twin}" not in _thumbs(Page(client.get(f"/photo/{base}/similar?loose=1").text))
 
 
 def test_a_loose_thumbnail_pages_within_the_expanded_set(client):
@@ -275,16 +256,12 @@ def test_a_loose_thumbnail_pages_within_the_expanded_set(client):
     nearby = _moment_photo(ctx, "ff" * 32, shot_at="2023-12-01T14:02:00", caption="something else")
 
     loose = client.get(f"/photo/{base}/similar?loose=1").text
-    assert f'href="/photo/{nearby}?ctx=similar:{base}:more"' in loose
+    assert f"/photo/{nearby}?ctx=similar:{base}:more" in Page(loose).links()
 
-    # The expanded layer resolves — same origin identity, and close still goes UP
-    # to the origin photo exactly like the plain similar layer. This is also the
-    # regression guard for the separator: `+more` decoded to a SPACE in the query
-    # string, so the origin lookup failed and the layer silently fell back to the
-    # whole library — losing the user's place, which §13.1 forbids.
+    # Regression: `+more` decoded to a space, so the layer fell back to the whole library.
     body = client.get(f"/photo/{nearby}?ctx=similar:{base}:more").text
-    assert "Similar to" in body
-    assert f'class="photo-close" href="/photo/{base}?ctx=library"' in body
+    assert "Similar to" in visible_text(body)
+    assert _nav(body, "Back") == f"/photo/{base}?ctx=library"
 
 
 
@@ -307,8 +284,9 @@ def test_photo_page_names_the_recognised_people_as_plain_text(client):
 
     body = client.get(f"/photo/{photo}").text
 
-    assert "Zebediah" in body and "Quillon" in body
-    assert all(f'href="/people/{person}"' not in body and f'href="/voices/{person}"' not in body
+    page = Page(body)
+    assert "Zebediah" in page.text and "Quillon" in page.text
+    assert all(f"/people/{person}" not in page.links() and f"/voices/{person}" not in page.links()
                for person in people.values())
 
 
@@ -316,7 +294,7 @@ def test_photo_page_names_a_person_found_in_two_groups_once(client):
     photo = _first_id(client)
     _named_faces(client, photo, ["Zebediah", "Zebediah"])
 
-    assert client.get(f"/photo/{photo}").text.count("Zebediah") == 1
+    assert visible_text(client.get(f"/photo/{photo}").text).count("Zebediah") == 1
 
 
 def test_photo_page_names_the_person_not_their_voice_and_follows_a_rename(client):
@@ -326,9 +304,9 @@ def test_photo_page_names_the_person_not_their_voice_and_follows_a_rename(client
     person = _named_faces(client, photo, ["Zebediah"])["Zebediah"]
     create_voice(client.app.state.context.conn, 1, "Quillon", person_id=person)
 
-    before = client.get(f"/photo/{photo}").text
+    before = visible_text(client.get(f"/photo/{photo}").text)
     renamed = client.post(f"/people/{person}/rename", data={"name": "Ozymandias"})
-    after = client.get(f"/photo/{photo}").text
+    after = visible_text(client.get(f"/photo/{photo}").text)
 
     assert "Zebediah" in before and "Quillon" not in before
     assert renamed.status_code == 200

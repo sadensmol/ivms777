@@ -4,6 +4,7 @@ network, no real models."""
 
 import base64
 import json
+import math
 from types import SimpleNamespace
 
 import httpx
@@ -504,3 +505,26 @@ def test_a_refused_detect_raises_for_its_status(status):
     except httpx.HTTPStatusError as error:
         raised = error.response.status_code
     assert raised == status
+
+
+TOKEN_TEXT = "Бабушке восемьдесят лет"
+MIXED_TEXT = "С днём рождения, бабушка Нина! 🎂🎉 Happy birthday"
+
+
+class _SilentTokensBackend(FakeBackend):
+    def text_tokens(self, text: str) -> int | None:
+        return None
+
+
+def _client_of(backend) -> ModelsClient:
+    return ModelsClient("http://modelsvc", transport=TestClient(create_models_app(backend))._transport)
+
+
+def test_models_client_returns_the_served_count():
+    assert _client_of(FakeBackend()).text_tokens(MIXED_TEXT) == math.ceil(
+        len(MIXED_TEXT) / 3)
+
+
+def test_models_client_returns_none_when_the_service_cannot_count():
+    assert _client_of(FakeBackend()).text_tokens(TOKEN_TEXT) == math.ceil(len(TOKEN_TEXT) / 3)
+    assert _client_of(_SilentTokensBackend()).text_tokens(TOKEN_TEXT) is None

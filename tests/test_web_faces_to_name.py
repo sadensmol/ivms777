@@ -4,7 +4,6 @@ from there and can be named, whatever the size of its new group."""
 
 import io
 import itertools
-import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +11,7 @@ from PIL import Image
 
 from ingest.thumbs import thumb_key
 from tests.factories import add_face, add_face_group, add_person, add_photo
+from tests.pages import Page
 from web.app import create_app
 
 OWNER = 1
@@ -49,7 +49,7 @@ def _group(client, faces: int, *, person_id: int | None = None) -> tuple[int, li
 
 
 def _links_to(body: str, group: int) -> bool:
-    return re.search(rf'<a\b[^>]*href="/faces/{group}"', body) is not None
+    return f"/faces/{group}" in Page(body).links()
 
 
 def _group_of(client, face: int) -> int:

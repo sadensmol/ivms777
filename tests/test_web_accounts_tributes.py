@@ -1,7 +1,6 @@
 """A tribute job belongs to the account that asked for it (design §3.2, §11): another
 account never sees it, cancels it or replaces it, and its own Create waits in line."""
 
-import html
 import time
 
 import pytest
@@ -10,7 +9,8 @@ from fastapi.testclient import TestClient
 from albums.tribute import tribute_people
 from config import Settings
 from tests.factories import add_face, add_face_group, add_person, add_photo
-from tests.test_tribute_qa import (
+from tests.pages import Page
+from tests.test_tribute import (
     ANNA,
     BEN,
     CAKE_TEXT,
@@ -62,6 +62,11 @@ def _person_with_photos(app, owner_id: int, name: str, first_photo: int) -> int:
     return person
 
 
+def _names(body: str, name: str) -> bool:
+    page = Page(body)
+    return name in page.text or any(name in v for e in page.elements for v in e.attrs.values())
+
+
 def _wait_for(condition) -> bool:
     deadline = time.monotonic() + WAIT_S
     while time.monotonic() < deadline:
@@ -93,9 +98,9 @@ def test_another_account_sees_nothing_of_a_running_tribute(app, accounts, owners
     progress = other.get(PROGRESS_URL)
     page = other.get("/organize?by=tributes").text
 
-    assert progress.headers.get("HX-Refresh") == "true" and ANNA not in progress.text
-    assert ANNA not in page
-    assert ANNA in owner.get(PROGRESS_URL).text
+    assert progress.headers.get("HX-Refresh") == "true" and not _names(progress.text, ANNA)
+    assert not _names(page, ANNA)
+    assert ANNA in Page(owner.get(PROGRESS_URL).text).text
 
 
 def test_another_accounts_cancel_leaves_the_tribute_running(app, accounts, owners_running_job):
@@ -123,7 +128,7 @@ def test_another_accounts_create_waits_and_both_tributes_are_made(app, accounts,
     other.post(CREATE_URL, data={"person_id": ben})
 
     assert not app.state.tribute_job.cancel.is_set()
-    assert WAITING in html.unescape(other.get(PROGRESS_URL).text)
+    assert WAITING in Page(other.get(PROGRESS_URL).text).text
     owners_running_job.release.set()
     conn = app.state.context.conn
     assert _wait_for(lambda: app.state.tribute_job is None)

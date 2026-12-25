@@ -1130,3 +1130,23 @@ def test_the_fake_answers_a_scripted_vector_or_refusal_per_clip():
         fake.embed_voice(refused)
     with pytest.raises(SpeakerEmbedNotOffered):
         FakeBackend("jetson").embed_voice(scripted)
+
+
+TOKEN_TEXT = "Бабушке восемьдесят лет"
+COUNTED = 7
+
+
+class _CountingClient:
+    def count_tokens(self, text: str, *, timeout: float = 5.0) -> int | None:
+        return COUNTED
+
+
+def test_text_backend_counts_with_a_client_that_can_and_none_without():
+    assert TextBackend(_CountingClient()).text_tokens(TOKEN_TEXT) == COUNTED
+    assert TextBackend(object()).text_tokens(TOKEN_TEXT) is None
+
+
+def test_composite_backend_counts_through_its_text_backend():
+    backend = CompositeBackend(embed=None, text=TextBackend(_CountingClient()))
+
+    assert backend.text_tokens(TOKEN_TEXT) == COUNTED

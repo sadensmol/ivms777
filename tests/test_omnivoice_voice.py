@@ -5,9 +5,9 @@ Fakes only: a fake model, pickle in place of `torch.save` / `torch.load`, and fa
 model.
 """
 
-import ast
 import hashlib
 import pickle
+import subprocess
 import sys
 import types
 from dataclasses import dataclass
@@ -405,22 +405,9 @@ def test_reply_shape():
     assert set(reply["conditioning"]["t"]) == {"state", "model", "revision", "reason", "blob"}
 
 
-def _top_level_imports(node) -> list[str]:
-    """Modules imported at import time — everything outside a function body."""
-    names: list[str] = []
-    for child_node in ast.iter_child_nodes(node):
-        if isinstance(child_node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if isinstance(child_node, ast.Import):
-            names += [alias.name for alias in child_node.names]
-        elif isinstance(child_node, ast.ImportFrom):
-            names.append(child_node.module or "")
-        else:
-            names += _top_level_imports(child_node)
-    return names
-
-
 def test_module_scope_imports_no_torch():
-    tree = ast.parse(Path(omnivoice_voice.__file__).read_text())
-    roots = {name.split(".")[0] for name in _top_level_imports(tree)}
-    assert not roots & {"torch", "torchaudio", "omnivoice", "huggingface_hub", "transformers"}
+    heavy = {'torch', 'torchaudio', 'omnivoice', 'huggingface_hub', 'transformers'}
+    code = f"import sys; import audio.omnivoice_voice; print(sorted({heavy!r} & set(sys.modules)))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         check=True, cwd=Path(omnivoice_voice.__file__).parents[1])
+    assert out.stdout.strip() == "[]"

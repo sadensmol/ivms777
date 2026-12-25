@@ -1,6 +1,7 @@
 """The film prepare job (design §11.1) — offline generation, fully faked."""
 
 import json
+import re
 import threading
 from itertools import pairwise
 
@@ -8,12 +9,27 @@ import httpx
 import numpy as np
 import pytest
 
-from albums.memory_store import Memory, replace_memories
+from albums.memory_store import Memory, add_tribute, replace_memories
+from albums.share_links import names_people
+from feed import build
 from feed.build import Cancelled, NarrationFailed, build_presentation, voice_turn
+from feed.director import direct
+from feed.notes import add_note
+from feed.saved_voices import add_example, create_voice
+from feed.signals import ShotSignal, relation_phrase, with_relations
 from feed.store import read_presentation
+from feed.story import Story
+from ingest.people import (
+    Relation,
+    film_name,
+    get_person,
+    relations_by_name,
+    set_nickname,
+    set_relation,
+)
 from storage.local import LocalStorage
 from storage.wav import encode_wav
-from tests.factories import add_photo
+from tests.factories import add_face, add_face_group, add_person, add_photo
 
 
 class FakeModels:
@@ -1473,22 +1489,6 @@ def test_film_audio_is_written_only_when_the_film_is_saved(conn, memory_group, v
     assert audio.exists(result.narration_key) and audio.exists(result.music_key)
 
 
-def test_the_film_and_its_tests_import_no_one_take_name():
-    # These names leave the store once nothing imports them (D89).
-    import ast
-    from pathlib import Path
-
-    removed = {"FilmExample", "film_example", "set_film_example", "castable", "save_conditioning",
-               "VoicePreview", "save_preview", "previews", "read_preview_audio"}
-    root = Path(__file__).resolve().parents[1]
-    for path in ("feed/build.py", "feed/voice_preview.py", "tests/test_feed_build.py",
-                 "tests/test_voice_preview.py", "tests/test_feed_store.py"):
-        tree = ast.parse((root / path).read_text())
-        imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-                    for alias in node.names}
-        assert imported.isdisjoint(removed), (path, imported & removed)
-
-
 class PresetModels(FakeModels):
     """The fake story names `narrator` and casts `cast` at passage 2. `speak` is
     FakeModels' own, which takes no `references` keyword."""
@@ -2671,3 +2671,901 @@ def test_with_no_draft_a_films_passages_are_not_counted_as_notes(conn, memory_gr
     assert f"Write {low}-{high} words" in told(models)
     assert "source" not in result.decisions["story"]
     assert draft_row(conn, memory_group) is None
+
+
+OWNER = 1
+
+
+FULL_NAME = "Денис Петров"
+
+
+FIRST_NAME = "Денис"
+
+
+SURNAME = "Петров"
+
+
+NICKNAME = "Дэн"
+
+
+REWRITE_MARKS = ("PROBLEMS TO FIX", "ЧТО ИСПРАВИТЬ")
+
+
+REVIEW_MARKS = ("REVIEW THE STORY", "ПРОВЕРЬ РАССКАЗ")
+
+
+ONE_DAY_TELL_MARKS = ("WHAT THE DAY WAS", "ЧТО ЭТО ЗА ДЕНЬ")
+
+
+SPAN_TELL_MARKS = ("WHAT THIS MEMORY IS", "ЧТО ЭТО ЗА ВОСПОМИНАНИЕ")
+
+
+TELL_MARKS = ONE_DAY_TELL_MARKS + SPAN_TELL_MARKS
+
+
+EXPAND_MARKS = ("Допиши", "more sentences")
+
+
+WEAVE_MARKS = ("ПРЕДЛОЖЕНИЕ", "SENTENCE:")
+
+
+MATCH_MARKS = ("Which numbered photograph",)
+
+
+CLEAN_PROSE = (
+    "Мы приехали в Тбилиси поздним ветреным вечером и сразу пошли гулять. "
+    "Было очень холодно, но город казался невероятно красивым. "
+    "Мы гуляли допоздна и вернулись домой совершенно счастливыми."
+)
+
+
+REPEATED_RUN = (
+    "Мы снова собирались, и Денис был в центре внимания, рядом с кем-то, а рядом с кем-то."
+)
+
+
+BAD_PROSE = (
+    "Мы приехали в Тбилиси поздним ветреным вечером и сразу пошли гулять. "
+    f"{REPEATED_RUN} "
+    "Мы гуляли допоздна и вернулись домой совершенно счастливыми."
+)
+
+
+REWRITTEN_PROSE = (
+    "Мы встретились на старой площади, когда уже темнело. "
+    "Денис рассказывал истории, и все смеялись до слёз. "
+    "Домой мы шли медленно, не желая, чтобы вечер кончался."
+)
+
+
+ONE_DAY_CLAIM = "В конце этого дня я понял: быть рядом с ним — значит жить в режиме праздника."
+
+
+ONE_DAY_PROSE = (
+    "Мы приехали в Тбилиси поздним ветреным вечером и сразу пошли гулять. "
+    "Было очень холодно, но город казался невероятно красивым. "
+    f"{ONE_DAY_CLAIM}"
+)
+
+
+DRESS = json.dumps(
+    {
+        "script": [
+            {"sentence": 1, "shot": 1, "voice": ""},
+            {"sentence": 2, "shot": 2, "voice": ""},
+            {"sentence": 3, "shot": 1, "voice": ""},
+        ],
+        "narration": "",
+        "narrator": "",
+        "cards": [],
+        "music_prompt": "warm ambient drone",
+    }
+)
+
+
+REVIEW_OK = json.dumps({"ok": True, "problems": []})
+
+
+def stage(prompt: str, schema: dict | None) -> str:
+    if any(mark in prompt for mark in REWRITE_MARKS):
+        return "rewrite"
+    if any(mark in prompt for mark in REVIEW_MARKS) or "ok" in (schema or {}).get("properties", {}):
+        return "review"
+    if prompt.startswith("Translate into"):
+        return "translate"
+    for name, marks in (
+        ("tell", TELL_MARKS),
+        ("expand", EXPAND_MARKS),
+        ("weave", WEAVE_MARKS),
+        ("match", MATCH_MARKS),
+    ):
+        if any(mark in prompt for mark in marks):
+            return name
+    return "dress"
+
+
+class StoryClient:
+    """Answers every call of `write_story`. `reviews` and `rewrites` are answered in turn,
+    each a raw reply or an Exception to raise; the last one repeats."""
+
+    def __init__(
+        self,
+        *,
+        prose: str = CLEAN_PROSE,
+        reviews: tuple = (REVIEW_OK,),
+        rewrites: tuple = (json.dumps({"story": REWRITTEN_PROSE}),),
+        extra: str = "",
+    ) -> None:
+        self.prose = prose
+        self.reviews = list(reviews)
+        self.rewrites = list(rewrites)
+        self.extra = extra
+        self.calls: list[dict] = []
+
+    def text_complete(self, model, messages, *, json_schema=None, **kw):
+        prompt = messages[-1]["content"]
+        which = stage(prompt, json_schema)
+        self.calls.append({"stage": which, "prompt": prompt})
+        if which == "review":
+            return _answer(self.reviews)
+        if which == "rewrite":
+            return _answer(self.rewrites)
+        if which in ("tell", "translate"):
+            return json.dumps({"story": self.prose})
+        if which == "expand":
+            return json.dumps({"story": self.extra})
+        if which == "weave":
+            return json.dumps({"text": ""})
+        if which == "match":
+            return "{}"
+        return DRESS
+
+    def staged(self, which: str) -> list[str]:
+        return [call["prompt"] for call in self.calls if call["stage"] == which]
+
+
+def _answer(replies: list) -> str:
+    reply = replies.pop(0) if len(replies) > 1 else replies[0]
+    if isinstance(reply, Exception):
+        raise reply
+    return reply
+
+
+def sig(pid: int, shot_at: str | None = None) -> ShotSignal:
+    return ShotSignal(
+        photo_id=pid,
+        width=4000,
+        height=3000,
+        shot_at=shot_at,
+        caption=f"caption {pid}",
+        description=f"a full description {pid}",
+        place=None,
+        tags={},
+        scores={},
+        vector=None,
+    )
+
+
+def edit_of(count: int):
+    return direct([sig(pid) for pid in range(1, count + 1)])
+
+
+class SpanModels(FakeModels):
+    """`FakeModels` that also tells a story for the time-span prompt and records every
+    prompt."""
+
+    def text_complete(self, model, messages, *, json_schema=None, **kw):
+        prompt = messages[-1]["content"]
+        if any(mark in prompt for mark in SPAN_TELL_MARKS):
+            self.story_prompts.append(prompt)
+            russian = "ЧТО ЭТО ЗА ВОСПОМИНАНИЕ" in prompt
+            return json.dumps({"story": self.PROSE_RU if russian else self.PROSE_EN})
+        return super().text_complete(model, messages, json_schema=json_schema, **kw)
+
+
+def told_span(models: FakeModels) -> str:
+    return next(p for p in models.story_prompts if any(mark in p for mark in TELL_MARKS))
+
+
+def photo_line(prompt: str, number: int) -> str:
+    lines = [line for line in prompt.splitlines() if line.startswith(f"{number}. ")]
+    assert len(lines) == 1, (number, prompt)
+    return lines[0]
+
+
+def add_memory(conn, shots: dict[int, str | None]) -> int:
+    """A memory of the photos `shots` (photo id -> shot time), in that order."""
+    for pid, shot_at in shots.items():
+        add_photo(
+            conn,
+            photo_id=pid,
+            content_hash=f"h{pid}",
+            thumb_key=f"{pid}.jpg",
+            width=4000,
+            height=3000,
+            ai_title=f"caption {pid}",
+            shot_at=shot_at,
+        )
+    replace_memories(conn, OWNER, [Memory("Beach day", "Warm afternoon.", list(shots), "sig")])
+    return conn.execute("SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"]
+
+
+def face_of(conn, photo_id: int, person_id: int) -> None:
+    group = add_face_group(conn, person_id=person_id)
+    add_face(conn, photo_id=photo_id, group_id=group, vector=(1.0, 0.0))
+
+
+def person_named(conn, name: str = FULL_NAME) -> int:
+    return add_person(conn, name=name)
+
+
+LISTED = re.compile(r"^(\d+)\. (.*)$")
+
+
+def listed(prompt: str) -> list[str]:
+    """The numbered photograph texts a matching prompt lists, in order."""
+    return [found.group(2) for found in map(LISTED.match, prompt.splitlines()) if found]
+
+
+ONE_DAY = {1: "2025-07-12T11:00:00", 2: "2025-07-12T12:00:00", 3: "2025-07-12T13:00:00"}
+
+
+LEGEND_TITLE = "The Legend of the Garden Hose"
+
+
+LEGEND_TEXT = "Nobody stayed dry, and he laughed the loudest."
+
+
+CONDUCTOR_MARK = "THE PHOTOGRAPHS available to you"
+
+
+@pytest.fixture
+def memory_group_film(conn):
+    return add_memory(conn, ONE_DAY)
+
+
+def test_a_person_without_a_nickname_is_called_by_the_first_word_of_the_name():
+    assert film_name(FULL_NAME, None) == FIRST_NAME
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        pytest.param("  Денис   Петров  ", FIRST_NAME, id="padded"),
+        pytest.param(FIRST_NAME, FIRST_NAME, id="one-word"),
+        pytest.param("Anna Maria Lopez", "Anna", id="three-words"),
+    ],
+)
+def test_the_film_name_is_the_first_word_of_any_stored_name(name, expected):
+    assert film_name(name, None) == expected
+
+
+def test_a_nickname_is_the_film_name():
+    assert film_name(FULL_NAME, NICKNAME) == NICKNAME
+
+
+def test_every_film_prompt_calls_the_person_by_the_first_name(conn, memory_group_film, audio):
+    face_of(conn, 2, person_named(conn))
+    models = FakeModels()
+
+    build_presentation(conn, models, audio, OWNER, memory_group_film)
+
+    assert not [prompt for prompt in models.story_prompts if SURNAME in prompt]
+    assert FIRST_NAME in photo_line(told(models), 2)
+    conductor = [p for p in models.story_prompts if CONDUCTOR_MARK in p]
+    assert conductor and all(FIRST_NAME in p for p in conductor)
+    assert any(FIRST_NAME in p for p in models.story_prompts if MATCH_MARK in p)
+
+
+def test_the_teller_is_called_by_the_first_name(conn, memory_group_film, audio, voices):
+    from feed.saved_voices import add_example, create_voice
+
+    voice = create_voice(conn, OWNER, "Grandpa's voice", person_id=person_named(conn))
+    hear(
+        conn,
+        add_example(
+            conn, voices, OWNER, voice.id, language="en", source="uploaded", data=clip(220.0)
+        ),
+    )
+    narrate_with(conn, memory_group_film, voice.id)
+    models = SavedModels()
+
+    build_presentation(conn, models, audio, OWNER, memory_group_film, voices=voices)
+
+    prompt = told(models)
+    assert SURNAME not in prompt
+    assert FIRST_NAME in prompt
+
+
+def test_a_saved_nickname_is_the_name_in_every_film_prompt(conn, memory_group_film, audio):
+    person = person_named(conn)
+    face_of(conn, 2, person)
+    set_nickname(conn, OWNER, person, NICKNAME)
+    models = FakeModels()
+
+    build_presentation(conn, models, audio, OWNER, memory_group_film)
+
+    assert NICKNAME in photo_line(told(models), 2)
+    assert not [
+        prompt for prompt in models.story_prompts if FIRST_NAME in prompt or SURNAME in prompt
+    ]
+
+
+def test_set_nickname_stores_the_nickname(conn):
+    person = person_named(conn)
+
+    set_nickname(conn, OWNER, person, NICKNAME)
+
+    stored = get_person(conn, OWNER, person)
+    assert stored is not None
+    assert stored.nickname == NICKNAME
+    assert stored.name == FULL_NAME
+
+
+ME = "Sergey Ivanov"
+
+
+ME_FIRST = "Sergey"
+
+
+WIFE = "Anna Smith"
+
+
+WIFE_NICKNAME = "Annie"
+
+
+PHOTOS = (1, 2, 3)
+
+
+def test_a_shared_page_counts_a_nickname_as_a_name(conn):
+    person = add_person(conn, name=FULL_NAME)
+    assert not names_people(conn, OWNER, [f"{NICKNAME}: {LEGEND_TITLE}"])
+
+    set_nickname(conn, OWNER, person, NICKNAME)
+
+    assert names_people(conn, OWNER, [f"{NICKNAME}: {LEGEND_TITLE}"])
+    assert names_people(conn, OWNER, [f"{NICKNAME}а позвали к столу."])
+    assert names_people(conn, OWNER, [f"{FIRST_NAME} пришёл первым."])
+
+
+def test_another_owners_nickname_is_not_a_name_here(conn):
+    set_nickname(conn, 2, add_person(conn, owner_id=2, name=FULL_NAME), NICKNAME)
+
+    assert not names_people(conn, OWNER, [f"{NICKNAME}: {LEGEND_TITLE}"])
+
+
+IDEA = "grandma's 80th birthday, make it funny, jazz piano"
+
+
+NOTE = "this is my brother Kostya"
+
+
+EDITED = "The light was silver."
+
+
+MUSIC_ASKED = "Upbeat jazz piano trio, playful and bright."
+
+
+class AskingModels(FakeModels):
+    """The dressing answer also says what the idea asks of the music."""
+
+    def text_complete(self, model, messages, *, json_schema=None, **kw):
+        raw = super().text_complete(model, messages, json_schema=json_schema, **kw)
+        answer = json.loads(raw)
+        if isinstance(answer, dict) and "script" in answer:
+            answer["music_asked"] = MUSIC_ASKED
+        return json.dumps(answer)
+
+
+def store_idea(conn, group_id: int, text: str = IDEA) -> None:
+    conn.execute("INSERT INTO memory_ideas(group_id, text, updated_at) VALUES (?, ?, ?)",
+                 (group_id, text, "2026-12-02T10:00:00Z"))
+
+
+def conductor(models) -> str:
+    found = [p for p in models.story_prompts if CONDUCTOR_MARKER in p]
+    assert found, "the conductor was never asked"
+    return found[-1]
+
+
+def test_a_stored_idea_reaches_the_telling_and_the_dressing_prompts(conn, memory_group, audio):
+    store_idea(conn, memory_group)
+    models = FakeModels()
+    build_presentation(conn, models, audio, 1, memory_group)
+    assert IDEA in told(models)
+    assert IDEA in dressed(models)
+
+
+def test_the_asked_music_leads_every_section_and_is_recorded(conn, memory_group, audio):
+    store_idea(conn, memory_group)
+    models = AskingModels()
+    result = build_presentation(conn, models, audio, 1, memory_group)
+    assert result.status == "ready"
+    score = result.decisions["score"]
+    assert score.get("asked") == MUSIC_ASKED
+    assert score["sections"]
+    assert all(s["brief"].startswith(MUSIC_ASKED) for s in score["sections"])
+    assert all(s["brief"].startswith(MUSIC_ASKED) for s in models.scores[-1]["sections"])
+
+
+def test_a_stored_idea_reaches_the_conductor_without_any_note(conn, memory_group, audio):
+    store_idea(conn, memory_group)
+    models = FakeModels()
+    build_presentation(conn, models, audio, 1, memory_group)
+    assert IDEA in conductor(models)
+
+
+def test_the_conductor_reads_the_idea_together_with_the_notes(conn, memory_group, audio):
+    store_idea(conn, memory_group)
+    add_note(conn, memory_group, 1.0, NOTE)
+    models = FakeModels()
+    build_presentation(conn, models, audio, 1, memory_group)
+    prompt = conductor(models)
+    assert IDEA in prompt
+    assert NOTE in prompt
+
+
+def test_the_film_records_the_idea_it_read(conn, memory_group, audio):
+    store_idea(conn, memory_group)
+    result = build_presentation(conn, FakeModels(), audio, 1, memory_group)
+    assert result.decisions["story"].get("idea") == IDEA
+    stored = read_presentation(conn, memory_group, "en").decisions
+    assert stored["story"].get("idea") == IDEA
+
+
+def test_a_film_with_no_idea_records_null(conn, memory_group, audio):
+    result = build_presentation(conn, FakeModels(), audio, 1, memory_group)
+    story = result.decisions["story"]
+    assert "idea" in story
+    assert story["idea"] is None
+
+
+def test_a_draft_keeps_its_words_and_the_idea_still_reaches_the_conductor(conn, memory_group,
+                                                                         audio):
+    build_presentation(conn, FakeModels(), audio, 1, memory_group)
+    edit_passage(conn, memory_group, 1, EDITED)
+    texts = [p["text"] for p in json.loads(draft_row(conn, memory_group)["passages_json"])]
+    store_idea(conn, memory_group)
+    models = FakeModels()
+    result = build_presentation(conn, models, audio, 1, memory_group)
+    assert result.status == "ready"
+    assert no_story_pass(models)
+    assert models.segments == texts
+    assert EDITED in texts
+    assert IDEA in conductor(models)
+    assert result.decisions["story"]["source"] == "draft"
+    assert result.decisions["story"].get("idea") == IDEA
+
+
+FIRST_PERSON = "in the first person"
+
+
+THIRD_PERSON = "third person"
+
+
+def name_face(conn, photo_id: int, name: str) -> None:
+    group = add_face_group(conn, person_id=add_person(conn, name=name))
+    add_face(conn, photo_id=photo_id, group_id=group, vector=(1.0, 0.0))
+
+
+def test_a_photograph_line_names_the_person_recognised_in_it(conn, memory_group, audio):
+    name_face(conn, 2, "Anna")
+    models = FakeModels()
+    build_presentation(conn, models, audio, 1, memory_group)
+    line = photo_line(told(models), 2)
+    assert line.startswith("2. caption 2")
+    assert "Anna" in line[len("2. caption 2"):]
+
+
+def test_a_photograph_line_names_every_person_and_leaves_unnamed_photos_bare(
+        conn, memory_group, audio):
+    name_face(conn, 2, "Anna")
+    name_face(conn, 2, "Max")
+    add_face(conn, photo_id=3, group_id=add_face_group(conn), vector=(0.0, 1.0))
+    models = FakeModels()
+    build_presentation(conn, models, audio, 1, memory_group)
+    prompt = told(models)
+    named = photo_line(prompt, 2)[len("2. caption 2"):]
+    assert "Anna" in named and "Max" in named
+    assert photo_line(prompt, 1) == "1. caption 1 · 2025-07-12 11:00"
+    assert photo_line(prompt, 3) == "3. caption 3 · 2025-07-12 13:00"
+
+
+def test_a_chosen_saved_voice_makes_its_person_the_teller(conn, memory_group, audio, voices):
+    mum, _ = saved_voice(conn, voices, "Mum")
+    narrate_with(conn, memory_group, mum)
+    models = SavedModels()
+    result = build_presentation(conn, models, audio, 1, memory_group, voices=voices)
+    assert result.status == "ready"
+    assert result.decisions["story"]["teller"] == "Mum"
+    prompt = told(models)
+    assert "Mum" in prompt and THIRD_PERSON in prompt and FIRST_PERSON in prompt
+
+
+def test_the_teller_is_the_voices_person_not_the_voices_name(conn, memory_group, audio,
+                                                              voices):
+    from feed.saved_voices import add_example, create_voice
+
+    anna = add_person(conn, name="Anna")
+    voice = create_voice(conn, 1, "Grandma's voice", person_id=anna)
+    hear(conn, add_example(conn, voices, 1, voice.id, language="en", source="uploaded",
+                           data=clip(220.0)))
+    narrate_with(conn, memory_group, voice.id)
+    models = SavedModels()
+    result = build_presentation(conn, models, audio, 1, memory_group, voices=voices)
+    assert result.decisions["story"]["teller"] == "Anna"
+    prompt = told(models)
+    assert "Anna" in prompt and THIRD_PERSON in prompt
+    assert "Grandma" not in prompt
+
+
+def test_a_chosen_preset_film_has_an_unnamed_first_person_teller(conn, memory_group, audio):
+    narrate_with_preset(conn, memory_group, "af_bella")
+    models = PresetModels()
+    result = build_presentation(conn, models, audio, 1, memory_group)
+    assert result.decisions["story"]["teller"] is None
+    prompt = told(models)
+    assert FIRST_PERSON in prompt and THIRD_PERSON not in prompt
+
+
+def test_an_automatic_film_has_an_unnamed_first_person_teller(conn, memory_group, audio,
+                                                               voices):
+    saved_voice(conn, voices, "Mum")
+    models = FakeModels()
+    result = build_presentation(conn, models, audio, 1, memory_group, voices=voices)
+    assert result.decisions["story"]["teller"] is None
+    prompt = told(models)
+    assert FIRST_PERSON in prompt and THIRD_PERSON not in prompt
+    assert "Mum" not in prompt
+
+
+SIGNATURE = "sig"
+
+
+STORED = [3, 1, 2]
+
+
+TAKEN_AT = {1: "2025-07-12T11:00:00", 2: "2025-07-12T12:00:00", 3: "2025-07-12T13:00:00"}
+
+
+class InOrder(FakeModels):
+    """Stage 2 lays the three sentences over photographs 1, 2 and 3 of the listing."""
+
+    def text_complete(self, model, messages, *, json_schema=None, **kw):
+        prompt = messages[-1]["content"]
+        if "EACH PHOTOGRAPH" not in prompt:
+            return super().text_complete(model, messages, json_schema=json_schema, **kw)
+        self.story_prompts.append(prompt)
+        return json.dumps({
+            "script": [{"sentence": n, "shot": n, "voice": ""} for n in (1, 2, 3)],
+            "narration": "", "narrator": "", "cards": [],
+            "music_prompt": "warm ambient drone, no vocals",
+        })
+
+
+def _photos(conn) -> None:
+    for photo_id, shot_at in TAKEN_AT.items():
+        add_photo(conn, photo_id=photo_id, content_hash=f"h{photo_id}",
+                  thumb_key=f"{photo_id}.jpg", width=4000, height=3000,
+                  ai_title=f"caption {photo_id}", shot_at=shot_at)
+
+
+@pytest.fixture
+def memory_out_of_time(conn):
+    _photos(conn)
+    replace_memories(conn, OWNER, [Memory("Beach day", "Warm afternoon.", STORED, SIGNATURE)])
+    return conn.execute("SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"]
+
+
+@pytest.fixture
+def memory_in_time(conn):
+    _photos(conn)
+    replace_memories(conn, OWNER, [Memory("Beach day", "Warm afternoon.", [1, 2, 3],
+                                          SIGNATURE)])
+    return conn.execute("SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"]
+
+
+@pytest.fixture
+def tribute_out_of_time(conn):
+    _photos(conn)
+    anna = add_person(conn, name="Anna")
+    return add_tribute(conn, OWNER, Memory("Anna's day", "Cake.", STORED, SIGNATURE,
+                                           kind="tribute", person_id=anna,
+                                           person_name="Anna"))
+
+
+def _shown(result) -> list[int]:
+    return [shot["photo_id"] for shot in result.timeline["shots"]]
+
+
+def test_a_memory_stored_out_of_time_plays_oldest_first(conn, memory_out_of_time, audio):
+    result = build_presentation(conn, InOrder(), audio, OWNER, memory_out_of_time)
+
+    assert _shown(result) == [1, 2, 3]
+
+
+def test_a_tribute_stored_out_of_time_plays_oldest_first(conn, tribute_out_of_time, audio):
+    result = build_presentation(conn, InOrder(), audio, OWNER, tribute_out_of_time)
+
+    assert result.decisions["story"]["tribute"] == "Anna"
+    assert _shown(result) == [1, 2, 3]
+
+
+def test_the_story_writer_is_shown_the_photographs_oldest_first_with_their_times(
+        conn, memory_out_of_time, audio):
+    models = InOrder()
+
+    build_presentation(conn, models, audio, OWNER, memory_out_of_time)
+
+    lines = [line for line in told(models).splitlines() if line[:2] in ("1.", "2.", "3.")]
+    assert lines == ["1. caption 1 · 2025-07-12 11:00",
+                     "2. caption 2 · 2025-07-12 12:00",
+                     "3. caption 3 · 2025-07-12 13:00"]
+
+
+def test_a_film_whose_matches_go_back_in_time_never_goes_back(conn, memory_in_time, audio):
+    result = build_presentation(conn, OutOfOrder([2, 0, 1, 2]), audio, OWNER, memory_in_time)
+
+    assert _shown(result) == [1, 1, 2, 3]
+    assert [p["text"] for p in result.timeline["passages"]] == [
+        "A warm afternoon by the water with nowhere at all to be.",
+        "The light came off the surface of it in long sheets.",
+        "Somebody laughed and the gulls rose off the jetty at once.",
+        "We stayed there until the whole day went cold.",
+    ]
+    story = result.decisions["story"]
+    assert story["votes"] == [2, 0, 1, 2]
+    assert story["photos"] == [0, 0, 1, 2]
+    assert story["held"] == [0]
+    assert story["memory_order"] == "broken"
+
+
+def test_an_edited_narration_never_goes_back_in_time_and_keeps_its_words(
+        conn, memory_in_time, audio):
+    build_presentation(conn, OutOfOrder([0, 1, 2, 2]), audio, OWNER, memory_in_time)
+    edit_passage(conn, memory_in_time, 0, EDITED_TEXT)
+    written = [p["text"] for p in json.loads(draft_row(conn, memory_in_time)["passages_json"])]
+
+    models = OutOfOrder([2, 0, 1, 2])
+    result = build_presentation(conn, models, audio, OWNER, memory_in_time)
+
+    assert _shown(result) == [1, 1, 2, 3]
+    assert [p["text"] for p in result.timeline["passages"]] == models.segments == written
+    assert written[0] == EDITED_TEXT
+    assert result.decisions["story"]["source"] == "draft"
+    assert result.decisions["story"]["held"] == [0]
+
+
+def test_an_edited_passage_with_no_vote_cannot_take_the_film_back(conn, memory_in_time, audio):
+    build_presentation(conn, OutOfOrder([0, 1, 1, 2]), audio, OWNER, memory_in_time)
+    edit_passage(conn, memory_in_time, 0, EDITED_TEXT)
+
+    result = build_presentation(conn, OutOfOrder([2]), audio, OWNER, memory_in_time)
+
+    assert result.decisions["story"]["votes"] == [2, None, None, None]
+    # The guard plays photographs 2, 2, 2, 3; the first repeat moves on so every photograph
+    # is shown, still in time order (TECH-86).
+    assert [p["photo_id"] for p in result.timeline["passages"]] == [1, 2, 2, 3]
+    assert result.decisions["story"]["held"] == [0]
+
+
+def test_a_film_with_no_script_is_never_reordered_by_the_conductor(
+        conn, memory_out_of_time, audio, monkeypatch):
+    def wordless(*_args, **_kwargs) -> Story:
+        return Story(narration=FakeModels.PROSE_EN, cards=(), music_prompt="warm drone")
+
+    monkeypatch.setattr(build, "write_story", wordless)
+    models = FakeModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_out_of_time)
+
+    assert models.arranged
+    assert result.decisions["story"]["passages"] == 0
+    assert _shown(result) == [1, 2, 3]
+
+
+SERGEY = "Sergey"
+
+
+ANNA = "Anna"
+
+
+MAX = "Max"
+
+
+PHRASES_EN = {
+    Relation.ME: "me", Relation.WIFE: "my wife", Relation.HUSBAND: "my husband",
+    Relation.SON: "my son", Relation.DAUGHTER: "my daughter", Relation.MOTHER: "my mother",
+    Relation.FATHER: "my father", Relation.BROTHER: "my brother", Relation.SISTER: "my sister",
+    Relation.GRANDMOTHER: "my grandmother", Relation.GRANDFATHER: "my grandfather",
+    Relation.GRANDSON: "my grandson", Relation.GRANDDAUGHTER: "my granddaughter",
+    Relation.AUNT: "my aunt", Relation.UNCLE: "my uncle", Relation.NIECE: "my niece",
+    Relation.NEPHEW: "my nephew", Relation.FRIEND: "my friend",
+}
+
+
+PHRASES_RU = {
+    Relation.ME: "я", Relation.WIFE: "моя жена", Relation.HUSBAND: "мой муж",
+    Relation.SON: "мой сын", Relation.DAUGHTER: "моя дочь", Relation.MOTHER: "моя мама",
+    Relation.FATHER: "мой папа", Relation.BROTHER: "мой брат", Relation.SISTER: "моя сестра",
+    Relation.GRANDMOTHER: "моя бабушка", Relation.GRANDFATHER: "мой дедушка",
+    Relation.GRANDSON: "мой внук", Relation.GRANDDAUGHTER: "моя внучка",
+    Relation.AUNT: "моя тётя", Relation.UNCLE: "мой дядя", Relation.NIECE: "моя племянница",
+    Relation.NEPHEW: "мой племянник", Relation.FRIEND: "мой друг",
+}
+
+
+def _signal(photo_id: int, people: tuple[str, ...]) -> ShotSignal:
+    return ShotSignal(photo_id=photo_id, width=4000, height=3000, shot_at="2025-07-12T10:00:00",
+                      caption=f"caption {photo_id}", description=f"a picnic {photo_id}",
+                      place="Riga", tags={"vibe": "joyful"}, scores={"vibe": 0.9},
+                      vector=None, people=people)
+
+
+def test_every_relation_has_its_english_phrase():
+    assert {relation: relation_phrase(relation, "en") for relation in Relation} == PHRASES_EN
+
+
+def test_every_relation_has_its_russian_phrase():
+    assert {relation: relation_phrase(relation, "ru") for relation in Relation} == PHRASES_RU
+
+
+def test_another_language_reads_the_english_phrase():
+    assert relation_phrase(Relation.WIFE, "de") == "my wife"
+    assert relation_phrase(Relation.ME, "de") == "me"
+
+
+def test_with_relations_labels_each_related_name_and_keeps_everything_else():
+    signals = [_signal(1, (ANNA, MAX, SERGEY)), _signal(2, ())]
+
+    labelled = with_relations(signals, {SERGEY: Relation.ME, ANNA: Relation.WIFE}, "en")
+
+    assert [signal.people for signal in labelled] == [
+        (f"{ANNA} (my wife)", MAX, f"{SERGEY} (me)"), ()]
+    assert [(s.photo_id, s.caption, s.description, s.place, s.tags) for s in labelled] == [
+        (s.photo_id, s.caption, s.description, s.place, s.tags) for s in signals]
+
+
+def _photos_me(conn) -> None:
+    for pid in PHOTOS:
+        add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
+                  width=4000, height=3000, ai_title=f"caption {pid}",
+                  shot_at=f"2025-07-12T1{pid}:00:00")
+
+
+def _face(conn, photo_id: int, person_id: int) -> None:
+    add_face(conn, photo_id=photo_id, group_id=add_face_group(conn, person_id=person_id),
+             vector=(1.0, 0.0))
+
+
+@pytest.fixture
+def family(conn) -> dict[str, int]:
+    """Sergey is me, Anna is my wife, Max has no relation. Sergey is on photo 1, Anna and
+    Max on photo 2, nobody on photo 3."""
+    _photos_me(conn)
+    people = {name: add_person(conn, name=name) for name in (SERGEY, ANNA, MAX)}
+    _face(conn, 1, people[SERGEY])
+    _face(conn, 2, people[ANNA])
+    _face(conn, 2, people[MAX])
+    set_relation(conn, OWNER, people[SERGEY], Relation.ME)
+    set_relation(conn, OWNER, people[ANNA], Relation.WIFE)
+    return people
+
+
+@pytest.fixture
+def memory_group_me(conn, family):
+    replace_memories(conn, OWNER, [Memory("Picnic", "A warm afternoon.", list(PHOTOS), "sig")])
+    return conn.execute("SELECT id FROM groups WHERE kind = 'memory'").fetchone()["id"]
+
+
+def _voice_of(conn, voices, person_id: int, *, language: str = "en") -> int:
+    voice = create_voice(conn, OWNER, f"Voice {person_id}", person_id=person_id)
+    hear(conn, add_example(conn, voices, OWNER, voice.id, language=language,
+                           source="uploaded", data=clip(220.0)))
+    return voice.id
+
+
+def _photo_line(prompt: str, number: int) -> str:
+    lines = [line for line in prompt.splitlines() if line.startswith(f"{number}. ")]
+    assert len(lines) == 1, (number, prompt)
+    return lines[0]
+
+
+def _assert_told_by_me(result, models, *, me: str, wife: str) -> None:
+    prompt = told(models)
+    assert result.decisions["story"]["teller"] == SERGEY
+    assert result.decisions["story"]["teller_is_me"] is True
+    assert f"{SERGEY} ({me})" in _photo_line(prompt, 1)
+    line = _photo_line(prompt, 2)
+    assert f"{ANNA} ({wife})" in line
+    assert MAX in line and f"{MAX} (" not in line
+
+
+def _assert_bare_names(result, models) -> None:
+    prompt = told(models)
+    assert result.decisions["story"]["teller_is_me"] is False
+    first, second = _photo_line(prompt, 1), _photo_line(prompt, 2)
+    assert SERGEY in first and f"{SERGEY} (" not in first
+    assert ANNA in second and f"{ANNA} (" not in second
+
+
+def _assert_family_related(conn) -> None:
+    assert relations_by_name(conn, OWNER) == {SERGEY: Relation.ME, ANNA: Relation.WIFE}
+
+
+def test_a_film_narrated_by_my_saved_voice_is_told_by_me_with_my_relations(
+        conn, family, memory_group_me, audio, voices):
+    narrate_with(conn, memory_group_me, _voice_of(conn, voices, family[SERGEY]))
+    models = SavedModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_group_me, voices=voices)
+
+    assert result.status == "ready"
+    _assert_told_by_me(result, models, me="me", wife="my wife")
+
+
+def test_a_russian_film_narrated_by_my_saved_voice_writes_the_relations_in_russian(
+        conn, family, memory_group_me, audio, voices):
+    voice = _voice_of(conn, voices, family[SERGEY], language="ru")
+    narrate_with(conn, memory_group_me, voice, language="ru")
+    models = SavedModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_group_me, voices=voices,
+                                language="ru")
+
+    assert result.status == "ready"
+    _assert_told_by_me(result, models, me="я", wife="моя жена")
+
+
+def test_a_film_narrated_by_another_persons_saved_voice_keeps_the_bare_names(
+        conn, family, memory_group_me, audio, voices):
+    _assert_family_related(conn)
+    narrate_with(conn, memory_group_me, _voice_of(conn, voices, family[ANNA]))
+    models = SavedModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_group_me, voices=voices)
+
+    assert result.decisions["story"]["teller"] == ANNA
+    _assert_bare_names(result, models)
+
+
+def test_a_preset_film_keeps_the_bare_names(conn, family, memory_group_me, audio):
+    _assert_family_related(conn)
+    narrate_with_preset(conn, memory_group_me, "af_bella")
+    models = PresetModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_group_me)
+
+    assert result.decisions["story"]["teller"] is None
+    _assert_bare_names(result, models)
+
+
+def test_an_automatic_film_keeps_the_bare_names(conn, family, memory_group_me, audio):
+    _assert_family_related(conn)
+    models = FakeModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_group_me)
+
+    assert result.decisions["story"]["teller"] is None
+    _assert_bare_names(result, models)
+
+
+def test_an_edited_narration_of_a_film_in_my_voice_keeps_the_bare_names(
+        conn, family, memory_group_me, audio, voices):
+    _assert_family_related(conn)
+    narrate_with(conn, memory_group_me, _voice_of(conn, voices, family[SERGEY]))
+    build_presentation(conn, SavedModels(), audio, OWNER, memory_group_me, voices=voices)
+    edit_passage(conn, memory_group_me, 1, EDITED)
+    models = SavedModels()
+
+    result = build_presentation(conn, models, audio, OWNER, memory_group_me, voices=voices)
+
+    assert result.decisions["story"]["source"] == "draft"
+    assert result.decisions["story"]["teller"] is None
+    assert result.decisions["story"]["teller_is_me"] is False
+    prompts = match_prompts(models)
+    assert prompts
+    for prompt in prompts:
+        first, second = _photo_line(prompt, 1), _photo_line(prompt, 2)
+        assert SERGEY in first and f"{SERGEY} (" not in first
+        assert ANNA in second and f"{ANNA} (" not in second

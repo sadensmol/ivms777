@@ -6,13 +6,13 @@ of the app, with a fake DOM that reads the select's options from that HTML.
 
 import json
 import pathlib
-import re
 import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tests.factories import add_person
+from tests.pages import Page
 from tests.test_web_voices import _js_function, needs_node
 from web.app import create_app
 
@@ -83,7 +83,8 @@ def _conn(client):
 
 
 def _option_value(body: str, name: str) -> str:
-    return re.search(rf'<option value="([^"]*)">{name}</option>', body).group(1)
+    [option] = [e for e in Page(body).find_all("option") if e.text == name]
+    return option.attrs["value"]
 
 
 def _refresh(shown: str, now: str, chosen: str, *, reply: str = "ok", alive: bool = True) -> dict:
@@ -140,11 +141,3 @@ def test_the_select_stays_as_it_is_when_no_fresh_list_arrives(client, reply, ali
 
     assert out["options"] == ["New person with this name", "Ann"]
     assert out["value"] == ann
-
-
-def test_only_the_grid_reads_the_people_again_when_it_mounts():
-    source = pathlib.Path("web/static/voices.js").read_text()
-    wiring = source[source.index("const life = lifecycle({"):]
-    mount = wiring[wiring.index("start(session, page) {"):wiring.index("stop,")]
-    assert "start(session, page);" in mount
-    assert "if (!page.dataset.voiceId) { refreshPeople(session); }" in mount

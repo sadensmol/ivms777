@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from config import Settings
 from tests.factories import add_face, add_face_group, add_person, add_photo
+from tests.pages import Page, thumb_ids
 from web.app import create_app
 
 PASSWORD = "pass8chr"
@@ -65,14 +66,18 @@ def test_another_account_cannot_filter_by_the_person(app, owner_person):
     page = other.get(f"/library?person={owner_person}").text
 
     assert PERSON_NAME not in page
-    assert "/thumb/" not in page
+    assert thumb_ids(page) == []
 
 
 def test_another_account_cannot_find_the_person_by_name(app, owner_person):
     _account(app, OWNER_LOGIN)
     other = _account(app, OTHER_LOGIN)
 
-    page = other.get(f"/library?q={quote(PERSON_NAME)}").text
+    html = other.get(f"/library?q={quote(PERSON_NAME)}").text
+    page = Page(html)
 
-    assert PERSON_NAME not in page.replace(f'value="{PERSON_NAME}"', "")
-    assert "/thumb/" not in page
+    assert PERSON_NAME not in page.text
+    echoes = [e for e in page.elements
+              if any(PERSON_NAME in value for value in e.attrs.values())]
+    assert [(e.tag, e.attrs.get("name")) for e in echoes] == [("input", "q")]
+    assert thumb_ids(html) == []
