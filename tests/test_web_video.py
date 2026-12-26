@@ -9,6 +9,7 @@ from collections.abc import Callable
 import pytest
 from fastapi.testclient import TestClient
 
+from accounts.store import csrf_token, tokens_left
 from albums.memory_store import Memory, replace_memories
 from config import Settings
 from feed import video as video_module
@@ -27,6 +28,7 @@ from tests.test_video import (
     make_ready_film,
     mean_color,
 )
+from web.accounts_api import CSRF_HEADER, NO_TOKENS, SESSION_COOKIE
 from web.app import create_app
 
 MEMORY = "memory-0"
@@ -425,6 +427,7 @@ def accounts_app(tmp_path, monkeypatch):
 def _signed_up(app, login: str) -> TestClient:
     browser = TestClient(app, follow_redirects=False)
     assert browser.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    browser.headers[CSRF_HEADER] = csrf_token(browser.cookies[SESSION_COOKIE])
     return browser
 
 
@@ -475,6 +478,71 @@ def test_cancel_from_another_account_leaves_the_running_video_alone(accounts_app
 
     assert finished, "anna's video was cancelled by another account"
     assert _ready_video_ids(conn, 2) == []
+
+
+# --- B1: Make video costs a non-administrator one free token (design §3.2, §11.2) ---------
+
+
+def _charged_app(tmp_path, monkeypatch, free_tokens: int):
+    settings = Settings(data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+                        models_base_url="http://models.invalid:9000", require_login=True,
+                        free_tokens=free_tokens)
+    fake = FakeVideoModels()
+    return settings, _app(settings, monkeypatch, fake), fake
+
+
+def test_an_accepted_make_video_spends_one_token_of_a_non_administrator(tmp_path, monkeypatch):
+    settings, app, fake = _charged_app(tmp_path, monkeypatch, free_tokens=3)
+    _signed_up(app, "video_admin")
+    ben = _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    make_ready_film(conn, _stores(settings), owner_id=2, seconds=QUICK_SHOTS)
+    try:
+        accepted = ben.post(MAKE_VIDEO, data={"lang": "en"})
+        made = _wait_until(lambda: bool(_ready_video_ids(conn, 2)))
+    finally:
+        _settle(app, fake)
+
+    assert accepted.status_code == 303, accepted.text
+    assert made, "ben's video was never made"
+    assert len(fake.films) == 1
+    assert tokens_left(conn, 2, settings.free_tokens) == 2
+
+
+def test_make_video_with_no_token_left_is_a_402_and_sends_nothing_to_the_video_service(
+        tmp_path, monkeypatch):
+    settings, app, fake = _charged_app(tmp_path, monkeypatch, free_tokens=0)
+    _signed_up(app, "video_admin")
+    ben = _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    make_ready_film(conn, _stores(settings), owner_id=2, seconds=QUICK_SHOTS)
+    try:
+        refused = ben.post(MAKE_VIDEO, data={"lang": "en"})
+        time.sleep(SETTLE_S)
+    finally:
+        _settle(app, fake)
+
+    assert refused.status_code == 402, refused.status_code
+    assert NO_TOKENS in _text(refused.text), _text(refused.text)
+    assert fake.films == [] and fake.pictures == []
+    assert conn.execute("SELECT count(*) FROM videos WHERE owner_id = 2").fetchone()[0] == 0
+    assert tokens_left(conn, 2, settings.free_tokens) == 0
+
+
+def test_the_administrator_spends_no_token_on_make_video(tmp_path, monkeypatch):
+    settings, app, fake = _charged_app(tmp_path, monkeypatch, free_tokens=0)
+    admin = _signed_up(app, "video_admin")
+    conn = app.state.context.conn
+    make_ready_film(conn, _stores(settings), owner_id=1, seconds=QUICK_SHOTS)
+    try:
+        accepted = admin.post(MAKE_VIDEO, data={"lang": "en"})
+        made = _wait_until(lambda: bool(_ready_video_ids(conn, 1)))
+    finally:
+        _settle(app, fake)
+
+    assert accepted.status_code == 303, accepted.text
+    assert made, "the administrator's video was never made"
+    assert conn.execute("SELECT tokens_spent FROM accounts WHERE id = 1").fetchone()[0] == 0
 
 
 def test_another_account_gets_404_for_a_video_and_does_not_see_it(accounts_app):

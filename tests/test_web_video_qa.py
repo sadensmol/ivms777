@@ -53,6 +53,8 @@ NOT_SET_UP = VideoSpec(offered=False, model=None,
 NOT_SET_UP_LINE = "no video service set up"
 NOT_SET_UP_LINE_RU = "не настроен сервис видео"
 SETTLE_S = 0.3
+SESSION_MARKER = re.compile(r'data-csrf="([0-9a-f]+)"')
+MARKER_HEADER = "X-CSRF-Token"
 
 
 def _stores(settings: Settings) -> VideoStorage:
@@ -430,6 +432,11 @@ def accounts_app(tmp_path, monkeypatch):
 def _signed_up(app, login: str) -> TestClient:
     browser = TestClient(app, follow_redirects=False)
     assert browser.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    # A charged route needs the session's same-origin marker (design §3.2). Read it
+    # from a page, as the browser does; a tree without the marker serves none.
+    found = SESSION_MARKER.search(browser.get("/chat").text)
+    if found:
+        browser.headers[MARKER_HEADER] = found.group(1)
     return browser
 
 
