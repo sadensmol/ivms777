@@ -1308,3 +1308,28 @@ def test_a_model_whose_weights_are_not_ready_answers_503_with_the_message(
         resp = tc.request(method, path, json=body)
     assert resp.status_code == 503
     assert resp.json()["detail"] == message
+
+
+AUDIO_DOWNLOADING = (
+    "Whisper large-v3-turbo is downloading (0.4 of 1.6 GB); it loads when the download ends"
+)
+
+
+class _AudioWeightsNotReadyBackend(_WeightsNotReadyBackend):
+    speak = music = transcribe = embed_voice = _WeightsNotReadyBackend._refuse
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        pytest.param("/speak", {"text": "Beach day."}, id="speak"),
+        pytest.param("/music", {"prompt": "warm guitar", "seconds": 3}, id="music"),
+        pytest.param("/voice/transcribe", _transcribe_body(_wav_take()), id="transcribe"),
+        pytest.param("/voice/embed", _embed_body(_wav_take()), id="voice-embed"),
+    ],
+)
+def test_an_audio_model_whose_weights_are_not_ready_keeps_its_500_with_the_message(path, body):
+    app = create_models_app(_AudioWeightsNotReadyBackend(AUDIO_DOWNLOADING))
+    with TestClient(app, raise_server_exceptions=False) as tc:
+        resp = tc.post(path, json=body)
+    assert (resp.status_code, resp.json()["detail"]) == (500, AUDIO_DOWNLOADING)
