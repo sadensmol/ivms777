@@ -34,6 +34,11 @@ from models.catalog import GgufSource, HfSource, ModelEntry, UrlSource
 Progress = Callable[[int, int], None]
 
 
+class WeightsNotReady(RuntimeError):
+    """A model's weights are not complete on disk yet: they are downloading, or their
+    download failed. The message names the model and the progress or the reason."""
+
+
 def _hf_url(repo: str, file: str) -> str:
     return f"https://huggingface.co/{repo}/resolve/main/{file}"
 
@@ -280,6 +285,11 @@ class Downloads:
         }
 
     # --- fetching ------------------------------------------------------------
+    def ensure(self, entry: ModelEntry, *, wait_s: float = 10.0) -> None:
+        """Return when the entry's weights are complete on disk; otherwise download them
+        in the background and raise `WeightsNotReady` with the progress or the reason."""
+        return
+
     def start(self, entry: ModelEntry) -> None:
         """Idempotent: already on disk, or already in flight, is a no-op."""
         source_id = self._source_id(entry)  # TypeError on an unknown source

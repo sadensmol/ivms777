@@ -27,6 +27,7 @@ from collections.abc import Callable
 
 from models import catalog
 from models.catalog import GgufSource, HfSource, ModelEntry, UrlSource
+from modelsvc.downloads import Downloads
 from modelsvc.registry import ModelRegistry, ModelSpec
 
 # slot -> the residency unit it occupies.
@@ -70,11 +71,13 @@ class SlotManager:
         *,
         llm_factory: Callable[[ModelEntry, ModelEntry], object],
         worker_factory: Callable[..., object] | None = None,
+        downloads: Downloads | None = None,
     ) -> None:
         self._settings = settings
         self._registry = registry
         self._llm_factory = llm_factory
         self._worker_factory = worker_factory or _default_worker_factory
+        self._downloads = downloads
         self._slots: dict[str, str] = {}
         self._workers: dict[str, object] = {}
         self._llm = None
