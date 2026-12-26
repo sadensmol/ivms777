@@ -91,6 +91,11 @@ models: ## Download every model the app needs (idempotent); a failed download st
 	 IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
 	 uv run --no-sync python -m scripts.fetch_models
 
+# Make video (design §11.2) needs the anemica secrets in the shell that runs `make up`:
+# IVMS777_ANEMICA_URL, IVMS777_ANEMICA_API_KEY, IVMS777_ANEMICA_R2_ENDPOINT,
+# IVMS777_ANEMICA_R2_ACCESS_KEY_ID, IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY (and optionally
+# IVMS777_ANEMICA_R2_BUCKET). The host processes inherit them; only the models service
+# reads them. Unset, the film page says no video service is set up.
 up: llama-mac models ## Ensure host llama-server + weights, then run models + worker + app NATIVELY → http://localhost:8000
 	@mkdir -p "$$HOME/.ivms777"
 	@echo "  data $$HOME/.ivms777 · inference localhost:$(LLAMA_PORT) · models localhost:$(MODELS_PORT) · app http://localhost:8000 (Ctrl-C stops all)"

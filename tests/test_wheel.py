@@ -8,7 +8,7 @@ from zipfile import ZipFile
 REPO = Path(__file__).resolve().parent.parent
 MODELS_SERVICE_FILES = {
     "animation/__init__.py",
-    "animation/ltx_video.py",
+    "animation/anemica.py",
     "audio/whisper_asr.py",
     "embedding/face_model.py",
     "modelsvc/app.py",

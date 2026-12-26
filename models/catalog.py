@@ -647,37 +647,38 @@ def face_model_for(profile: str) -> ModelEntry | None:
     return None
 
 
-# No slot and no user choice: it animates one photograph into a short clip for a
-# generated video (§11.2). Offered only where it fits the profile budget: the jetson's
-# 5000 MB cannot hold the T5 text encoder alone, and §3.1 forbids CPU offload.
-VIDEO_MODELS: tuple[ModelEntry, ...] = (
-    ModelEntry(
-        key="ltxv-2b-0.9.6-distilled", slot="video",
-        display="LTX-Video 2B 0.9.6 distilled · video clips",
-        source=HfSource("Lightricks/LTX-Video",
-                        revision="8984fa25007f376c1a299016d0957a37a2f797bb"),
-        files=("model_index.json", "scheduler/*", "tokenizer/*", "text_encoder/*",
-               "ltxv-2b-0.9.6-distilled-04-25.safetensors",
-               "LTX-Video-Open-Weights-License-0.X.txt"),
-        size_mb=24220, cost_mb=18000, cost_measured=False,
-        profiles=("mac", "cloud"),
-        note="Animates one photograph into a clip of a few seconds, steered by a text "
-             "prompt (§4.1, §8.1, §11.2): the 2B distilled transformer and VAE from one "
-             "file, 8 sampling steps, no guidance, and the repo's T5-XXL text encoder in "
-             "bfloat16. LICENCE: LTXV Open Weights License 0.X (free below its revenue "
-             "threshold; read it before any commercial use). The cost is an ESTIMATE: T5 "
-             "about 9.5 GB + transformer about 4 GB + VAE + activations. Measure it and pin "
-             "it with IVMS777_MODEL_COST_MB {\"video\": ...}.",
-    ),
+# No slot and no user choice: Make video animates every shot on anemica (§4.1, §11.2).
+@dataclass(frozen=True)
+class VideoService:
+    """A video model that runs outside this box, behind its own job API (§4.1, §11.2):
+    nothing to fetch, load or budget, only the limits its API accepts."""
+
+    key: str
+    display: str
+    max_shots: int
+    min_seconds: int
+    max_seconds: int
+    max_photo_bytes: int
+    max_prompt_chars: int
+    max_body_bytes: int
+    frame: tuple[int, int]  # the width and height it renders at
+    note: str
+
+
+VIDEO_SERVICE = VideoService(
+    key="anemica-wan2.2-i2v",
+    display="anemica · Wan 2.2 image-to-video",
+    max_shots=40,
+    min_seconds=1,
+    max_seconds=30,
+    max_photo_bytes=2 * 1024 * 1024,
+    max_prompt_chars=2000,
+    max_body_bytes=24 * 1024 * 1024,
+    frame=(832, 480),
+    note="Our own photo-to-video service: one job per film on a rented Vast.ai GPU, "
+         "clips saved to its R2 bucket for 7 days. The limits are anemica's "
+         "docs/api.md (POST /jobs).",
 )
-
-
-def video_model_for(profile: str) -> ModelEntry | None:
-    """The `VIDEO_MODELS` entry offered on `profile`, or None (§4.1, §11.2)."""
-    for entry in VIDEO_MODELS:
-        if profile in entry.profiles:
-            return entry
-    return None
 
 
 def cloning_languages(profile: str) -> tuple[str, ...]:

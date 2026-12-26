@@ -30,17 +30,41 @@ class DetectedFace:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class VideoClip:
-    """One clip `POST /video/clip` made (design §11.2): the MP4 bytes and the PNG of its
-    last frame, which the next chained clip of the same shot starts from."""
+class VideoSpec:
+    """Whether the models service offers Make video (`GET /video/spec`, design §11.2),
+    and why not when it does not."""
 
-    video: bytes
-    last_frame: bytes
-    seconds: float
-    fps: int
-    width: int
-    height: int
-    model: str
+    offered: bool
+    model: str | None
+    reason: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FilmShot:
+    """One shot of a film job: an upright JPEG, its camera direction and its length in
+    whole seconds."""
+
+    image: bytes
+    prompt: str
+    seconds: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FilmError:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FilmStatus:
+    """A film job as `GET /video/films/{job}` answers it: anemica's status and stage,
+    its percent, its error, and the 0-based shots whose clip is saved."""
+
+    status: str
+    stage: str
+    percent: int
+    error: FilmError | None
+    shots_ready: tuple[int, ...]
 
 
 def _detected_face(face: dict, model: str) -> DetectedFace:
@@ -365,17 +389,45 @@ class ModelsClient:
         model = f"{body['model']}@{body['revision']}"
         return [_detected_face(face, model) for face in body["faces"]]
 
-    def video_clip(self, image: bytes, prompt: str, seconds: float, *,
-                   seed: int | None = None, timeout: float = 1800.0) -> VideoClip:
-        """One clip that animates `image` as `prompt` says, as `POST /video/clip`
-        answers it (design §11.2). 1800 s covers the first call's load of the model and
-        a wait behind another job's call. A non-2xx raises `httpx.HTTPStatusError`."""
-        response = self._client.post(
-            "/video/clip", json={"image": _b64(image), "prompt": prompt, "seconds": seconds,
-                                 "seed": seed}, timeout=timeout)
+    def video_spec(self, *, timeout: float = 3.0) -> VideoSpec:
+        """Whether Make video is offered (`GET /video/spec`). A models service that
+        cannot be reached answers "not offered" with that reason."""
+        try:
+            response = self._client.get("/video/spec", timeout=timeout)
+            response.raise_for_status()
+        except httpx.HTTPError:
+            return VideoSpec(offered=False, model=None,
+                             reason="the models service cannot be reached")
+        body = response.json()
+        return VideoSpec(offered=bool(body["offered"]), model=body.get("model"),
+                         reason=body.get("reason"))
+
+    def start_film(self, shots: list[FilmShot], *, timeout: float = 120.0) -> str:
+        """Start one film job (`POST /video/films`) and return its id. A non-2xx raises
+        `httpx.HTTPStatusError`."""
+        response = self._client.post("/video/films", json={"shots": [
+            {"image": _b64(shot.image), "prompt": shot.prompt, "seconds": shot.seconds}
+            for shot in shots]}, timeout=timeout)
+        response.raise_for_status()
+        return response.json()["job"]
+
+    def film_status(self, job: str, *, timeout: float = 30.0) -> FilmStatus:
+        """The job as `GET /video/films/{job}` answers it."""
+        response = self._client.get(f"/video/films/{job}", timeout=timeout)
         response.raise_for_status()
         body = response.json()
-        return VideoClip(video=base64.b64decode(body["video"]),
-                         last_frame=base64.b64decode(body["last_frame"]),
-                         seconds=body["seconds"], fps=body["fps"], width=body["width"],
-                         height=body["height"], model=body["model"])
+        error = body.get("error")
+        return FilmStatus(status=body["status"], stage=body["stage"], percent=body["percent"],
+                          error=None if error is None else FilmError(code=error["code"],
+                                                                     message=error["message"]),
+                          shots_ready=tuple(body["shots_ready"]))
+
+    def cancel_film(self, job: str, *, timeout: float = 30.0) -> None:
+        """Cancel the job (`POST /video/films/{job}/cancel`)."""
+        self._client.post(f"/video/films/{job}/cancel", timeout=timeout).raise_for_status()
+
+    def film_clip(self, job: str, shot: int, *, timeout: float = 300.0) -> bytes:
+        """The MP4 of one shot (0-based) of a finished job."""
+        response = self._client.get(f"/video/films/{job}/clips/{shot}", timeout=timeout)
+        response.raise_for_status()
+        return response.content

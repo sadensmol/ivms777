@@ -11,12 +11,15 @@ import hashlib
 import io
 import itertools
 import math
+import subprocess
+import tempfile
+import uuid
 from collections.abc import Iterator
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
-from animation.ltx_video import FPS, encode_mp4, frame_count, png
 from audio.speaker_embed import PIPELINE, clip_samples
 from audio.whisper_asr import RATE_IN, take_samples
 from modelsvc.backends.base import (
@@ -28,15 +31,17 @@ from modelsvc.backends.base import (
     SpeakerEmbedRefused,
     TranscribeNotOffered,
     TranscribeRefused,
+    VideoClipMissing,
     VideoInputRefused,
-    VideoNotOffered,
+    VideoServiceFailed,
 )
 from modelsvc.voice_bakes import BakeNotOffered, BakeRunning
 from storage.wav import encode_wav
 
 _DIM = 16
-# The fake clip's width: small, so a test's clips encode in milliseconds.
+# The fake clip's width and frame rate: small, so a test's clips encode in milliseconds.
 VIDEO_WIDTH = 64
+VIDEO_FPS = 24
 # Stable Audio Open 1.0's ceiling (design §11.1). The fake clamps to the same figure
 # so a caller that asks for too much fails the same way here as on a real board.
 MUSIC_MAX_SECONDS = 47.0
@@ -90,6 +95,8 @@ class FakeBackend:
         # or the refusal's reason. An image with nothing declared holds no face.
         self.faces: dict[str, list[dict]] = {}
         self.face_refusals: dict[str, str] = {}
+        # The in-memory film jobs (design §5.1 `/video/films`): job id -> its shots.
+        self.films: dict[str, list[dict]] = {}
 
     def embed_image(self, images: list[bytes]) -> list[list[float]]:
         return [_vector_from_bytes(b"image:" + image) for image in images]
@@ -328,23 +335,45 @@ class FakeBackend:
         return {"vector": vector, "model": "fake-speaker", "revision": "fake",
                 "seconds": len(samples) / rate, "elapsed_s": 0.0, "pipeline": PIPELINE}
 
-    def video_clip(self, image: bytes, prompt: str, seconds: float,
-                   seed: int | None = None) -> dict:
-        """The photograph held still for the clip's frames: a real MP4, no model."""
-        if self._catalog.video_model_for(self._profile) is None:
-            raise VideoNotOffered("there is no video model on this device")
-        if seconds <= 0:
-            raise VideoInputRefused("a clip needs a positive length")
-        try:
-            picture = Image.open(io.BytesIO(image)).convert("RGB")
-        except (UnidentifiedImageError, OSError) as exc:
-            raise VideoInputRefused(f"the image cannot be read: {exc}") from exc
-        height = max(2, round(picture.height * VIDEO_WIDTH / picture.width / 2) * 2)
-        frame = picture.resize((VIDEO_WIDTH, height))
-        frames = [frame] * frame_count(seconds)
-        return {"video": encode_mp4(frames), "last_frame": png(frame),
-                "seconds": (len(frames) - 1) / FPS, "fps": FPS, "width": VIDEO_WIDTH,
-                "height": height, "model": "fake-video"}
+    def video_spec(self) -> dict:
+        return {"offered": True, "model": self._catalog.VIDEO_SERVICE.key}
+
+    def start_film(self, shots: list[dict]) -> str:
+        """An in-memory film job that is finished at once: every shot's photograph held
+        still for its seconds, as a real MP4."""
+        for shot in shots:
+            try:
+                with Image.open(io.BytesIO(shot["image"])) as picture:
+                    picture.load()
+            except (UnidentifiedImageError, OSError) as exc:
+                raise VideoInputRefused(f"the image cannot be read: {exc}") from exc
+        job = str(uuid.uuid4())
+        self.films[job] = list(shots)
+        return job
+
+    def film_status(self, job: str) -> dict:
+        shots = self._film(job)
+        return {"status": "succeeded", "stage": "finished", "percent": 100, "error": None,
+                "shots_ready": list(range(len(shots)))}
+
+    def cancel_film(self, job: str) -> dict:
+        self._film(job)
+        return {"status": "cancelled"}
+
+    def film_clip(self, job: str, shot: int) -> bytes:
+        shots = self._film(job)
+        if not 0 <= shot < len(shots):
+            raise VideoClipMissing(f"the video service saved no clip for shot {shot + 1}")
+        with Image.open(io.BytesIO(shots[shot]["image"])) as picture:
+            upright = picture.convert("RGB")
+        height = max(2, round(upright.height * VIDEO_WIDTH / upright.width / 2) * 2)
+        frame = upright.resize((VIDEO_WIDTH, height))
+        return _encode_mp4([frame] * (int(shots[shot]["seconds"]) * VIDEO_FPS + 1))
+
+    def _film(self, job: str) -> list[dict]:
+        if job not in self.films:
+            raise VideoServiceFailed(f"the video service has no job {job}")
+        return self.films[job]
 
     def detect_faces(self, image: bytes) -> dict:
         if self._catalog.face_model_for(self._profile) is None:
@@ -402,3 +431,23 @@ class FakeBackend:
             },
             "generation": self._generation,
         }
+
+
+def _encode_mp4(frames: list[Image.Image]) -> bytes:
+    """H.264 MP4 of RGB frames, with the `imageio-ffmpeg` binary."""
+    import imageio_ffmpeg
+
+    width, height = frames[0].size
+    raw = b"".join(frame.convert("RGB").tobytes() for frame in frames)
+    # A file, not a pipe: the MP4 muxer seeks back to write its index.
+    with tempfile.TemporaryDirectory() as folder:
+        out = Path(folder) / "clip.mp4"
+        done = subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-f", "rawvideo", "-pix_fmt",
+             "rgb24", "-s", f"{width}x{height}", "-r", str(VIDEO_FPS), "-i", "-", "-c:v",
+             "libx264", "-pix_fmt", "yuv420p", str(out)],
+            input=raw, capture_output=True, check=False)
+        if done.returncode != 0:
+            raise RuntimeError(
+                f"cannot encode the clip: {done.stderr.decode(errors='replace')[-400:]}")
+        return out.read_bytes()

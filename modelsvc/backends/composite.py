@@ -16,6 +16,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import nullcontext
 
+from animation.anemica import AnemicaClient, AnemicaFailed, FilmShot, JobId, R2Reader, clip_key_of
 from models import catalog
 from modelsvc.activity import Activity
 from modelsvc.backends.base import (
@@ -27,8 +28,9 @@ from modelsvc.backends.base import (
     SpeakerEmbedRefused,
     TranscribeNotOffered,
     TranscribeRefused,
-    VideoInputRefused,
+    VideoClipMissing,
     VideoNotOffered,
+    VideoServiceFailed,
 )
 from modelsvc.scheduler import Priority
 from modelsvc.slots import (
@@ -37,12 +39,13 @@ from modelsvc.slots import (
     LLM_UNITS,
     SPEAKER_EMBED_UNIT,
     TRAIN_UNIT,
-    VIDEO_UNIT,
     catalog_payload,
 )
 from modelsvc.voice_bakes import BakeNotOffered, BakeOnly, VoiceBakes, VoiceGate
 
 log = logging.getLogger(__name__)
+
+NOT_SET_UP = "the video service is not set up on this device"
 
 
 class CompositeBackend:
@@ -63,6 +66,8 @@ class CompositeBackend:
         profile: str = "mac",
         activity: Activity | None = None,
         bakes: VoiceBakes | None = None,
+        anemica: AnemicaClient | None = None,
+        r2: R2Reader | None = None,
     ) -> None:
         self._embed = embed
         self._caption = caption
@@ -83,6 +88,10 @@ class CompositeBackend:
         self._activity = activity if activity is not None else Activity()
         self._bakes = bakes
         self._gate = bakes.gate if bakes is not None else VoiceGate()
+        # Make video's job API and the bucket its clips are read from (§5.1, §11.2).
+        # None when the models service has no anemica secrets.
+        self._anemica = anemica
+        self._r2 = r2
 
     # --- conveyor plumbing ---
     def _run(self, needed, priority, label, fn):
@@ -230,24 +239,61 @@ class CompositeBackend:
                 "seconds": result["seconds"], "elapsed_s": result["elapsed_s"],
                 "pipeline": result["pipeline"]}
 
-    def video_clip(self, image: bytes, prompt: str, seconds: float,
-                   seed: int | None = None) -> dict:
-        entry = catalog.video_model_for(self._profile)
-        if entry is None or self._slots is None or not self._slots.has_unit(VIDEO_UNIT):
-            raise VideoNotOffered("there is no video model on this device")
-        revision = entry.source.revision
-        result = self._run([VIDEO_UNIT], Priority.BATCH, "animating",
-                           lambda: self._slots.worker(VIDEO_UNIT).call(
-                               "clip", image, prompt, seconds, seed))
-        if result.get("revision") != revision:
-            raise RuntimeError(
-                f"video identity mismatch: routed {entry.key}@{revision}, "
-                f"the child answered {result.get('revision')}"
-            )
-        if "refused" in result:
-            raise VideoInputRefused(result["refused"])
-        return {key: result[key] for key in
-                ("video", "last_frame", "seconds", "fps", "width", "height", "model")}
+    def _video(self) -> tuple[AnemicaClient, R2Reader]:
+        if self._anemica is None or self._r2 is None:
+            raise VideoNotOffered(NOT_SET_UP)
+        return self._anemica, self._r2
+
+    def video_spec(self) -> dict:
+        if self._anemica is None or self._r2 is None:
+            return {"offered": False, "reason": NOT_SET_UP}
+        return {"offered": True, "model": catalog.VIDEO_SERVICE.key}
+
+    def start_film(self, shots: list[dict]) -> str:
+        anemica, _ = self._video()
+        film = [FilmShot(photo=shot["image"], prompt=shot["prompt"], seconds=shot["seconds"])
+                for shot in shots]
+        try:
+            return anemica.start(film)
+        except AnemicaFailed as exc:
+            raise VideoServiceFailed(str(exc)) from exc
+
+    def film_status(self, job: str) -> dict:
+        anemica, _ = self._video()
+        try:
+            status = anemica.status(JobId(job))
+        except AnemicaFailed as exc:
+            raise VideoServiceFailed(str(exc)) from exc
+        return {"status": status.status.value, "stage": status.stage.value,
+                "percent": status.percent,
+                "error": (None if status.error is None else
+                          {"code": status.error.code, "message": status.error.message}),
+                "shots_ready": [clip.shot - 1 for clip in status.clips]}
+
+    def cancel_film(self, job: str) -> dict:
+        anemica, _ = self._video()
+        try:
+            anemica.cancel(JobId(job))
+        except AnemicaFailed as exc:
+            raise VideoServiceFailed(str(exc)) from exc
+        return {"status": "cancelled"}
+
+    def film_clip(self, job: str, shot: int) -> bytes:
+        anemica, r2 = self._video()
+        try:
+            status = anemica.status(JobId(job))
+        except AnemicaFailed as exc:
+            raise VideoServiceFailed(str(exc)) from exc
+        key = next((clip.clip for clip in status.clips if clip.shot == shot + 1), None)
+        if key is None:
+            raise VideoClipMissing(f"the video service saved no clip for shot {shot + 1}")
+        if not clip_key_of(JobId(job), key):
+            raise VideoServiceFailed(
+                f"the video service named a clip outside this job for shot {shot + 1}")
+        try:
+            return r2.read(key)
+        except AnemicaFailed as exc:
+            raise VideoServiceFailed(str(exc)) from exc
 
     def detect_faces(self, image: bytes) -> dict:
         entry = catalog.face_model_for(self._profile)

@@ -77,6 +77,29 @@ def start_video(conn: sqlite3.Connection, owner_id: int, group_id: int, language
     return int(video_id)
 
 
+def note_job(conn: sqlite3.Connection, video_id: int, job: str) -> None:
+    """Record the video service's job id on a `running` attempt, so an app restart can
+    cancel that job (§11.2)."""
+    conn.execute(
+        f"UPDATE videos SET decisions_json = ?, updated_at = {NOW_SQL}"
+        " WHERE id = ? AND status = 'running'", (json.dumps({"job": job}), video_id))
+
+
+def running_jobs(conn: sqlite3.Connection) -> list[str]:
+    """The video service job of every attempt still `running`, in row order (§11.2): the
+    jobs an app restart left behind."""
+    jobs = []
+    for row in conn.execute("SELECT decisions_json FROM videos WHERE status = 'running'"
+                            " AND decisions_json IS NOT NULL ORDER BY id"):
+        try:
+            job = json.loads(row["decisions_json"]).get("job")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(job, str) and job:
+            jobs.append(job)
+    return jobs
+
+
 def finish_video(conn: sqlite3.Connection, store: Storage, video_id: int,
                  finished: FinishedVideo) -> None:
     """Mark the attempt ready, then delete the older ready video of the same memory and

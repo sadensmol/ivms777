@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from search import signals
@@ -156,6 +156,14 @@ class Settings(BaseSettings):
     tunnel_metrics_url: str | None = None
     # The key that signs share links; unset, `share_secret_path` holds it.
     share_secret: str | None = None
+    # Make video's anemica job API and the R2 bucket its clips are read from (§5.1,
+    # §11.2). Secrets of the models service only; unset, no video is offered.
+    anemica_url: str | None = None
+    anemica_api_key: SecretStr | None = None
+    anemica_r2_endpoint: str | None = None
+    anemica_r2_bucket: str = "anemica-films"
+    anemica_r2_access_key_id: SecretStr | None = None
+    anemica_r2_secret_access_key: SecretStr | None = None
     player_port: int = 8001
     page_size: int = Field(default=100, ge=1, le=500)
     # Minimum tag score for a model tag to count in the sidebar and filters.
@@ -314,6 +322,14 @@ class Settings(BaseSettings):
     @property
     def llm_health_url(self) -> str:
         return f"http://localhost:{self.llm_port}/health"
+
+    @property
+    def anemica_ready(self) -> bool:
+        """Whether every anemica and R2 secret is set (an empty value counts as unset)."""
+        values = (self.anemica_url, self.anemica_api_key, self.anemica_r2_endpoint,
+                  self.anemica_r2_access_key_id, self.anemica_r2_secret_access_key)
+        return all((value.get_secret_value() if isinstance(value, SecretStr) else value)
+                   for value in values)
 
     @model_validator(mode="after")
     def _apply_profile_defaults(self) -> "Settings":

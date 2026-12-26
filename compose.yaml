@@ -42,6 +42,15 @@ services:
     environment:
       IVMS777_PROFILE: ${IVMS777_PROFILE:-mac}
       IVMS777_DATA_DIR: /data
+      # Make video's anemica job API and its R2 bucket (design §5.1, §11.2): secrets of
+      # this service only, taken from the deploying shell. Unset, no video is offered.
+      # compose.jetson.yaml and compose.cloud.yaml extend this service, so they inherit them.
+      IVMS777_ANEMICA_URL: ${IVMS777_ANEMICA_URL:-}
+      IVMS777_ANEMICA_API_KEY: ${IVMS777_ANEMICA_API_KEY:-}
+      IVMS777_ANEMICA_R2_ENDPOINT: ${IVMS777_ANEMICA_R2_ENDPOINT:-}
+      IVMS777_ANEMICA_R2_BUCKET: ${IVMS777_ANEMICA_R2_BUCKET:-anemica-films}
+      IVMS777_ANEMICA_R2_ACCESS_KEY_ID: ${IVMS777_ANEMICA_R2_ACCESS_KEY_ID:-}
+      IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY: ${IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY:-}
     volumes:
       - ivms777-data:/data
       - ivms777-models:/root/.cache/huggingface  # SigLIP/caption weights, downloaded once

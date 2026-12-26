@@ -59,13 +59,22 @@ class FaceImageRefused(ValueError):
 
 
 class VideoNotOffered(RuntimeError):
-    """No video model runs on this profile (`catalog.video_model_for`, §11.2). The HTTP
-    layer answers 503."""
+    """The models service has no anemica secrets (design §5.1, §11.2). The HTTP layer
+    answers 503."""
 
 
 class VideoInputRefused(ValueError):
-    """An image or a clip request the video model cannot take. The HTTP layer answers
-    422 with the reason."""
+    """A film job anemica would refuse. The HTTP layer answers 422 with the reason."""
+
+
+class VideoClipMissing(LookupError):
+    """anemica saved no clip for that shot. The HTTP layer answers 404 with the
+    reason."""
+
+
+class VideoServiceFailed(RuntimeError):
+    """The video service (anemica or its R2 bucket) refused, failed or could not be
+    reached. The HTTP layer answers 502 with the reason, which never holds a secret."""
 
 
 class ModelBackend(Protocol):
@@ -279,15 +288,30 @@ class ModelBackend(Protocol):
         """
         ...
 
-    def video_clip(self, image: bytes, prompt: str, seconds: float,
-                   seed: int | None = None) -> dict:
-        """One short clip that animates one image, steered by `prompt` (design §5.1
-        `/video/clip`, §11.2).
+    def video_spec(self) -> dict:
+        """Whether Make video is offered here (design §5.1 `/video/spec`):
+        `{offered: True, model}` or `{offered: False, reason}`."""
+        ...
 
-        Returns `{video: bytes (MP4), last_frame: bytes (PNG), seconds, fps, width,
-        height, model}`. The clip keeps the image's orientation. Raises
-        `VideoNotOffered` (no video model on this profile) or `VideoInputRefused`.
-        """
+    def start_film(self, shots: list[dict]) -> str:
+        """Start one film job (`POST /video/films`): `shots` are `{image: bytes, prompt,
+        seconds: int}` in shot order. Returns the job id. Raises `VideoNotOffered`,
+        `VideoInputRefused` or `VideoServiceFailed`."""
+        ...
+
+    def film_status(self, job: str) -> dict:
+        """The job's `{status, stage, percent, error: {code, message} | None,
+        shots_ready: [0-based shot index]}` (`GET /video/films/{job}`)."""
+        ...
+
+    def cancel_film(self, job: str) -> dict:
+        """Cancel the job (`POST /video/films/{job}/cancel`): `{status}`."""
+        ...
+
+    def film_clip(self, job: str, shot: int) -> bytes:
+        """The MP4 of one shot (0-based) of a job, read from the R2 bucket
+        (`GET /video/films/{job}/clips/{shot}`). Raises `VideoClipMissing` when anemica
+        saved no clip for it."""
         ...
 
     def catalog(self) -> dict:

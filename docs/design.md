@@ -25,8 +25,11 @@ It shows you every operation and asks before it touches anything.
 The two stages share nothing but that plan document. The cloud never reaches into
 your filesystem; the CLI never needs your library uploaded a second time.
 
-All inference runs on hardware you control. Photos never go to a third-party
-API.
+All inference runs on hardware you control, with one exception: **Make video**
+(§11.2) sends the film's photographs to **anemica**, our own photo-to-video service,
+which animates them with Wan 2.2 on a Vast.ai GPU rented for that one job and keeps the
+photographs and the clips in its R2 bucket for 7 days. The owner accepted this
+(TECH-180, TECH-186). No other photo ever leaves the box.
 
 ## 2. Non-goals (v1)
 
@@ -36,7 +39,8 @@ API.
   player of share links is reached over HTTPS, through the Cloudflare tunnel (§11.4).
 - Editing or rating photos in the cloud UI. The only thing that ever writes to
   your disk is `ivms777-sync`, and only on explicit confirmation.
-- Cloud model APIs of any kind.
+- Third-party cloud model APIs. anemica (§11.2) is our own service, reached only by Make
+  video.
 - Editing or trimming clips, and finding a moment of a clip between its sampled
   frames: a clip is searched by its sampled moments only (§8). Uploaded clips are
   never material for a memory's film (§11.1), which uses still photos only.
@@ -318,22 +322,25 @@ costly model actions spend.
   it spent (`accounts.tokens_granted`, `tokens_spent`, §6). The setting applies to every
   account at once, also to accounts from before tokens. A token buys ONE of these
   actions, and only these: a **chat question** (§10; every question, also one answered
-  straight from the database) and an accepted **film Prepare** (§11.1; a Prepare refused
-  for an unknown memory or a too-long idea costs nothing). The token is spent when the
+  straight from the database), an accepted **film Prepare** (§11.1; a Prepare refused
+  for an unknown memory or a too-long idea costs nothing) and an accepted **Make video**
+  (§11.2; it rents a paid GPU on anemica; a Make video refused because no video service
+  is set up or the film is not ready costs nothing). The token is spent when the
   action is accepted, before any model work, in one database statement, so two actions
   racing for the last token never both get it. A spent token is never refunded, also
   when the action then fails or is cancelled. With no token left, the chat answers "You
   have no free tokens left. Ask the administrator for more." without asking a model and
-  saves no turn, and a Prepare is refused with **402** and the same text: no film starts
-  or waits in line. Another site must not spend a token: the session cookie
+  saves no turn, and a Prepare or a Make video is refused with **402** and the same
+  text: no film or video starts or waits in line, and nothing goes to anemica. Another
+  site must not spend a token: the session cookie
   (SameSite=Lax) rides along on a top-level GET from another site, and on plain HTTP
-  a browser sends no `Sec-Fetch-Site` and, on a GET, no `Origin`. So both charged
-  routes, for every logged-in account, need the session's **same-origin marker**
+  a browser sends no `Sec-Fetch-Site` and, on a GET, no `Origin`. So every charged
+  route, for every logged-in account, need the session's **same-origin marker**
   `csrf`: the HMAC-SHA256 of the session token (the cookie, which another site can
   neither read nor guess) over `ivms777 csrf`, as hex. The page gets it from the
-  server — the chat form's `data-csrf`, a hidden `csrf` field in each Prepare form —
+  server — the chat form's `data-csrf`, a hidden `csrf` field in each Prepare form and the Make video form —
   and sends it as the `csrf` query parameter (`/chat/stream`, an `EventSource` cannot
-  set a header), the `csrf` form field (Prepare) or the `X-CSRF-Token` header. A
+  set a header), the `csrf` form field (Prepare, Make video) or the `X-CSRF-Token` header. A
   missing or wrong marker, or a request a browser marks as cross-site (`Sec-Fetch-Site`
   other than `same-origin` or `none`, or an `Origin` of another host), gets **403**
   before anything is stored, any token spent or any model asked. With login off there
@@ -824,23 +831,20 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   profile, else `None`.
 - Only the `faces` stage asks for it, through `POST /faces/detect` (§5.1).
 
-**The video model** animates one photograph into a clip of a few seconds for a film's
-video (§11.2). It is `catalog.VIDEO_MODELS`: one entry, **LTX-Video 2B 0.9.6 distilled**
-(`Lightricks/LTX-Video`, pinned to one commit), loaded through `diffusers`: the
-distilled transformer and VAE from one file, the repo's T5-XXL text encoder, 8 sampling
-steps and no guidance. It takes the picture AND a text prompt, so the story can steer
-the motion.
+**The video model runs outside this box.** Make video (§11.2) animates every shot with
+**Wan 2.2 image-to-video on anemica**, our own service: one job per film on a Vast.ai
+GPU rented for that job. ivms777 fetches, loads and budgets nothing for it, so it is no
+slot, no `ModelEntry` and no user choice. Its limits are declared as data in
+`catalog.VIDEO_SERVICE` (`models/catalog.py`), from anemica's `docs/api.md`:
 
-- It is offered on **mac and cloud only**. The jetson's 5000 MB budget cannot hold the
-  T5 text encoder alone, and §3.1 forbids CPU offload, so `video_model_for("jetson")` is
-  `None` and the film page says the board has no video model.
-- Its resident cost is an **estimate** (`cost_mb` 18000, `cost_measured=False`: T5 about
-  9.5 GB + transformer about 4 GB + VAE + activations); `IVMS777_MODEL_COST_MB='{"video":
-  <measured>}'` overrides it.
-- **Licence:** LTXV Open Weights License 0.X — free below its revenue threshold.
-- It is **no slot and no user choice**, like the face model. `make models` fetches only
-  the files it loads (`ModelEntry.files`), about 24 GB.
-- Only Make video asks for it, through `POST /video/clip` (§5.1).
+- at most **40 shots** a job; each shot a whole **1 to 30 seconds**; a prompt of 1 to
+  2000 characters; a JPEG or PNG of at most 2 MiB; the whole request at most 24 MiB;
+- it renders at **832×480**, so a photograph goes out at most 832 px on its long edge;
+- its key, `anemica-wan2.2-i2v`, is the `model` of every video it makes (§6).
+
+It is offered on **every profile**, the jetson included, when the models service holds
+the anemica secrets (§5.1). LTX-Video, the local model before TECH-186, is gone: no
+child, no weights, no `diffusers`.
 
 `caption` and `planner` are **separately selectable but share one `llama-server`
 child** — one process, one port. If they resolve to different GGUFs the child
@@ -961,7 +965,7 @@ flowchart TB
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
         app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
         worker["worker · ingest pipeline (primary writer)<br/>clip preparation: sampled frames + browser copy (bundled ffmpeg, no model) · facets · thumbs · taxonomy · caption · faces + face groups · near-duplicate stacks (§6.3) · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
-        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>animates a photograph into a video clip in a killable video child (§8.1; mac/cloud)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect · /video/clip"]
+        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>the only client of anemica: passes a film's video job through and reads its clips from anemica's R2 bucket (§11.2)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect · /video/spec · /video/films"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
         store[("Storage<br/>originals (photos and clips) + thumbnails + clip frames and browser copies + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)<br/>generated videos + their posters (data_dir/videos)")]
@@ -999,7 +1003,7 @@ flowchart TB
     app -->|"read originals / thumbnails / clip browser copies · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake · write generated videos (ffmpeg joins the clips, §11.2)"| store
     worker -->|"write originals / thumbnails / clip frames and browser copies · remove deleted saved-voice files"| store
 
-    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed · /video/clip for a film's video (HTTP)"| models
+    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed · /video/spec + /video/films for a film's video (HTTP)"| models
     app -->|"slot switch + downloads: PUT /models/slots · POST /models/download (§4.1)"| models
     app -->|"start-up reattach only, no new bake: /voice/bakes (find · follow · cancel · store · delete this app's own bake)"| models
     bakecheck -->|"/voice/bakes · /speak · /voice/embed (HTTP)"| models
@@ -1008,9 +1012,12 @@ flowchart TB
     worker -->|"ALL inference: embed (photos and sampled clip frames) · zero-shot tags · caption · /faces/detect (HTTP)"| models
     models -->|"gemma4-E2B: planner/chat + caption/vision (OpenAI /v1)"| infer
     models -->|"fetch weights on demand (HF / GGUF) → model cache volume"| hf[("Hugging Face<br/>weights, fetched once per model")]
+    models -->|"Make video: POST /jobs · GET /jobs/{id} · POST /jobs/{id}/cancel, Bearer key (HTTPS)"| anemica["anemica · our own photo-to-video service (§11.2)<br/>Cloudflare Worker + Workflow · one rented Vast.ai GPU per film job · ComfyUI + Wan 2.2"]
+    anemica -->|"the film's photographs, one clip + last frame per shot · deleted after 7 days"| r2[("anemica's R2 bucket")]
+    models -->|"read each clip: S3 GET, SigV4, read-only token"| r2
 
     classDef store fill:#eef2ff,stroke:#8899cc,color:#111;
-    class db,store,disk,hf store;
+    class db,store,disk,hf,r2 store;
 ```
 
 `app` serves the UI, read queries, upload receipt, and the stage-2 plan endpoint.
@@ -1377,21 +1384,40 @@ HTTP.
     (`faces identity mismatch`), and every vector must hold the entry's `dim` values.
   - The call runs at `Priority.BATCH`, label "finding faces": it never preempts a
     search or a chat turn. It is not in the voice gate: a bake does not stop it.
-- **`POST /video/clip` — one clip of a film's video (§11.2).** Make video sends one
-  picture and one prompt per call. The service runs `catalog.VIDEO_MODELS` (§4.1) in the
-  `video` child (§8.1).
-  - **The request:** `{image, prompt, seconds, seed}` — `image` is base64 of one upright
-    picture (the photograph, or the last frame of the clip before it in a chain).
-    **The reply (200):** `{video, last_frame, seconds, fps, width, height, model}` —
-    `video` is a base64 H.264 MP4 at 24 fps in the model's frame (768×512 landscape,
-    512×768 portrait, 704×704 square), `last_frame` a base64 PNG of its last frame.
-  - **422** for `seconds` ≤ 0, bad base64 or a picture the child cannot decode.
-  - **503** "there is no video model on this device" when the service has no `video`
-    unit (no `VIDEO_MODELS` entry on this profile), and **503** with the load error when
-    the weights are absent ("video weights are not on disk: …, run `make models`").
-  - **500** with the model's own message for any other error, or when the reply's
-    `revision` is not the entry's pinned commit (`video identity mismatch`).
-  - The call runs at `Priority.BATCH`, label "animating".
+- **`/video/*` — a film's video job on anemica (§11.2).** The models service is the only
+  client of anemica and of its R2 bucket; `app` reaches both through these routes. The
+  service keeps no job state: the job id is anemica's, and `app` owns the job and polls it.
+  The calls are plain HTTPS, so they take no governor unit and no scheduler priority.
+  - **`GET /video/spec`** → `{offered: true, model: "anemica-wan2.2-i2v"}`, or `{offered:
+    false, reason: "the video service is not set up on this device"}` when one of the
+    anemica secrets is missing. The film page asks it (§13).
+  - **`POST /video/films`** `{shots: [{image (base64 JPEG/PNG), prompt, seconds}]}` →
+    `{job}`. It forwards the film to anemica's `POST /jobs` with this device's Bearer key.
+    **422** with the reason, and no call to anemica, for what anemica would refuse (the
+    `catalog.VIDEO_SERVICE` limits of §4.1: 1-40 shots, whole seconds 1-30, a prompt of
+    1-2000 characters, a JPEG or PNG of at most 2 MiB, a request over 24 MiB). **503**
+    "the video service is not set up on this device". **502** when anemica refuses the
+    job, fails it or cannot be reached.
+  - **`GET /video/films/{job}`** → `{status, stage, percent, error: {code, message} |
+    null, shots_ready: [0-based shot index]}`: anemica's job status as it is (`status`
+    `queued|running|succeeded|failed|cancelled`; `stage`
+    `queued|renting_gpu|starting_comfyui|making_clips|destroying_gpu|finished`; `percent`
+    the share of shots whose clip is saved).
+  - **`POST /video/films/{job}/cancel`** → `{status}`. A job that already ended counts as
+    cancelled.
+  - **`GET /video/films/{job}/clips/{shot}`** → the MP4 of one shot (0-based), read from
+    anemica's R2 bucket with a read-only token (an S3 GET signed with SigV4). **404** with
+    the reason when anemica has saved no clip for that shot; **502** when the clip key is
+    not `jobs/<that job>/shot-NN.mp4` or R2 refuses the read.
+  - A job id that is not a UUID never reaches anemica. No reply, raised reason or log line
+    holds the anemica address, its key, the R2 endpoint or the token: reasons come from
+    the HTTP status and anemica's `error.code`/`error.message` only, and the `httpx`
+    request log is kept at WARNING.
+  - **The secrets** are the models service's environment only: `IVMS777_ANEMICA_URL`,
+    `IVMS777_ANEMICA_API_KEY`, `IVMS777_ANEMICA_R2_ENDPOINT`,
+    `IVMS777_ANEMICA_R2_ACCESS_KEY_ID`, `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY`, plus
+    `IVMS777_ANEMICA_R2_BUCKET` (default `anemica-films`, not a secret). An empty value
+    counts as unset. They are never in the repo.
 - `POST /music` — `{sections | prompt, seconds, seed, temperature, guidance}` →
   `{audio (base64 WAV), sample_rate, model, segments}`: the whole SCORE for a memory
   film in one call (§11.1). `sections` is `[{brief, seconds}]` in running order, and
@@ -1560,8 +1586,9 @@ The library is one SQLite file. **The full DDL — every table and index, the
   outlives its memory and its film), the film language, the title copied from the
   memory, **`generated`** (1: the app made it), `status` (`running`, `ready`, `failed`),
   the failure's `error`, the MP4 and poster keys in `data_dir/videos`, its length, size
-  and frame, the model and the build's `decisions_json` (the seed, every shot's prompt
-  and where it came from, the clip plan). Only `ready` rows are library items. One memory
+  and frame, the model (`anemica-wan2.2-i2v`, §4.1) and the build's `decisions_json`
+  (anemica's `job` id, written as soon as the job starts so an app restart can cancel it,
+  every shot's prompt and where it came from, and the whole seconds sent per shot). Only `ready` rows are library items. One memory
   and language keeps at most one ready video: a new one replaces it, files and all, only
   once it is finished. It is its own table, never rows in `photos`, so no ingest stage,
   search, chat, organizer, memory build, stale signature or stage-2 plan reads it.
@@ -2280,15 +2307,8 @@ no catalog choice. The rules:
   a 1280 px image (`docs/models.md`). `IVMS777_MODEL_COST_MB='{"faces": <measured>}'`
   overrides it.
 
-**The `video` unit** hosts the video child (`animation.ltx_video:LTXVideo`, the
-`catalog.VIDEO_MODELS` entry of §4.1, `POST /video/clip` in §5.1). It is no slot and no
-catalog choice. `SlotManager` registers it once, when the catalog offers a video model
-on the profile (mac and cloud), like `faces`. The child loads the pinned snapshot on
-disk only, on `mps` or `cuda` in bfloat16 (a CPU device is a load error), with the VAE
-tiled; the module imports no torch or diffusers at module scope. It is an ordinary
-governor unit at `Priority.BATCH`: on mac its estimated 18000 MB evicts gemma and the
-torch units while a video is made, and they load again for the next call that needs
-them. A hot reload ends it.
+**There is no `video` unit.** Make video runs on anemica (§4.1, §11.2), so the governor
+budgets nothing for it and no child loads a video model.
 
 **Residency is a claim about the world, not a note to self.** gemma lives in a
 separate process that can die without asking us — `llama-server` aborts (SIGABRT) the
@@ -3310,8 +3330,8 @@ directional blur** on fast moves, a per-memory **colour grade**, vignette and gr
 all of which are one fragment shader and none of which the DOM can do. The camera move
 is a UV transform, so it costs no layout and holds 60 fps. The player renders nothing on the server and
 needs no ffmpeg. A video FILE comes two ways (§11.2): ↓ Download records this same canvas
-in the browser, and **Make video** makes a real video on the server, with a video model
-and ffmpeg.
+in the browser, and **Make video** makes a real video on the server: anemica animates the
+shots and ffmpeg joins them.
 
 **Autoplay is a click.** Browsers refuse to start audio without a user gesture, so the
 film opens paused behind a title card; the first click starts picture and sound. A
@@ -3402,7 +3422,7 @@ flowchart TB
     play["/feed/{key}?lang=… — WebGL2 player<br/>CLOCK = the soundtrack's currentTime, never a timer<br/>36 shot effects + 14 transitions, one fragment shader<br/>NO model · NO ffmpeg · a LEAF under the memory grid (§13.1)"] --> save
     save["↓ Download (§11.2) — MediaRecorder over THIS canvas + THIS audio bus<br/>real time · mp4 where the browser can encode H.264, else webm<br/>no second renderer, so the file is what you watched"]
     play -- "Make video on a ready film (§11.2)" --> makevideo
-    makevideo["Make video (§11.2, feed/video.py) · a job in the SAME one-at-a-time slot as Prepare<br/>1 · camera directions: ONE POST /text/complete, a template prompt per shot on failure<br/>2 · every shot animated: POST /video/clip (LTX-Video, mac/cloud) · a long shot is a chain of clips from the last frame<br/>3 · ffmpeg (imageio-ffmpeg) joins them at the film's times + the narration + the music lowered under it → 1280×720 MP4"] --> genvideos
+    makevideo["Make video (§11.2, feed/video.py) · a job in the SAME one-at-a-time slot as Prepare<br/>1 · camera directions: ONE POST /text/complete, a template prompt per shot on failure<br/>2 · ONE film job on anemica through the models service: POST /video/films, a status poll every 5 s (renting a GPU → starting the video model → animating → returning the GPU), one clip per shot read from R2 · anemica chains a long shot itself<br/>3 · ffmpeg (imageio-ffmpeg) joins them at the film's times + the narration + the music lowered under it → 1280×720 MP4"] --> genvideos
     genvideos["videos (generated = 1) + data_dir/videos<br/>Library → Generated videos → /video/{id}?ctx=videos · play · download<br/>never read by ingest, search, chat, Organize or the stage-2 plan"]
     play -- "the rows in Tell the story better (§11.3)" --> rephrase
     rephrase["Ask AI to rephrase (feed/rephrase.py, a job in app, POST /text/complete)<br/>reads: active rows · title · notes · photo details (as they are today)<br/>+ the READY film's timeline and decisions (the exact record)<br/>over the model's context: refused, nothing is cut<br/>proposes changed words only · any bad item rejects the whole proposal<br/>writes NOTHING"] -- "Use this: one locked write of the whole patch" --> drafts
@@ -4126,9 +4146,10 @@ film.
 
 **Make video — a real video, made on the server.** A slideshow of still photographs
 with effects is still a slideshow, and ↓ Download needs the browser open for the whole
-film. So a ready film also offers **Make video**: a background job in `app` that animates
-every photograph with a local video model, joins the clips with ffmpeg, and saves the
-result to the library with no browser involved (`feed/video.py`). The rules:
+film. So a ready film also offers **Make video**: a background job in `app` that has
+every photograph animated by anemica (Wan 2.2 on a rented GPU, §4.1), joins the clips
+with ffmpeg, and saves the result to the library with no browser involved
+(`feed/video.py`). The rules:
 
 - **It starts from the ready film**, in its language: the shots, their times and
   transitions, the story line under each shot, the narration WAV and the music WAV. A
@@ -4139,18 +4160,34 @@ result to the library with no browser involved (`feed/video.py`). The rules:
   never prunes the audio a video is reading. Pressed while another job runs, it waits;
   pressed while the same account's job runs, that job stops first. Another account's
   job is never cancelled.
+- **It costs a free token.** An accepted Make video spends one free token of a
+  non-administrator, like a film Prepare, before anything goes to anemica (§3.2); with
+  none left it is refused with 402 and starts nothing. The administrator, and the app
+  with login off, spend none. The request carries the session's same-origin marker.
 - **Stages, percentage and Cancel.** "reading the film" → "writing the camera
-  directions" → "animating the shots" (the bar moves with every clip) → "joining the
-  shots" → "saving the video". Cancel stops it before the next clip.
+  directions" → "waiting for a GPU" → "renting a GPU" → "starting the video model" →
+  "animating the shots" (the bar moves with every clip anemica saves) → "returning the
+  GPU" → "fetching the clips" → "joining the shots" → "saving the video". The middle five
+  follow anemica's job stage, polled every 5 s, so a long GPU rent never looks hung; the
+  bar never goes back. Every stage is translated (§13.2). Cancel cancels the anemica job,
+  which stops before its next clip.
 - **The camera directions.** ONE planner call writes, per shot, an English prompt for
   its motion from the shot's story line, the photograph's description and its strongest
   tags (`feed/motion.py`). A failed call or a missed shot gets a template prompt built
   from the same facts, so it never fails the video.
-- **Every shot is animated** by `POST /video/clip` (§5.1) — the video model of §4.1 in
-  the `models` service; `app` loads no model. A shot's clip covers its hold plus the
-  blend into the next shot. A span longer than 4 s is split evenly into a **chain**:
-  each later clip starts from the last frame of the one before it, so the motion
-  continues without a jump; ffmpeg joins the chain into one shot.
+- **Every shot is animated in ONE film job** on anemica, through the models service
+  (`/video/films`, §5.1); `app` holds no secret and loads no model. Each shot sends its
+  photograph (upright, at most 832 px on its long edge), its camera direction and its
+  span: its hold plus the blend into the next shot, **rounded up to whole seconds, 1 to
+  30**. anemica chains a long shot itself (each 5 s segment starts from the last frame of
+  the one before) and saves one clip per shot in R2. The app then fetches every clip
+  through the models service. A clip longer than its slot is trimmed, and the stitch holds
+  the last frame of a shorter one (a span over 30 s).
+- **A paid GPU never runs for nothing.** The job id is stored on the `running` attempt
+  as soon as the job starts (§6). Cancel, a failure after the start (five status errors
+  in a row are tolerated, the sixth gives up) and an app restart all cancel the anemica
+  job; at start-up the app cancels the job of every attempt still `running`. A job lost
+  in between ends at anemica's own caps (240 minutes and 8 USD a job by default).
 - **ffmpeg joins the film** (`feed/stitch.py`, the binary of the `imageio-ffmpeg`
   wheel, so no host needs a package): every clip scaled to 1280×720 at 24 fps (a
   portrait clip sits centred on a blurred copy of itself), placed at its shot's time,
@@ -4169,12 +4206,15 @@ result to the library with no browser involved (`feed/video.py`). The rules:
   After the replacement commits, obsolete-file cleanup is best effort: an I/O failure
   logs the affected key, leaves the replacement ready, and does not stop the other cleanup.
   Files that another video still references are kept.
-- **A failure says why.** The attempt is stored `failed` with the reason (no video
-  model, a clip call that failed, ffmpeg that failed), and the film page shows it. An
-  attempt still `running` with no live job — the app restarted under it — is shown as
-  interrupted.
-- **No video model, no Make video.** On a profile with no `VIDEO_MODELS` entry (the
-  jetson, §4.1) the film page says the device has no video model.
+- **A failure says why.** The attempt is stored `failed` with a reason that names the
+  video service: anemica's error code and message (`time_cap_reached`, `clip_failed`, …),
+  a refused key, an unreachable service, a clip anemica did not save, or ffmpeg that
+  failed. The film page shows it. An attempt still `running` with no live job — the app
+  restarted under it — is shown as interrupted.
+- **No video service, no Make video.** When the models service lacks an anemica secret
+  (§5.1), or cannot be reached, the film page says the device has no video service set
+  up and offers no button, on every profile; a direct request is refused with that
+  reason.
 
 ### 11.3 The viewer's own words
 
@@ -4857,7 +4897,7 @@ that the seven top-level links swap without re-rendering the nav. The routes:
 - **Make video** on a ready film (`/feed/{key}`, under the settings region): the job's
   stage, percentage and Cancel while it runs, the last attempt's failure or "interrupted"
   under it, and a link to Generated videos once the film has a video. A device with no
-  video model shows that sentence instead of the button.
+  video service set up (§11.2) shows that sentence instead of the button.
 - **`/feed/{key}`** — the fullscreen **memory film**: one memory played as a directed
   short with camera moves, cuts, a colour grade, a generated soundtrack and optional
   narration (§11.1). A **Film language** selector (English / Русский, ✓ on each
@@ -5188,8 +5228,8 @@ must replace.
 The source uses a **flat layout**: each top-level package (`config`, `db`,
 `storage`, `inference`, `embedding`, `ingest`, `organize`, `search`, `albums`,
 `feed`, `audio`, `chat`, `i18n`, `web`, `player`) sits at the repo root — no wrapping package
-directory. The wheel includes `animation`, which the models service imports for video
-generation (§11.2); app/worker-only images do not need that models-only package.
+directory. The wheel includes `animation`, the anemica client the models service imports
+for Make video (§11.2); app/worker-only images do not need that models-only package.
 **The full annotated tree is in
 [`docs/code-layout.md`](code-layout.md).** Three boundaries the architecture leans
 on:

@@ -183,7 +183,7 @@
            (§11.2). One job at a time with the films, so it queues like a Regenerate. #}
         <div class="feed-video">
           {% if not video.offered %}
-            <p class="feed-video-note">{{ t("This device has no video model, so it cannot make a video of this film.") }}</p>
+            <p class="feed-video-note">{{ t("This device has no video service set up, so it cannot make a video of this film.") }}</p>
           {% elif video.making %}
             <div hx-get="/feed/{{ key }}/video/progress?lang={{ language }}"
                  hx-trigger="load, every 1s" hx-swap="outerHTML">
@@ -193,8 +193,9 @@
           {% else %}
             <form method="post" action="/feed/{{ key }}/video">
               <input type="hidden" name="lang" value="{{ language }}">
+              {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
               <button type="submit" class="feed-video-make"
-                      title="{{ t("Animate every photograph of this film with the video model, join them with the voice and the music, and save the video to the library. Takes many minutes; you can close this page.") }}">{{ t("Make video") }}</button>
+                      title="{{ t("Send every photograph of this film to the video service to animate, join the clips with the voice and the music, and save the video to the library. Takes many minutes; you can close this page.") }}">{{ t("Make video") }}</button>
             </form>
             {% if video.problem %}
               <p class="feed-failed">{{ video.problem }}</p>

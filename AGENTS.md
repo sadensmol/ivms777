@@ -29,6 +29,13 @@ serves links while the main app, the worker and the models service are all down.
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
 
+## Make video uses anemica (TECH-186)
+
+- Make video is the ONLY feature whose photographs leave the box: they go to anemica, our own service (a rented Vast.ai GPU and R2, deleted after 7 days). Every other inference stays on hardware you control (design §1, §11.2).
+- Only the models service talks to anemica; `app` and `worker` reach it through the models service, like every model.
+- The anemica address, its API key and the R2 read token are secrets: they live only in the models service environment, never in the repo, a log, an API reply or a stored error.
+- A film job on a rented GPU costs money: every way out of a video job (Cancel, failure, an app restart) cancels the anemica job.
+
 ## Uploaded media (TECH-62)
 
 - Uploaded-video indexing uses the existing models gateway and memory budget; app, worker and player never load indexing models.
@@ -43,7 +50,7 @@ serves links while the main app, the worker and the models service are all down.
 ## Administrator and free tokens (TECH-22)
 
 - The first account (id 1) is the only administrator. Only it sees all accounts and grants tokens, on `/admin/accounts`.
-- A non-administrator spends one free token on each chat question and each film Prepare; with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
+- A non-administrator spends one free token on each chat question, each film Prepare and each Make video (TECH-186); with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
 
 ## Map privacy and navigation
 

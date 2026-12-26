@@ -85,20 +85,6 @@ def stitch(job: StitchJob) -> StitchResult:
                         height=OUTPUT_HEIGHT, bytes=job.out.stat().st_size)
 
 
-def concat_clips(paths: Sequence[Path], out: Path) -> None:
-    """Join the chained clips of one shot end to end, at the first clip's size."""
-    width, height = _size(paths[0])
-    inputs: list[str] = []
-    for path in paths:
-        inputs += ["-i", str(path)]
-    parts = [f"[{index}:v]fps={OUTPUT_FPS},scale={width}:{height},setsar=1,"
-             f"format=yuv420p[p{index}]" for index in range(len(paths))]
-    joined = "".join(f"[p{index}]" for index in range(len(paths)))
-    graph = ";".join([*parts, f"{joined}concat=n={len(paths)}:v=1:a=0[joined]"])
-    _run([*inputs, "-filter_complex", graph, "-map", "[joined]", "-c:v", "libx264",
-          "-crf", "14", "-pix_fmt", "yuv420p", str(out)])
-
-
 def _frames(seconds: float) -> int:
     return max(0, round(seconds * OUTPUT_FPS))
 
@@ -185,10 +171,3 @@ def _duration(path: Path) -> float:
         raise StitchFailed(f"ffmpeg wrote no readable video to {path.name}")
     hours, minutes, seconds = found.groups()
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-
-
-def _size(path: Path) -> tuple[int, int]:
-    found = re.search(r"Video: .*?, (\d{2,5})x(\d{2,5})", _probe(path))
-    if found is None:
-        raise StitchFailed(f"ffmpeg cannot read the clip {path.name}")
-    return int(found.group(1)), int(found.group(2))

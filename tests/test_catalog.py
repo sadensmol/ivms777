@@ -6,7 +6,6 @@ so a malformed entry is a runtime failure in three different places.
 """
 
 import inspect
-import re
 from pathlib import Path
 
 import pytest
@@ -440,40 +439,23 @@ def test_the_match_threshold_defaults_to_the_declared_one(profile):
     assert settings.face_threshold() == 0.5
 
 
-OFFERED = ("mac", "cloud")
+def test_the_video_model_is_the_anemica_service_with_the_limits_of_its_api():
+    service = catalog.VIDEO_SERVICE
+
+    assert service.key == "anemica-wan2.2-i2v"
+    assert (service.max_shots, service.min_seconds, service.max_seconds) == (40, 1, 30)
+    assert service.max_photo_bytes == 2 * 1024 * 1024
+    assert service.max_prompt_chars == 2000
+    assert service.max_body_bytes == 24 * 1024 * 1024
+    assert service.frame == (832, 480)
+    assert not hasattr(catalog, "VIDEO_MODELS")
+    assert not hasattr(catalog, "video_model_for")
 
 
-def _headroom_mb() -> int:
-    return inspect.signature(MemoryGovernor.__init__).parameters["headroom_mb"].default
+@pytest.mark.parametrize("profile", PROFILES)
+def test_no_profile_budgets_a_local_video_model(profile):
+    local_video = [entry.key for entry in catalog.CATALOG if profile in entry.profiles
+                   and ("ltx" in entry.key.lower() or "video" in entry.display.lower())]
 
-
-def test_the_video_model_is_one_pinned_entry_with_its_size_cost_and_licence():
-    assert len(catalog.VIDEO_MODELS) == 1
-    entry = catalog.VIDEO_MODELS[0]
-
-    assert isinstance(entry.source, catalog.HfSource)
-    assert entry.source.repo
-    assert entry.source.revision is not None
-    assert re.fullmatch(r"[0-9a-f]{40}", entry.source.revision), entry.source.revision
-    assert entry.size_mb > 0
-    assert entry.cost_mb > 0
-    assert entry.cost_measured is False
-    assert set(entry.profiles) == set(OFFERED)
-    assert entry.note and re.search(r"licen[cs]e", entry.note, re.IGNORECASE), entry.note
-
-
-@pytest.mark.parametrize("profile", OFFERED)
-def test_the_video_model_can_load_where_it_is_offered(profile):
-    settings = Settings(profile=profile, data_dir=Path("/tmp/video-qa"))
-
-    entry = catalog.video_model_for(profile)
-
-    assert entry is not None
-    assert entry is catalog.VIDEO_MODELS[0]
-    assert entry.cost_mb + _headroom_mb() <= settings.ram_budget_mb
-
-
-def test_the_jetson_has_no_video_model():
-    assert catalog.video_model_for("mac") is not None
-
-    assert catalog.video_model_for("jetson") is None
+    assert local_video == []
+    assert all(entry.key != catalog.VIDEO_SERVICE.key for entry in catalog.CATALOG)

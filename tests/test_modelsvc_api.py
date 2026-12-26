@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import math
+import uuid
 
 import httpx
 import numpy as np
@@ -13,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from inference.models_client import ModelsClient
+from inference.models_client import FilmShot, FilmStatus, ModelsClient
 from modelsvc.app import create_models_app
 from modelsvc.backends.base import CloningUnavailable
 from modelsvc.backends.fake import FAKE_BAKE_ADAPTER, FAKE_CONTEXT, FakeBackend
@@ -1149,8 +1150,7 @@ def test_a_face_vector_of_another_size_is_an_error():
 
 
 PROMPT = "the boat rocks gently as the morning light moves across the water"
-SECONDS = 2.0
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SECONDS = 2
 
 
 def _jpeg(size: tuple[int, int] = (160, 120)) -> bytes:
@@ -1159,8 +1159,9 @@ def _jpeg(size: tuple[int, int] = (160, 120)) -> bytes:
     return buffer.getvalue()
 
 
-def _body(image: bytes, *, seconds: float = SECONDS, prompt: str = PROMPT) -> dict:
-    return {"image": base64.b64encode(image).decode(), "prompt": prompt, "seconds": seconds}
+def _film(image: bytes, *, seconds: int = SECONDS, prompt: str = PROMPT) -> dict:
+    return {"shots": [{"image": base64.b64encode(image).decode(), "prompt": prompt,
+                       "seconds": seconds}]}
 
 
 def _models_client(profile: str) -> ModelsClient:
@@ -1168,56 +1169,71 @@ def _models_client(profile: str) -> ModelsClient:
     return ModelsClient("http://modelsvc", transport=transport)
 
 
-def test_a_clip_answers_an_mp4_and_its_last_frame():
+def test_a_film_job_answers_a_finished_status_and_an_mp4_clip_per_shot():
     with TestClient(create_models_app(FakeBackend("mac"))) as service:
-        response = service.post("/video/clip", json=_body(_jpeg()))
+        started = service.post("/video/films", json=_film(_jpeg()))
+        assert started.status_code == 200, started.text
+        job = started.json()["job"]
+        status = service.get(f"/video/films/{job}")
+        clip = service.get(f"/video/films/{job}/clips/0")
 
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert base64.b64decode(body["video"])[4:8] == b"ftyp"
-    last_frame = base64.b64decode(body["last_frame"])
-    assert last_frame[:8] == PNG_SIGNATURE
-    assert body["seconds"] > 0
-    assert body["fps"] > 0
-    assert body["width"] > 0 and body["height"] > 0
-    assert body["model"]
+    assert str(uuid.UUID(job)) == job
+    assert status.json() == {"status": "succeeded", "stage": "finished", "percent": 100,
+                             "error": None, "shots_ready": [0]}
+    assert clip.status_code == 200, clip.text
+    assert clip.headers["content-type"] == "video/mp4"
+    assert clip.content[4:8] == b"ftyp"
 
 
-@pytest.mark.parametrize(("image", "seconds"), [
-    pytest.param(b"this is not an image", SECONDS, id="not-an-image"),
-    pytest.param(None, 0.0, id="zero-seconds"),
-    pytest.param(None, -1.0, id="negative-seconds"),
+@pytest.mark.parametrize(("image", "seconds", "reason"), [
+    pytest.param(b"this is not an image", SECONDS, "the photo of shot 1 is not a JPEG or PNG",
+                 id="not-an-image"),
+    pytest.param(None, 0, "shot 1 must last a whole 1 to 30 seconds, got 0", id="zero-seconds"),
+    pytest.param(None, -1, "shot 1 must last a whole 1 to 30 seconds, got -1",
+                 id="negative-seconds"),
 ])
-def test_a_clip_of_bad_input_is_a_422(image, seconds):
-    with TestClient(create_models_app(FakeBackend("mac"))) as service:
-        response = service.post("/video/clip", json=_body(image or _jpeg(), seconds=seconds))
+def test_a_film_shot_of_bad_input_is_a_422_and_starts_no_job(image, seconds, reason):
+    backend = FakeBackend("mac")
+    with TestClient(create_models_app(backend)) as service:
+        response = service.post("/video/films", json=_film(image or _jpeg(), seconds=seconds))
 
     assert response.status_code == 422, response.text
+    assert reason in response.json()["detail"]
+    assert backend.films == {}
 
 
-def test_a_clip_on_a_profile_without_a_video_model_is_a_503():
+def test_the_jetson_models_service_offers_the_video_service_and_takes_a_film_job():
     with TestClient(create_models_app(FakeBackend("jetson"))) as service:
-        response = service.post("/video/clip", json=_body(_jpeg()))
+        spec = service.get("/video/spec")
+        started = service.post("/video/films", json=_film(_jpeg()))
 
-    assert response.status_code == 503, response.text
-    assert response.json()["detail"]
-
-
-def test_the_client_round_trips_a_clip():
-    clip = _models_client("mac").video_clip(_jpeg(), PROMPT, SECONDS)
-
-    assert clip.video[4:8] == b"ftyp"
-    assert clip.last_frame[:8] == PNG_SIGNATURE
-    assert clip.seconds > 0
-    assert clip.width > 0 and clip.height > 0
-    assert clip.model
+    assert spec.status_code == 200, spec.text
+    assert (spec.json()["offered"], spec.json()["model"]) == (True, "anemica-wan2.2-i2v")
+    assert started.status_code == 200, started.text
 
 
-def test_the_client_raises_when_the_profile_has_no_video_model():
+def test_the_client_round_trips_a_film_job():
+    client = _models_client("mac")
+
+    job = client.start_film([FilmShot(image=_jpeg(), prompt=PROMPT, seconds=SECONDS)])
+    status = client.film_status(job)
+    clip = client.film_clip(job, 0)
+    client.cancel_film(job)
+
+    assert status == FilmStatus(status="succeeded", stage="finished", percent=100, error=None,
+                                shots_ready=(0,))
+    assert clip[4:8] == b"ftyp"
+
+
+def test_the_client_raises_for_a_clip_the_film_job_does_not_hold():
+    client = _models_client("mac")
+    job = client.start_film([FilmShot(image=_jpeg(), prompt=PROMPT, seconds=SECONDS)])
+
     with pytest.raises(httpx.HTTPStatusError) as refused:
-        _models_client("jetson").video_clip(_jpeg(), PROMPT, SECONDS)
+        client.film_clip(job, 1)
 
-    assert refused.value.response.status_code == 503
+    assert refused.value.response.status_code == 404
+    assert "no clip for shot 2" in refused.value.response.json()["detail"]
 
 
 TOKEN_TEXT = "Бабушке восемьдесят лет"
