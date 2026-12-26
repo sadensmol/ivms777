@@ -608,6 +608,66 @@ def test_suggestions_are_at_most_three_distinct_trimmed_stories_within_the_idea_
                for text in suggested)
 
 
+DENIS_STORY = ("Denis, the adventurous spirit, can tell the tale of those unforgettable rainy "
+               "days spent exploring the woods with friends.")
+UNLABELLED_STORY = "Her story one summer: the hose won."
+
+
+@pytest.mark.parametrize(
+    ("replies", "expected"),
+    [
+        pytest.param((f"Story one: {DENIS_STORY}", f"Story two: {STORIES[1]}",
+                      f"Story three: {STORIES[2]}"),
+                     [DENIS_STORY, STORIES[1], STORIES[2]], id="english-ordinal"),
+        pytest.param((f"Story 2 - {STORIES[0]}", f"story 3. {STORIES[1]}",
+                      f"STORY ONE — {STORIES[2]}"),
+                     list(STORIES), id="numbered-and-dashed"),
+        pytest.param((f"История первая: {RU_STORIES[0]}", f"история 2 – {RU_STORIES[1]}",
+                      RU_STORIES[2]),
+                     list(RU_STORIES), id="russian"),
+        pytest.param((STORIES[0], f"Story two: {STORIES[1]}", UNLABELLED_STORY),
+                     [STORIES[0], STORIES[1], UNLABELLED_STORY], id="unlabelled-kept-whole"),
+        pytest.param((f"Story one: {STORIES[0]}", STORIES[0], f"Story three: {STORIES[2]}"),
+                     [STORIES[0], STORIES[2]], id="label-hid-a-duplicate"),
+        pytest.param((f"Story one: {'x' * MAX_IDEA_CHARS}",),
+                     ["x" * MAX_IDEA_CHARS], id="cap-counts-the-story-without-its-label"),
+    ],
+)
+def test_a_suggested_story_loses_the_label_the_model_put_before_it(conn, replies, expected):
+    anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2})
+    model = StoryModel(stories(*replies))
+
+    suggested = suggest_tribute_prompts(conn, model, MODEL, OWNER, get_person(conn, OWNER, anna),
+                                        [1, 2, 3], language="en")
+
+    assert suggested == expected
+
+
+def test_a_suggestion_that_is_only_a_label_is_no_story(conn):
+    anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2})
+    model = StoryModel(stories("Story one:", "История вторая —", STORIES[0]))
+
+    suggested = suggest_tribute_prompts(conn, model, MODEL, OWNER, get_person(conn, OWNER, anna),
+                                        [1, 2, 3], language="en")
+
+    assert suggested == [STORIES[0]]
+
+
+@pytest.mark.parametrize("relation", [pytest.param(None, id="someone"),
+                                      pytest.param(Relation.ME, id="me")])
+def test_the_suggestion_call_shows_the_model_no_ordinal_story_label(conn, relation):
+    anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2})
+    if relation is not None:
+        set_relation(conn, OWNER, anna, relation)
+    model = StoryModel(stories(*STORIES))
+
+    suggest_tribute_prompts(conn, model, MODEL, OWNER, get_person(conn, OWNER, anna),
+                            [1, 2, 3], language="en")
+
+    assert len(model.prompts) == 1
+    assert not re.search(r"\bstory (one|two|three)\b", model.prompts[0], re.IGNORECASE)
+
+
 def test_the_picker_offers_a_person_who_already_has_a_tribute(conn):
     anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2})
     ben = add_person_photos(conn, BEN, {11: 0, 12: 1})

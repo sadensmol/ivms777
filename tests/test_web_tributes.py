@@ -308,6 +308,44 @@ def test_a_failed_suggestion_call_says_so_and_offers_to_ask_again(client, reply)
     assert _story_buttons(fragment) == []
 
 
+def test_a_running_suggestion_job_shows_a_progress_bar_at_its_percent_with_cancel(client):
+    anna = add_person_photos(_conn(client), ANNA, {1: 0, 2: 1, 3: 2})
+    model = StoryModel(stories(*STORIES), hold_first=True)
+    client.app.state.inference_override = model
+    try:
+        running = _suggest(client, anna, [1, 2, 3]).text
+    finally:
+        model.release.set()
+        client.app.state.await_tribute_suggestions()
+
+    shown = _PERCENT.search(_text(running))
+    assert shown
+    bars = Page(running).find_all("progress")
+    assert len(bars) == 1
+    assert float(bars[0].attrs.get("value", "nan")) == float(shown.group().rstrip("% "))
+    assert float(bars[0].attrs.get("max", "nan")) == 100
+    assert SUGGEST_CANCEL_URL in Page(running).targets()
+
+
+def test_suggest_again_stands_apart_from_the_story_buttons(client):
+    anna = add_person_photos(_conn(client), ANNA, {1: 0, 2: 1, 3: 2})
+    client.app.state.inference_override = StoryModel(stories(*STORIES))
+    _suggest(client, anna, [1, 2, 3])
+    client.app.state.await_tribute_suggestions()
+
+    page = Page(_page(client, SUGGEST_PROGRESS_URL))
+
+    cards = [e for e in page.find_all("button") if "data-prompt" in e.attrs]
+    again = [e for e in page.find_all("button") if e.attrs.get("hx-post") == SUGGEST_URL]
+    assert [card.attrs["data-prompt"] for card in cards] == list(STORIES)
+    assert len(again) == 1
+    assert any(
+        all(any(inner is card for inner in group.descendants) for card in cards)
+        and not any(inner is again[0] for inner in group.descendants)
+        for group in page.elements
+    ), "Suggest again sits among the story buttons"
+
+
 def test_cancel_stops_the_suggestion_job_and_shows_no_story(client):
     anna = add_person_photos(_conn(client), ANNA, {1: 0, 2: 1, 3: 2})
     model = StoryModel(stories(*STORIES), hold_first=True)
@@ -909,3 +947,21 @@ def test_the_tributes_choice_is_named_in_russian(client):
 
     assert [option.text for option in Page(body).find_all("option", value="tributes")] == [
         "Посвящения"]
+
+
+def test_the_story_label_its_hint_and_the_photo_reason_read_in_russian(client):
+    new_step_texts = ("Your story", "Optional: leave it empty for a funny birthday tribute.",
+                      "Choose 2 to 24 photos.")
+    anna = add_person_photos(client.app.state.context.conn, ANNA, {1: 0, 2: 1, 3: 2})
+    english = _text(main(client.get(f"{REVIEW_URL}?person_id={anna}").text))
+    store_language(client, "ru")
+
+    body = client.get(f"{REVIEW_URL}?person_id={anna}").text
+
+    russian = _text(main(body)).casefold()
+    assert [text for text in new_step_texts if text in english] == list(new_step_texts)
+    assert [text for text in new_step_texts if text.casefold() in russian] == []
+    field = Page(body).controls("prompt")
+    assert len(field) == 1 and field[0].attrs.get("id")
+    labels = Page(body).find_all("label", for_=field[0].attrs["id"])
+    assert labels and has_cyrillic(labels[0].text)
