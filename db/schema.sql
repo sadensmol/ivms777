@@ -600,7 +600,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   password_hash  TEXT NOT NULL,
   created_at     TEXT NOT NULL,
   tokens_granted INTEGER NOT NULL DEFAULT 0,
-  tokens_spent   INTEGER NOT NULL DEFAULT 0
+  tokens_spent   INTEGER NOT NULL DEFAULT 0,
+  email          TEXT COLLATE NOCASE
 );
 -- A logged-in browser (§3.2). The cookie holds the token; only its SHA-256 is stored,
 -- so a copy of the database opens no session.
@@ -611,3 +612,22 @@ CREATE TABLE IF NOT EXISTS account_sessions (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS account_sessions_account_id_idx ON account_sessions(account_id);
+-- `accounts.email` (an added column) holds only a confirmed address, unique case-blind.
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_email_unique ON accounts(email) WHERE email IS NOT NULL;
+-- A pending one-time email code (§3.2). The browser's challenge cookie holds the token;
+-- only its SHA-256 is stored, and the code only as an HMAC keyed by that token.
+CREATE TABLE IF NOT EXISTS account_codes (
+  id             INTEGER PRIMARY KEY,
+  account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  purpose        TEXT NOT NULL CHECK (purpose IN ('login', 'email', 'reset')),
+  email          TEXT NOT NULL,
+  code_hash      TEXT NOT NULL,
+  challenge_hash TEXT NOT NULL UNIQUE,
+  tries          INTEGER NOT NULL DEFAULT 0,
+  sends          INTEGER NOT NULL DEFAULT 1,
+  next_path      TEXT,
+  created_at     TEXT NOT NULL,
+  sent_at        TEXT NOT NULL,
+  expires_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS account_codes_account_id_idx ON account_codes(account_id);

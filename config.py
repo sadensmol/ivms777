@@ -164,6 +164,15 @@ class Settings(BaseSettings):
     anemica_r2_bucket: str = "anemica-films"
     anemica_r2_access_key_id: SecretStr | None = None
     anemica_r2_secret_access_key: SecretStr | None = None
+    # Account email and the bot check of the public account forms (§3.2), through
+    # Cloudflare. Secrets of `app` only. Without all three email keys and with login on,
+    # the account pages refuse with an error; the Turnstile check runs only when both of
+    # its keys are set.
+    cloudflare_account_id: str | None = None
+    cloudflare_email_token: SecretStr | None = None
+    mail_from: str | None = None
+    turnstile_site_key: str | None = None
+    turnstile_secret: SecretStr | None = None
     player_port: int = 8001
     page_size: int = Field(default=100, ge=1, le=500)
     # Minimum tag score for a model tag to count in the sidebar and filters.

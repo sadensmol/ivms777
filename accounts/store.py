@@ -27,6 +27,7 @@ _LOGIN = re.compile(r"[A-Za-z0-9._-]{3,32}")
 class Account:
     id: int
     login: str
+    email: str | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -40,6 +41,7 @@ class AccountRow:
     created_at: str
     tokens_granted: int
     tokens_spent: int
+    email: str | None = None
 
     @property
     def is_admin(self) -> bool:

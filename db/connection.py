@@ -93,6 +93,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("jobs", "cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
     ("accounts", "tokens_granted", "INTEGER NOT NULL DEFAULT 0"),
     ("accounts", "tokens_spent", "INTEGER NOT NULL DEFAULT 0"),
+    ("accounts", "email", "TEXT COLLATE NOCASE"),
 )
 
 

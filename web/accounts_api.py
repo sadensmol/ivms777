@@ -38,14 +38,21 @@ from accounts.store import (
     start_session,
     tokens_left,
 )
+from accounts.turnstile import FORM_FIELD as TURNSTILE_FIELD
 from i18n import UserMessage, get_ui_language, translate
 from web.deps import AppContext
 
 SESSION_COOKIE = "ivms777_session"
+CHALLENGE_COOKIE = "ivms777_challenge"
 CSRF_FIELD = "csrf"
 CSRF_HEADER = "X-CSRF-Token"
 NO_TOKENS = "You have no free tokens left. Ask the administrator for more."
-_PUBLIC_PATHS = frozenset({"/login", "/signup", "/api/status"})
+EMAIL_NOT_SET_UP = (
+    "Account email is not set up. The administrator must set the Cloudflare email settings.")
+_PUBLIC_PATHS = frozenset({
+    "/login", "/signup", "/api/status", "/login/email", "/login/code", "/login/code/resend",
+    "/password/forgot", "/password/reset", "/password/reset/resend",
+})
 _PUBLIC_PREFIXES = ("/static/", "/s/")
 _AMOUNT = re.compile(r"[0-9]{1,6}")
 
@@ -244,6 +251,7 @@ def register(
         login: str = Form(default=""),
         password: str = Form(default=""),
         next: str = Form(default=""),
+        turnstile: str = Form(default="", alias=TURNSTILE_FIELD),
     ) -> Response:
         target = next or request.query_params.get("next", "")
         account = authenticate(context().conn, login.strip(), password)
@@ -259,7 +267,12 @@ def register(
 
     @app.post("/signup")
     def signup(
-        request: Request, login: str = Form(default=""), password: str = Form(default="")
+        request: Request,
+        login: str = Form(default=""),
+        password: str = Form(default=""),
+        password_repeat: str = Form(default=""),
+        email: str = Form(default=""),
+        turnstile: str = Form(default="", alias=TURNSTILE_FIELD),
     ) -> Response:
         conn = context().conn
         try:
@@ -268,6 +281,78 @@ def register(
             return _form(request, "signup.html", status=400, login=login.strip(),
                          first=not has_accounts(conn), error=refused.translated(_language()))
         return _logged_in(account, "/")
+
+    @app.get("/login/email", response_class=HTMLResponse)
+    def login_email_page(request: Request) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/login/email")
+    def login_email(request: Request, email: str = Form(default="")) -> Response:
+        return HTMLResponse("")
+
+    @app.get("/login/code", response_class=HTMLResponse)
+    def login_code_page(request: Request) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/login/code")
+    def login_code(request: Request, code: str = Form(default="")) -> Response:
+        return HTMLResponse("")
+
+    @app.post("/login/code/resend")
+    def login_code_resend(request: Request) -> Response:
+        return HTMLResponse("")
+
+    @app.get("/password/forgot", response_class=HTMLResponse)
+    def password_forgot_page(request: Request) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/password/forgot")
+    def password_forgot(
+        request: Request,
+        login: str = Form(default=""),
+        turnstile: str = Form(default="", alias=TURNSTILE_FIELD),
+    ) -> Response:
+        return HTMLResponse("")
+
+    @app.get("/password/reset", response_class=HTMLResponse)
+    def password_reset_page(request: Request) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/password/reset")
+    def password_reset(
+        request: Request,
+        code: str = Form(default=""),
+        password: str = Form(default=""),
+        password_repeat: str = Form(default=""),
+    ) -> Response:
+        return HTMLResponse("")
+
+    @app.post("/password/reset/resend")
+    def password_reset_resend(request: Request) -> Response:
+        return HTMLResponse("")
+
+    @app.get("/account", response_class=HTMLResponse)
+    def account_page(request: Request) -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/account/password")
+    def account_password(
+        request: Request,
+        current_password: str = Form(default=""),
+        password: str = Form(default=""),
+        password_repeat: str = Form(default=""),
+        csrf: str = Form(default=""),
+    ) -> Response:
+        return HTMLResponse("")
+
+    @app.post("/account/email")
+    def account_email(
+        request: Request,
+        email: str = Form(default=""),
+        password: str = Form(default=""),
+        csrf: str = Form(default=""),
+    ) -> Response:
+        return HTMLResponse("")
 
     def _require_admin() -> None:
         if not context().settings.require_login:
