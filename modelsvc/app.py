@@ -574,9 +574,9 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
     app = FastAPI(title="ivms777 models service")
 
     # Weights still downloading (or failed to) are an outage the worker waits out: embed,
-    # tag and caption-text callers keep their jobs pending on a 503 (§5.1). Endpoints
-    # with their own broad catch (voice, music, speech) keep their readable 500, because
-    # the film code reads a 503 there as "turned off".
+    # tag and caption-text callers keep their jobs pending on a 503 (§5.1). Voice, music
+    # and speech endpoints catch it themselves and keep their readable 500, because the
+    # film code reads a 503 there as "turned off".
     @app.exception_handler(WeightsNotReady)
     def weights_not_ready(request: Request, exc: WeightsNotReady) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
@@ -642,6 +642,8 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
                                    temperature=req.temperature, guidance=req.guidance)
         except SlotOff as exc:
             raise HTTPException(status_code=503, detail=f"music slot is off: {exc}") from exc
+        except WeightsNotReady as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
         return _audio_response(result)
 
     @app.post("/text/complete", response_model=TextCompleteResponse)
