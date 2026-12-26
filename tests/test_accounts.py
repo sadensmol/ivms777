@@ -1,13 +1,18 @@
-"""Accounts and sessions (design §3.2): `accounts/store.py`, `accounts/passwords.py`
-and the `next` guard of the login gate."""
+"""Accounts and sessions (design §3.2): `accounts/store.py`, `accounts/passwords.py`,
+the `next` guard of the login gate, and the Cloudflare mailer and Turnstile check."""
 
+import json
+import logging
 import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs
 
+import httpx
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
+from accounts.mail import CloudflareMailer, MailMessage, MailNotSent, build_mailer
 from accounts.passwords import hash_password, password_matches
 from accounts.store import (
     AccountRow,
@@ -23,6 +28,7 @@ from accounts.store import (
     start_session,
     tokens_left,
 )
+from accounts.turnstile import CloudflareTurnstile, build_turnstile
 from config import Settings
 from db.connection import connect, migrate
 from web.accounts_api import safe_next
@@ -32,6 +38,17 @@ PASSWORD = "correct-horse"
 OTHER_PASSWORD = "wrong-horse!"
 OTHER_LOGIN = "boris"
 FREE_TOKENS = 100
+CF_ACCOUNT = "0123456789abcdef0123456789abcdef"
+CF_TOKEN = "cf-email-token-never-shown"
+MAIL_FROM = "ivms777 <login@photos.example.com>"
+SEND_URL = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/email/sending/send"
+SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+TURNSTILE_SITE_KEY = "0x4AAAAAAAtestsitekey"
+TURNSTILE_SECRET = "turnstile-secret-never-shown"
+CHECK_TOKEN = "turnstile-response-token"
+REMOTE_IP = "203.0.113.7"
+MESSAGE = MailMessage(to="anna@example.com", subject="Your ivms777 code: 482913",
+                      text="Your code is 482913. It works for 10 minutes.")
 
 
 def test_a_password_hash_matches_only_its_own_password():
@@ -234,3 +251,113 @@ def test_two_spends_racing_for_the_last_token_take_it_once(conn, settings):
     assert tokens_left(conn, later.id, 1) == 0
     row = conn.execute("SELECT tokens_spent FROM accounts WHERE id = ?", (later.id,)).fetchone()
     assert row["tokens_spent"] == 1
+
+
+def _mailer(answer) -> CloudflareMailer:
+    return CloudflareMailer(CF_ACCOUNT, SecretStr(CF_TOKEN), MAIL_FROM,
+                            transport=httpx.MockTransport(answer))
+
+
+def _send_error(mailer: CloudflareMailer) -> MailNotSent | None:
+    try:
+        mailer.send(MESSAGE)
+    except MailNotSent as error:
+        return error
+    return None
+
+
+def _refused(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(403, json={
+        "success": False, "errors": [{"code": 10000, "message": "Authentication error"}]})
+
+
+def _not_success(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={
+        "success": False, "errors": [{"code": 10001, "message": "email.sending.error"}]})
+
+
+def _timed_out(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectTimeout("timed out", request=request)
+
+
+def _fields(request: httpx.Request) -> dict[str, str]:
+    if request.headers.get("content-type", "").startswith("application/json"):
+        return json.loads(request.content)
+    return {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
+
+
+def test_the_cloudflare_mailer_posts_the_documented_send_request():
+    seen: list[httpx.Request] = []
+
+    def deliver(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"success": True,
+                                         "result": {"delivered": [MESSAGE.to]}})
+
+    error = _send_error(_mailer(deliver))
+
+    assert error is None
+    assert len(seen) == 1
+    request = seen[0]
+    assert request.method == "POST"
+    assert str(request.url) == SEND_URL
+    assert request.headers.get("authorization") == f"Bearer {CF_TOKEN}"
+    body = json.loads(request.content)
+    assert {key: body.get(key) for key in ("to", "from", "subject", "text")} == {
+        "to": MESSAGE.to, "from": MAIL_FROM, "subject": MESSAGE.subject, "text": MESSAGE.text}
+
+
+@pytest.mark.parametrize("answer", [
+    pytest.param(_refused, id="refused"),
+    pytest.param(_not_success, id="success-false"),
+    pytest.param(_timed_out, id="timeout"),
+])
+def test_a_failed_cloudflare_send_raises_mail_not_sent_without_the_token(answer, caplog):
+    with caplog.at_level(logging.DEBUG):
+        error = _send_error(_mailer(answer))
+
+    assert isinstance(error, MailNotSent)
+    assert CF_TOKEN not in str(error)
+    assert CF_TOKEN not in caplog.text
+
+
+def test_the_mailer_is_built_only_from_all_three_email_settings(tmp_path):
+    full = Settings(data_dir=tmp_path, cloudflare_account_id=CF_ACCOUNT,
+                    cloudflare_email_token=SecretStr(CF_TOKEN), mail_from=MAIL_FROM)
+    without_token = Settings(data_dir=tmp_path, cloudflare_account_id=CF_ACCOUNT,
+                             mail_from=MAIL_FROM)
+
+    assert isinstance(build_mailer(full), CloudflareMailer)
+    assert build_mailer(without_token) is None
+
+
+def test_the_turnstile_check_passes_only_on_a_cloudflare_success():
+    seen: list[httpx.Request] = []
+    answers = iter([{"success": True}, {"success": False,
+                                        "error-codes": ["invalid-input-response"]}])
+
+    def verify(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=next(answers))
+
+    check = CloudflareTurnstile(SecretStr(TURNSTILE_SECRET),
+                                transport=httpx.MockTransport(verify))
+    unreachable = CloudflareTurnstile(SecretStr(TURNSTILE_SECRET),
+                                      transport=httpx.MockTransport(_timed_out))
+
+    assert check.passes(CHECK_TOKEN, REMOTE_IP) is True
+    assert check.passes(CHECK_TOKEN, REMOTE_IP) is False
+    assert unreachable.passes(CHECK_TOKEN, REMOTE_IP) is False
+    assert str(seen[0].url) == SITEVERIFY_URL
+    sent = _fields(seen[0])
+    assert (sent.get("secret"), sent.get("response"), sent.get("remoteip")) == (
+        TURNSTILE_SECRET, CHECK_TOKEN, REMOTE_IP)
+
+
+def test_the_turnstile_check_is_built_only_from_both_of_its_keys(tmp_path):
+    both = Settings(data_dir=tmp_path, turnstile_site_key=TURNSTILE_SITE_KEY,
+                    turnstile_secret=SecretStr(TURNSTILE_SECRET))
+    site_key_only = Settings(data_dir=tmp_path, turnstile_site_key=TURNSTILE_SITE_KEY)
+
+    assert isinstance(build_turnstile(both), CloudflareTurnstile)
+    assert build_turnstile(site_key_only) is None

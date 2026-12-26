@@ -1,19 +1,28 @@
 """Accounts through the HTTP routes (design §3.2): the login gate and its switch, create
 account, log in, log out, sessions across a restart, the first account's library,
-isolation between accounts, shared files on a folder delete and long jobs per account."""
+isolation between accounts, shared files on a folder delete, long jobs per account, and the
+email second factor, password restore, Account page and Cloudflare checks."""
 
 import hashlib
 import hmac
 import json
+import logging
 import re
 import threading
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, quote, urlsplit
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
+from accounts.mail import CloudflareMailer, MailMessage
+from accounts.passwords import hash_password, password_matches
+from accounts.store import start_session
 from albums.memory_store import Memory, group_id_for_album_key, replace_memories
 from config import Settings
+from db.settings import set_setting
 from feed.ideas import MAX_IDEA_CHARS, read_idea
 from inference.fakes import FakeInferenceClient
 from ingest.pipeline import drain_pass
@@ -24,8 +33,8 @@ from ingest.worker import drain, thumbnail_handler
 from storage.keys import content_key
 from tests.factories import add_face, add_face_group, add_person, add_photo, add_upload
 from tests.fixtures import jpeg_bytes_with_exif, sha
-from tests.pages import Page, forms, visible_text
-from web.accounts_api import NO_TOKENS
+from tests.pages import Page, forms, has_cyrillic, store_language, visible_text
+from web.accounts_api import CHALLENGE_COOKIE, EMAIL_NOT_SET_UP, NO_TOKENS
 from web.app import VOCAB_PATH, create_app
 
 LOGIN_A = "alice"
@@ -924,3 +933,684 @@ def test_the_chat_done_event_carries_the_tokens_left_only_for_a_charged_account(
     assert user_done.get("tokens_label") == "99 tokens"
     assert "tokens_left" not in admin_done
     assert "tokens_label" not in admin_done
+
+
+EMAIL_A = "alice@example.com"
+EMAIL_B = "bobby@example.org"
+NEW_EMAIL = "alice.new@example.net"
+NEW_PASSWORD = "brand-new-pass"
+NEXT_TARGET = "/library?q=sea"
+UNKNOWN_LOGIN = "nobody"
+CREATED_AT = "2026-12-01T10:00:00+00:00"
+CODE_TRIES = 5
+RESEND_S = 60
+DAILY_SENDS = 10
+SIX_DIGITS = re.compile(r"(?<!\d)\d{6}(?!\d)")
+GOOD_CHECK = "turnstile-passed"
+BAD_CHECK = "turnstile-forged"
+TURNSTILE_FIELD = "cf-turnstile-response"
+CF_ACCOUNT = "0123456789abcdef0123456789abcdef"
+CF_TOKEN = "cf-email-token-never-shown"
+MAIL_FROM = "ivms777 <login@photos.example.com>"
+DIFFERENT_REPEAT = "The two passwords differ."
+EMAIL_TAKEN = "This email is used by another account."
+WRONG_CODE = "The code is wrong or has expired."
+NOT_SENT = "We could not send the email. Try again later."
+NOT_A_ROBOT = "Confirm that you are not a robot and try again."
+SAME_ANSWER = "If an account matches, we sent a code to its email."
+PASSWORD_CHANGED = "Your password is changed. Log in with it."
+EMAIL_KEYS = ("cloudflare_account_id", "cloudflare_email_token", "mail_from")
+
+
+class _Mailbox:
+    def __init__(self) -> None:
+        self.sent: list[MailMessage] = []
+
+    def send(self, message: MailMessage) -> None:
+        self.sent.append(message)
+
+    def to(self, address: str) -> list[MailMessage]:
+        return [m for m in self.sent if m.to.strip().lower() == address.lower()]
+
+
+class _Check:
+    def passes(self, token: str, remote_ip: str | None) -> bool:
+        return token == GOOD_CHECK
+
+
+@pytest.fixture
+def mailbox(app) -> _Mailbox:
+    box = _Mailbox()
+    app.state.context.mailer = box
+    return box
+
+
+def _add_account(app, login: str, email: str | None = None, password: str = PASSWORD) -> int:
+    cursor = app.state.context.conn.execute(
+        "INSERT INTO accounts(login, password_hash, created_at, email) VALUES (?, ?, ?, ?)",
+        (login, hash_password(password), CREATED_AT, email))
+    return int(cursor.lastrowid)
+
+
+def _session_client(app, account_id: int) -> TestClient:
+    token = start_session(app.state.context.conn, account_id)
+    return _client(app, cookies={SESSION_COOKIE: token})
+
+
+def _has_session(client: TestClient) -> bool:
+    return client.get("/library").status_code == 200
+
+
+def _location_path(response) -> str:
+    return urlsplit(response.headers.get("location", "")).path
+
+
+def _account_count(app) -> int:
+    return app.state.context.conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+
+
+def _email_of(app, account_id: int) -> str | None:
+    row = app.state.context.conn.execute(
+        "SELECT email FROM accounts WHERE id = ?", (account_id,)).fetchone()
+    return row["email"] if row else None
+
+
+def _email_of_login(app, login: str) -> str | None:
+    row = app.state.context.conn.execute(
+        "SELECT email FROM accounts WHERE login = ?", (login,)).fetchone()
+    return row["email"] if row else None
+
+
+def _password_hash(app, account_id: int) -> str:
+    return app.state.context.conn.execute(
+        "SELECT password_hash FROM accounts WHERE id = ?", (account_id,)).fetchone()[0]
+
+
+def _age_codes(app, account_id: int, column: str, seconds: int) -> None:
+    when = (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat(timespec="seconds")
+    app.state.context.conn.execute(
+        f"UPDATE account_codes SET {column} = ? WHERE account_id = ?", (when, account_id))
+
+
+def _code(mailbox: _Mailbox, address: str) -> str:
+    received = mailbox.to(address)
+    assert received, f"no code email went to {address}"
+    found = SIX_DIGITS.search(received[-1].text)
+    assert found, "the code email holds no 6-digit code"
+    return found.group()
+
+
+def _other_code(code: str) -> str:
+    return f"{(int(code) + 1) % 1_000_000:06d}"
+
+
+def _post_login(client: TestClient, login: str, password: str = PASSWORD,
+                next_target: str | None = None, **extra: str):
+    form = {"login": login, "password": password, **extra}
+    if next_target is not None:
+        form["next"] = next_target
+    return client.post("/login", data=form)
+
+
+def _post_signup(client: TestClient, login: str, email: str, *, repeat: str | None = None,
+                 **extra: str):
+    return client.post("/signup", data={
+        "login": login, "email": email, "password": PASSWORD,
+        "password_repeat": PASSWORD if repeat is None else repeat, **extra})
+
+
+def _forgot(client: TestClient, login: str, **extra: str):
+    return client.post("/password/forgot", data={"login": login, **extra})
+
+
+def _enter_code(client: TestClient, code: str):
+    return client.post("/login/code", data={"code": code})
+
+
+def _start_login(mailbox: _Mailbox, client: TestClient, login: str = LOGIN_A,
+                 email: str = EMAIL_A) -> str:
+    asked = _post_login(client, login)
+    assert _location_path(asked) == "/login/code"
+    return _code(mailbox, email)
+
+
+def _shown(client: TestClient, response) -> str:
+    if response.status_code in REDIRECTS:
+        return visible_text(client.get(response.headers.get("location", "/login")).text)
+    return visible_text(response.text)
+
+
+def _submit(client: TestClient, form: str, **extra: str):
+    if form == "login":
+        return _post_login(client, LOGIN_A, **extra)
+    if form == "signup":
+        return _post_signup(client, LOGIN_B, EMAIL_B, **extra)
+    return _forgot(client, LOGIN_A, **extra)
+
+
+def test_create_account_asks_for_a_login_an_email_a_password_and_its_repeat(app):
+    page = _client(app).get("/signup")
+
+    fields = [f.fields for f in forms(page.text) if f.action == "/signup"]
+
+    assert fields
+    assert {"login", "email", "password", "password_repeat"} <= fields[0]
+
+
+@pytest.mark.parametrize("repeat", [
+    pytest.param(OTHER_PASSWORD, id="other-password"),
+    pytest.param("", id="empty-repeat"),
+    pytest.param(PASSWORD.upper(), id="other-case"),
+])
+def test_create_account_with_a_different_repeat_is_refused_and_makes_no_account(
+        app, mailbox, repeat):
+    person = _client(app)
+
+    refused = _post_signup(person, LOGIN_A, EMAIL_A, repeat=repeat)
+
+    assert refused.status_code == 400
+    assert DIFFERENT_REPEAT in visible_text(refused.text)
+    assert _account_count(app) == 0
+    assert mailbox.sent == []
+    assert not _has_session(person)
+
+
+@pytest.mark.parametrize("email", [
+    pytest.param("", id="missing"),
+    pytest.param("alice.example.com", id="no-at"),
+    pytest.param("ali ce@example.com", id="space"),
+    pytest.param(f"{'a' * 243}@example.com", id="over-254-chars"),
+])
+def test_create_account_with_a_malformed_email_is_refused_and_makes_no_account(
+        app, mailbox, email):
+    refused = _post_signup(_client(app), LOGIN_A, email)
+
+    assert refused.status_code == 400
+    assert _account_count(app) == 0
+    assert mailbox.sent == []
+
+
+@pytest.mark.parametrize("typed", [
+    pytest.param(EMAIL_A, id="as-typed"),
+    pytest.param(f"  {EMAIL_A}  ", id="with-spaces"),
+])
+def test_a_new_account_gets_a_code_and_no_session_until_the_code_confirms_its_email(
+        app, mailbox, typed):
+    person = _client(app)
+
+    created = _post_signup(person, LOGIN_A, typed)
+
+    assert _location_path(created) == "/login/code"
+    assert len(mailbox.to(EMAIL_A)) == 1
+    assert not _has_session(person)
+    confirmed = _enter_code(person, _code(mailbox, EMAIL_A))
+    assert confirmed.status_code in REDIRECTS
+    assert _has_session(person)
+    assert _email_of_login(app, LOGIN_A) == EMAIL_A
+
+
+def test_create_account_with_the_email_of_another_account_is_refused(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+
+    refused = _post_signup(person, LOGIN_B, EMAIL_A.upper())
+
+    assert refused.status_code == 400
+    assert EMAIL_TAKEN in visible_text(refused.text)
+    assert _account_count(app) == 1
+    assert mailbox.sent == []
+    assert not _has_session(person)
+
+
+def test_the_right_password_sends_a_code_and_only_the_code_opens_the_session_at_next(
+        app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+
+    asked = _post_login(person, LOGIN_A, PASSWORD, NEXT_TARGET)
+
+    assert _location_path(asked) == "/login/code"
+    assert len(mailbox.to(EMAIL_A)) == 1
+    assert not _has_session(person)
+    code_page = visible_text(person.get("/login/code").text)
+    assert EMAIL_A not in code_page
+    assert "@example.com" in code_page
+    opened = _enter_code(person, _code(mailbox, EMAIL_A))
+    assert opened.status_code in REDIRECTS
+    assert _local_target(opened.headers.get("location", "")) == NEXT_TARGET
+    assert _has_session(person)
+
+
+def test_the_code_step_never_returns_to_another_site(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    _post_login(person, LOGIN_A, PASSWORD, "https://evil.example/steal")
+
+    opened = _enter_code(person, _code(mailbox, EMAIL_A))
+
+    assert opened.status_code in REDIRECTS
+    parts = urlsplit(opened.headers.get("location", ""))
+    assert parts.netloc in ("", "testserver")
+    assert parts.path == "/"
+
+
+@pytest.mark.parametrize(("path", "form", "challenge"), [
+    pytest.param("/login/code", {"code": "123456"}, None, id="code-without-challenge"),
+    pytest.param("/login/code", {"code": "123456"}, "forged-challenge", id="code-forged-challenge"),
+    pytest.param("/login/email", {"email": EMAIL_B}, None, id="email-without-challenge"),
+])
+def test_a_code_step_without_the_password_step_opens_nothing_and_goes_back_to_login(
+        app, mailbox, path, form, challenge):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app, cookies={CHALLENGE_COOKIE: challenge} if challenge else None)
+
+    response = person.post(path, data=form)
+
+    assert _is_login_redirect(response)
+    assert not _has_session(person)
+    assert mailbox.sent == []
+
+
+def test_the_right_code_after_four_wrong_ones_still_opens_the_session(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    code = _start_login(mailbox, person)
+
+    wrong = [_enter_code(person, _other_code(code)).status_code for _ in range(CODE_TRIES - 1)]
+    opened = _enter_code(person, code)
+
+    assert wrong == [401] * (CODE_TRIES - 1)
+    assert opened.status_code in REDIRECTS
+    assert _has_session(person)
+
+
+def test_a_wrong_and_an_expired_code_open_nothing_and_get_the_same_message(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    late_id = _add_account(app, LOGIN_B, EMAIL_B)
+    wrong_client, late_client = _client(app), _client(app)
+    wrong_code = _start_login(mailbox, wrong_client)
+    late_code = _start_login(mailbox, late_client, LOGIN_B, EMAIL_B)
+    _age_codes(app, late_id, "expires_at", 1)
+
+    wrong = _enter_code(wrong_client, _other_code(wrong_code))
+    late = _enter_code(late_client, late_code)
+
+    assert wrong.status_code == 401
+    assert late.status_code == 401
+    assert WRONG_CODE in visible_text(wrong.text)
+    assert WRONG_CODE in visible_text(late.text)
+    assert not _has_session(wrong_client)
+    assert not _has_session(late_client)
+
+
+def test_a_used_code_opens_no_second_session(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    first = _client(app)
+    code = _start_login(mailbox, first)
+    challenge = first.cookies.get(CHALLENGE_COOKIE)
+    assert challenge
+    assert _enter_code(first, code).status_code in REDIRECTS
+    replay = _client(app, cookies={CHALLENGE_COOKIE: challenge})
+
+    _enter_code(replay, code)
+
+    assert not _has_session(replay)
+
+
+def test_the_fifth_wrong_code_ends_the_attempt_and_login_starts_again(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    code = _start_login(mailbox, person)
+    for _ in range(CODE_TRIES - 1):
+        assert _enter_code(person, _other_code(code)).status_code == 401
+
+    fifth = _enter_code(person, _other_code(code))
+    _enter_code(person, code)
+
+    assert _is_login_redirect(fifth)
+    assert not _has_session(person)
+
+
+def test_send_again_after_the_cooldown_sends_a_new_code_and_the_old_one_stops_working(
+        app, mailbox):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    old = _start_login(mailbox, person)
+    _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+
+    person.post("/login/code/resend")
+
+    assert len(mailbox.to(EMAIL_A)) == 2
+    new = _code(mailbox, EMAIL_A)
+    assert _enter_code(person, old).status_code == 401
+    assert _enter_code(person, new).status_code in REDIRECTS
+    assert _has_session(person)
+
+
+def test_send_again_within_sixty_seconds_sends_nothing(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    code = _start_login(mailbox, person)
+
+    person.post("/login/code/resend")
+
+    assert len(mailbox.to(EMAIL_A)) == 1
+    assert _enter_code(person, code).status_code in REDIRECTS
+
+
+def test_the_eleventh_code_email_in_a_day_is_not_sent(app, mailbox):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    _start_login(mailbox, person)
+    for _ in range(DAILY_SENDS - 1):
+        _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+        person.post("/login/code/resend")
+    assert len(mailbox.to(EMAIL_A)) == DAILY_SENDS
+    _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+
+    person.post("/login/code/resend")
+
+    assert len(mailbox.to(EMAIL_A)) == DAILY_SENDS
+
+
+def test_an_account_without_an_email_adds_one_confirmed_by_a_code_at_login(app, mailbox):
+    account_id = _add_account(app, LOGIN_A)
+    person = _client(app)
+
+    asked = _post_login(person, LOGIN_A)
+    given = person.post("/login/email", data={"email": EMAIL_A})
+
+    assert _location_path(asked) == "/login/email"
+    assert _location_path(given) == "/login/code"
+    assert _email_of(app, account_id) is None
+    assert not _has_session(person)
+    opened = _enter_code(person, _code(mailbox, EMAIL_A))
+    assert opened.status_code in REDIRECTS
+    assert _has_session(person)
+    assert _email_of(app, account_id) == EMAIL_A
+
+
+@pytest.mark.parametrize("email", [
+    pytest.param(EMAIL_B, id="another-accounts-email"),
+    pytest.param("alice.example.com", id="malformed"),
+])
+def test_an_account_without_an_email_cannot_add_a_taken_or_malformed_one(app, mailbox, email):
+    account_id = _add_account(app, LOGIN_A)
+    _add_account(app, LOGIN_B, EMAIL_B)
+    person = _client(app)
+    asked = _post_login(person, LOGIN_A)
+    assert _location_path(asked) == "/login/email"
+
+    refused = person.post("/login/email", data={"email": email})
+
+    assert refused.status_code == 400
+    assert mailbox.sent == []
+    assert _email_of(app, account_id) is None
+    assert not _has_session(person)
+
+
+@pytest.mark.parametrize("typed", [
+    pytest.param(EMAIL_A, id="as-stored"),
+    pytest.param(EMAIL_A.upper(), id="other-case"),
+])
+def test_the_login_field_takes_the_confirmed_email(app, mailbox, typed):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+
+    asked = _post_login(person, typed)
+
+    assert _location_path(asked) == "/login/code"
+    assert _enter_code(person, _code(mailbox, EMAIL_A)).status_code in REDIRECTS
+    assert _has_session(person)
+
+
+def test_an_email_with_another_accounts_password_is_refused_and_sends_no_code(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    _add_account(app, LOGIN_B, EMAIL_B, OTHER_PASSWORD)
+
+    refused = _post_login(_client(app), EMAIL_A, OTHER_PASSWORD)
+    own = _post_login(_client(app), EMAIL_A, PASSWORD)
+
+    assert refused.status_code == 401
+    assert mailbox.to(EMAIL_B) == []
+    assert _location_path(own) == "/login/code"
+
+
+def test_forgot_password_answers_the_same_for_a_known_an_unknown_and_an_emailless_name(
+        app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    _add_account(app, LOGIN_B)
+    answers = {}
+
+    for name in (LOGIN_A, UNKNOWN_LOGIN, LOGIN_B):
+        client = _client(app)
+        response = _forgot(client, name)
+        answers[name] = (response.status_code, _shown(client, response).replace(name, ""))
+
+    assert SAME_ANSWER in answers[LOGIN_A][1]
+    assert answers[UNKNOWN_LOGIN] == answers[LOGIN_A]
+    assert answers[LOGIN_B] == answers[LOGIN_A]
+    assert [m.to.lower() for m in mailbox.sent] == [EMAIL_A]
+
+
+@pytest.mark.parametrize("name", [
+    pytest.param(LOGIN_A, id="by-login"),
+    pytest.param(EMAIL_A.upper(), id="by-email"),
+])
+def test_a_reset_code_with_a_new_password_sets_it_and_ends_every_session(app, mailbox, name):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    open_elsewhere = _session_client(app, account_id)
+    person = _client(app)
+    _forgot(person, name)
+
+    reset = person.post("/password/reset", data={
+        "code": _code(mailbox, EMAIL_A), "password": NEW_PASSWORD,
+        "password_repeat": NEW_PASSWORD})
+
+    assert _is_login_redirect(reset)
+    assert PASSWORD_CHANGED in visible_text(person.get(reset.headers["location"]).text)
+    assert not _has_session(open_elsewhere)
+    assert _post_login(_client(app), LOGIN_A, PASSWORD).status_code == 401
+    assert _location_path(_post_login(_client(app), LOGIN_A, NEW_PASSWORD)) == "/login/code"
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    pytest.param(lambda code: {"code": _other_code(code)}, 401, id="wrong-code"),
+    pytest.param(lambda code: {"password_repeat": OTHER_PASSWORD}, 400, id="different-repeat"),
+    pytest.param(lambda code: {"password": SHORT_PASSWORD, "password_repeat": SHORT_PASSWORD},
+                 400, id="short-password"),
+])
+def test_a_reset_with_a_wrong_code_or_a_bad_new_password_changes_nothing(
+        app, mailbox, change, status):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    open_elsewhere = _session_client(app, account_id)
+    before = _password_hash(app, account_id)
+    person = _client(app)
+    _forgot(person, LOGIN_A)
+    code = _code(mailbox, EMAIL_A)
+
+    refused = person.post("/password/reset", data={
+        "code": code, "password": NEW_PASSWORD, "password_repeat": NEW_PASSWORD,
+        **change(code)})
+
+    assert refused.status_code == status
+    assert _password_hash(app, account_id) == before
+    assert _has_session(open_elsewhere)
+
+
+def _password_form(here: TestClient, **change: str) -> dict[str, str]:
+    return {"current_password": PASSWORD, "password": NEW_PASSWORD,
+            "password_repeat": NEW_PASSWORD, "csrf": _marker(here), **change}
+
+
+def test_the_account_page_changes_the_password_and_ends_only_the_other_sessions(app):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    here, elsewhere = _session_client(app, account_id), _session_client(app, account_id)
+    page = here.get("/account")
+    fields = [f.fields for f in forms(page.text) if f.action == "/account/password"]
+    assert fields
+    assert {"current_password", "password", "password_repeat"} <= fields[0]
+
+    changed = here.post("/account/password", data=_password_form(here))
+
+    assert changed.status_code < 400
+    assert password_matches(NEW_PASSWORD, _password_hash(app, account_id))
+    assert _has_session(here)
+    assert not _has_session(elsewhere)
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    pytest.param({"current_password": OTHER_PASSWORD}, 400, id="wrong-current"),
+    pytest.param({"password_repeat": OTHER_PASSWORD}, 400, id="different-repeat"),
+    pytest.param({"csrf": ""}, 403, id="no-marker"),
+])
+def test_a_refused_password_change_changes_nothing_and_ends_no_session(app, change, status):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    here, elsewhere = _session_client(app, account_id), _session_client(app, account_id)
+    before = _password_hash(app, account_id)
+
+    refused = here.post("/account/password", data=_password_form(here, **change))
+
+    assert refused.status_code == status
+    assert _password_hash(app, account_id) == before
+    assert _has_session(elsewhere)
+
+
+def test_a_new_email_becomes_the_account_email_only_after_its_code(app, mailbox):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    here = _session_client(app, account_id)
+
+    asked = here.post("/account/email",
+                      data={"email": NEW_EMAIL, "password": PASSWORD, "csrf": _marker(here)})
+
+    assert _location_path(asked) == "/login/code"
+    assert _email_of(app, account_id) == EMAIL_A
+    confirmed = _enter_code(here, _code(mailbox, NEW_EMAIL))
+    assert _location_path(confirmed) == "/account"
+    assert _email_of(app, account_id) == NEW_EMAIL
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    pytest.param({"email": EMAIL_B}, 400, id="another-accounts-email"),
+    pytest.param({"password": OTHER_PASSWORD}, 400, id="wrong-password"),
+    pytest.param({"csrf": ""}, 403, id="no-marker"),
+])
+def test_a_refused_email_change_sends_no_code_and_keeps_the_email(app, mailbox, change, status):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    _add_account(app, LOGIN_B, EMAIL_B)
+    here = _session_client(app, account_id)
+
+    refused = here.post("/account/email", data={
+        "email": NEW_EMAIL, "password": PASSWORD, "csrf": _marker(here), **change})
+
+    assert refused.status_code == status
+    assert mailbox.sent == []
+    assert _email_of(app, account_id) == EMAIL_A
+
+
+def test_a_passed_turnstile_check_lets_the_login_reach_the_code_page(app, mailbox):
+    app.state.context.turnstile = _Check()
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+
+    asked = _post_login(person, LOGIN_A, **{TURNSTILE_FIELD: GOOD_CHECK})
+
+    assert _location_path(asked) == "/login/code"
+    assert len(mailbox.to(EMAIL_A)) == 1
+
+
+@pytest.mark.parametrize("form", ["login", "signup", "forgot"])
+def test_a_failed_turnstile_check_is_refused_with_no_code_account_or_session(
+        app, mailbox, form):
+    app.state.context.turnstile = _Check()
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+
+    refused = _submit(person, form, **{TURNSTILE_FIELD: BAD_CHECK})
+
+    assert refused.status_code == 400
+    assert NOT_A_ROBOT in visible_text(refused.text)
+    assert mailbox.sent == []
+    assert _account_count(app) == 1
+    assert not _has_session(person)
+
+
+@pytest.mark.parametrize("form", ["login", "signup", "forgot"])
+def test_without_the_email_settings_the_account_forms_refuse_and_open_nothing(app, form):
+    app.state.context.mailer = None
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+
+    refused = _submit(person, form)
+
+    assert refused.status_code == 503
+    assert EMAIL_NOT_SET_UP in visible_text(refused.text)
+    assert _account_count(app) == 1
+    assert not _has_session(person)
+
+
+@pytest.mark.parametrize("given", [
+    pytest.param({}, id="none-set"),
+    pytest.param({"cloudflare_account_id": CF_ACCOUNT}, id="account-id-only"),
+])
+def test_the_app_logs_the_missing_email_settings_at_start(tmp_path, caplog, given):
+    settings = Settings(
+        data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+        models_base_url="http://models.invalid:9000", require_login=True, **given)
+
+    with caplog.at_level(logging.ERROR):
+        create_app(settings)
+
+    logged = " ".join(r.getMessage() for r in caplog.records
+                      if r.levelno >= logging.ERROR).lower()
+    assert [key for key in EMAIL_KEYS if key not in given and key not in logged] == []
+    assert [key for key in given if key in logged] == []
+    assert CF_ACCOUNT not in caplog.text
+
+
+def test_a_refused_cloudflare_send_shows_the_try_later_message_and_never_the_token(
+        app, caplog):
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={
+            "success": False, "errors": [{"code": 10000, "message": "Authentication error"}]})
+
+    app.state.context.mailer = CloudflareMailer(
+        CF_ACCOUNT, SecretStr(CF_TOKEN), MAIL_FROM, transport=httpx.MockTransport(refuse))
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+
+    with caplog.at_level(logging.DEBUG):
+        refused = _post_login(person, LOGIN_A)
+
+    assert refused.status_code == 503
+    assert NOT_SENT in visible_text(refused.text)
+    assert not _has_session(person)
+    assert CF_TOKEN not in refused.text
+    assert CF_TOKEN not in caplog.text
+    assert CF_TOKEN not in "\n".join(app.state.context.conn.iterdump())
+
+
+def test_a_russian_page_shows_the_code_page_and_sends_the_code_email_in_russian(
+        app, mailbox):
+    person = _client(app)
+    store_language(person, "ru")
+
+    created = _post_signup(person, LOGIN_A, EMAIL_A)
+
+    received = mailbox.to(EMAIL_A)
+    assert received
+    assert has_cyrillic(f"{received[-1].subject} {received[-1].text}")
+    assert _location_path(created) == "/login/code"
+    assert has_cyrillic(visible_text(person.get("/login/code").text))
+
+
+def test_the_code_email_reads_in_the_language_of_its_account(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    russian = _add_account(app, LOGIN_B, EMAIL_B)
+    set_setting(app.state.context.conn, russian, "ui_language", "ru")
+
+    _post_login(_client(app), LOGIN_B)
+
+    received = mailbox.to(EMAIL_B)
+    assert received
+    assert has_cyrillic(f"{received[-1].subject} {received[-1].text}")
