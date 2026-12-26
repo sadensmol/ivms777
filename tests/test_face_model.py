@@ -5,12 +5,23 @@ the format of the real SCRFD-10G graph (`detection/model.onnx` of `buffalo_l`): 
 outputs, the scores of strides 8, 16 and 32, then their box distances, then their five
 landmarks, two anchors per grid cell, unbatched. The fake recogniser takes the aligned
 112x112 faces and answers one raw (not normalised) 512-value vector per face.
+
+The load tests use the real `huggingface_hub` with no network over a cache written in the
+library's layout; only torch and onnx2torch are fakes.
 """
 
 import io
+import json
+import socket
+import sys
+import types
+from collections.abc import Sequence
+from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
 import pytest
+from huggingface_hub import constants
 from PIL import Image
 
 from embedding.face_model import FaceModel
@@ -170,3 +181,84 @@ def test_the_child_refuses_a_cpu_device():
         refusal = str(error)
     assert refusal is not None and "mps or cuda" in refusal
 
+
+
+FACE = FACE_MODELS[0]
+OTHER_REPO_FILES = ("armnn/detection/model.onnx", "rknpu/detection/model.rknn", "README.md")
+
+
+class _Converter:
+    """`onnx2torch.convert`: records each ONNX path and answers a net that moves nowhere."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+
+    def __call__(self, path: str) -> "_Converter":
+        self.paths.append(path)
+        return self
+
+    def to(self, device: str) -> "_Converter":
+        return self
+
+    def eval(self) -> "_Converter":
+        return self
+
+
+def _refuse_network(*args, **kwargs):
+    raise OSError("the test has no network")
+
+
+@pytest.fixture
+def hub_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    cache = tmp_path / "hub"
+    cache.mkdir()
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+    monkeypatch.setattr(socket.socket, "connect", _refuse_network)
+    return cache.resolve()
+
+
+@pytest.fixture
+def converter(monkeypatch: pytest.MonkeyPatch) -> _Converter:
+    convert = _Converter()
+    torch = types.ModuleType("torch")
+    torch.from_numpy = np.asarray
+    torch.inference_mode = nullcontext
+    onnx2torch = types.ModuleType("onnx2torch")
+    onnx2torch.convert = convert
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "onnx2torch", onnx2torch)
+    return convert
+
+
+def _face_cache(cache: Path, present: Sequence[str]) -> Path:
+    storage = cache / f"models--{FACE.source.repo.replace('/', '--')}"
+    snapshot = storage / "snapshots" / REVISION
+    for name in present:
+        path = snapshot / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(name.encode())
+    tree = storage / "trees" / f"{REVISION}.json"
+    tree.parent.mkdir(parents=True)
+    files = {name: {"size": len(name.encode()), "blob_id": "0" * 40}
+             for name in (*FACE.files, *OTHER_REPO_FILES)}
+    tree.write_text(json.dumps({"format_version": 1, "files": files}), encoding="utf-8")
+    return snapshot
+
+
+@pytest.mark.parametrize("present", [
+    pytest.param(FACE.files, id="only-the-catalog-files"),
+    pytest.param((*FACE.files, OTHER_REPO_FILES[0]), id="an-interrupted-whole-download"),
+])
+def test_the_face_model_loads_from_a_cache_that_holds_its_catalog_files(
+    present: Sequence[str], hub_cache: Path, converter: _Converter
+):
+    snapshot = _face_cache(hub_cache, present)
+
+    refusal = None
+    try:
+        FaceModel(FACE.source.repo, "cuda", REVISION)
+    except RuntimeError as error:
+        refusal = str(error)
+
+    assert refusal is None
+    assert converter.paths == [str(snapshot / name) for name in FACE.files]
