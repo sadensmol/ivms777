@@ -69,7 +69,9 @@ model; this file is the per-route detail. Section references point into
 - **`/password/forgot`, `/password/reset`** — **Forgot password** takes a login or an
   email and always says "If an account matches, we sent a code to its email."; **Choose
   a new password** takes the code, the new password and its repeat, then shows the login
-  page with "Your password is changed. Log in with it."
+  page with "Your password is changed. Log in with it." Its **Send the code again** always
+  answers "If an account matches, we sent it a new code. A new code goes at most once a
+  minute."
 - **Nav** — the logged-in login name, an **Account** link and a **Log out** button,
   right of the resource bar. Log out ends the session and shows `/login`. A
   non-administrator also sees its tokens left ("100 tokens"); the administrator sees an

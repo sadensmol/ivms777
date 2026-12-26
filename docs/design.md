@@ -300,7 +300,8 @@ costly model actions spend.
   code goes to the address it gives, and the right code saves it and opens the session.
   A code works for **10 minutes** and **5 tries**: a wrong or an expired code gets one and
   the same "The code is wrong or has expired." (401), and the 5th wrong try ends the
-  attempt and sends the person back to `/login`. **Send the code again** sends a new
+  attempt and sends the person back to `/login`. Each check takes its try in one
+  statement, so checks sent at the same time never get more than 5. **Send the code again** sends a new
   code (the old one stops working) at most once per 60 seconds, and at most **10 code
   emails** go to one account, or to one address from any account, in 24 hours; the count
   covers every attempt, so starting a new one resets nothing. An attempt lives at most
@@ -310,12 +311,21 @@ costly model actions spend.
   database keeps only the cookie token's SHA-256 and the code as an HMAC keyed by that
   token (`account_codes`, §6), so a copy of the database checks no code. A code opens
   one session. Sessions opened before the email existed stay valid until they end.
+  **A changed password or email ends every open attempt of the account** (login, email
+  change, restore) in the same write, and a code counts only while it went to the
+  account's email as it is now; "Add your email" refuses an account that has an email
+  by then.
 - **Forgot password?** on the login page takes a login or an email and always answers
   the same ("If an account matches, we sent a code to its email."), so it tells nobody
   which accounts exist. An account with a confirmed email gets a code; the code with a
   new password and its repeat sets the password, ends **every** session of the account
   and shows the login page with "Your password is changed. Log in with it.", where the
-  password and a new code are needed.
+  password and a new code are needed. The reset page answers alike for an account and
+  for none: a wrong, ended or unknown code is the same 401, and **Send the code again**
+  always says "If an account matches, we sent it a new code. A new code goes at most once
+  a minute."; a wait, the daily limit or a failed send is only logged. A restore needs no
+  password, so at most **3** of an account's 10 daily code emails are restores: nobody can
+  use up its login codes by asking for restores.
 - **The Account page** (`/account`, the login name in the nav) changes the password —
   the current one, the new one and its repeat; the account's other sessions end, this one
   stays — and the email: the current password and the new address, which becomes the

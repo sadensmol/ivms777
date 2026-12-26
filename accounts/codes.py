@@ -25,6 +25,9 @@ CODE_MINUTES = 10
 MAX_TRIES = 5
 RESEND_SECONDS = 60
 MAX_SENDS_PER_DAY = 10
+# Of those, the restores: a restore needs no password, so it may use up only a part of the
+# day's code emails and never block the account's logins.
+MAX_RESET_SENDS_PER_DAY = 3
 CHALLENGE_MINUTES = 30
 _LIFETIME = timedelta(minutes=CHALLENGE_MINUTES)
 # A send in the last 24 hours belongs to a challenge started at most this long ago.
@@ -101,16 +104,28 @@ def new_code() -> str:
     return f"{secrets.randbelow(10**CODE_DIGITS):0{CODE_DIGITS}d}"
 
 
-def sends_today(conn: sqlite3.Connection, account_id: int | None, email: str = "") -> int:
-    """The code emails of the last 24 hours that went to the account, or to `email` from
-    any account. It errs on the safe side: a challenge started just over a day ago counts
-    all its sends."""
+def sends_today(conn: sqlite3.Connection, account_id: int | None, email: str = "",
+                purpose: CodePurpose | None = None) -> int:
+    """The code emails of the last 24 hours (of `purpose`, or of every purpose) that went
+    to the account, or to `email` from any account. It errs on the safe side: a challenge
+    started just over a day ago counts all its sends."""
     row = conn.execute(
         "SELECT COALESCE(SUM(sends), 0) FROM account_codes WHERE created_at > ?"
-        " AND (account_id = ? OR (? <> '' AND lower(email) = lower(?)))",
-        (_stamp(_now() - _COUNTED), account_id, email, email),
+        " AND (account_id = ? OR (? <> '' AND lower(email) = lower(?)))"
+        " AND (? IS NULL OR purpose = ?)",
+        (_stamp(_now() - _COUNTED), account_id, email, email,
+         purpose and purpose.value, purpose and purpose.value),
     ).fetchone()
     return int(row[0])
+
+
+def may_send(conn: sqlite3.Connection, account_id: int | None, email: str,
+             purpose: CodePurpose) -> bool:
+    """Whether one more code email of `purpose` stays within the day's limits."""
+    if sends_today(conn, account_id, email) >= MAX_SENDS_PER_DAY:
+        return False
+    return purpose is not CodePurpose.RESET or sends_today(
+        conn, account_id, email, CodePurpose.RESET) < MAX_RESET_SENDS_PER_DAY
 
 
 def start(conn: sqlite3.Connection, params: ChallengeParams) -> Challenge:
@@ -188,26 +203,40 @@ def discard(conn: sqlite3.Connection, token: str) -> None:
 
 
 def check(conn: sqlite3.Connection, token: str, code: str) -> CodeCheck:
-    """Check `code` against the challenge. The 5th wrong code ends it; an expired code
-    is wrong, like any other, until then."""
+    """Check `code` against the challenge. Every check first takes one of its 5 tries in
+    one statement, so checks sent at the same time never get more; with none left the
+    challenge ends. An expired code is wrong, like any other."""
     pending = find(conn, token)
     if pending is None:
         return CodeCheck(result=CheckResult.ENDED)
-    row = conn.execute("SELECT code_hash FROM account_codes WHERE id = ?",
-                       (pending.id,)).fetchone()
-    stored = row["code_hash"] if row else ""
+    row = conn.execute(
+        "UPDATE account_codes SET tries = tries + 1"
+        " WHERE id = ? AND ended_at IS NULL AND tries < ? RETURNING tries, code_hash",
+        (pending.id, MAX_TRIES),
+    ).fetchone()
+    if row is None:
+        end(conn, pending.id)
+        return CodeCheck(result=CheckResult.ENDED)
     given = code.strip()
-    right = bool(stored) and hmac.compare_digest(stored, _code_hash(token, given))
+    right = bool(row["code_hash"]) and hmac.compare_digest(
+        row["code_hash"], _code_hash(token, given))
     if right and not pending.is_expired(_now()):
         # Ending the row and accepting the code are one step, so a code opens one session.
         if not end(conn, pending.id):
             return CodeCheck(result=CheckResult.ENDED)
         return CodeCheck(result=CheckResult.ACCEPTED, pending=pending)
-    conn.execute("UPDATE account_codes SET tries = tries + 1 WHERE id = ?", (pending.id,))
-    if pending.tries + 1 >= MAX_TRIES:
+    if row["tries"] >= MAX_TRIES:
         end(conn, pending.id)
         return CodeCheck(result=CheckResult.ENDED)
     return CodeCheck(result=CheckResult.WRONG, pending=pending)
+
+
+def end_all(conn: sqlite3.Connection, account_id: int) -> None:
+    """End every open challenge of the account: a code asked for under its old password
+    or email opens nothing after a change."""
+    conn.execute(
+        "UPDATE account_codes SET ended_at = ? WHERE account_id = ? AND ended_at IS NULL",
+        (_stamp(_now()), account_id))
 
 
 def end(conn: sqlite3.Connection, pending_id: int) -> bool:

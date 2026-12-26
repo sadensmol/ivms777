@@ -63,6 +63,8 @@ PASSWORD_CHANGED = UserMessage("Your password is changed. Log in with it.")
 TOO_SOON = UserMessage("Wait a minute before you ask for another code.")
 TOO_MANY = UserMessage("You asked for too many codes today. Try again tomorrow.")
 CODE_SENT = UserMessage("We sent a new code.")
+RESET_RESENT = UserMessage(
+    "If an account matches, we sent it a new code. A new code goes at most once a minute.")
 NOT_SET_UP = UserMessage(EMAIL_NOT_SET_UP)
 _CHALLENGE_SECONDS = codes.CHALLENGE_MINUTES * 60
 _DONE_NOTICES = {
@@ -71,6 +73,26 @@ _DONE_NOTICES = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+class Resent(Enum):
+    """What asking for a new code did."""
+
+    SENT = "sent"
+    TOO_SOON = "asked again within a minute"
+    TOO_MANY = "too many code emails today"
+    NOT_SET_UP = "account email is not set up"
+    NOT_SENT = "the email was not sent"
+    ENDED = "the challenge ended"
+
+
+_RESENT_ANSWERS = {
+    Resent.SENT: (200, CODE_SENT),
+    Resent.TOO_SOON: (429, TOO_SOON),
+    Resent.TOO_MANY: (429, TOO_MANY),
+    Resent.NOT_SET_UP: (503, NOT_SET_UP),
+    Resent.NOT_SENT: (503, NOT_SENT),
+}
 
 
 class CodeMail(Enum):
@@ -196,11 +218,27 @@ def register(
         account = current_account()
         return account is not None and account.id == pending.account_id
 
+    def _still_current(pending: PendingCode) -> bool:
+        """A login or a restore whose code went to the account's email as it is now: an
+        account's code is never good once its email has changed (an account that has no
+        email yet confirms the address of its first login)."""
+        if pending.purpose is CodePurpose.EMAIL:
+            return True
+        account = account_by_id(context().conn, pending.account_id)
+        if account is None:
+            return False
+        if account.email is None:
+            return pending.purpose is CodePurpose.LOGIN
+        return account.email.lower() == pending.email.lower()
+
     def _code_step(request: Request) -> tuple[str, PendingCode | None]:
         """The open login or email-change challenge that has a code, else None."""
         token, pending = _challenge(request)
         if pending is None or pending.purpose is CodePurpose.RESET or not pending.email \
                 or not _owns(pending):
+            return token, None
+        if not _still_current(pending):
+            codes.end(context().conn, pending.id)
             return token, None
         return token, pending
 
@@ -224,16 +262,15 @@ def register(
             return None
         return _with_challenge(_to(step), challenge.token)
 
-    def _resend(request: Request, token: str, pending: PendingCode, template: str,
-                **values: object) -> Response:
+    def _send_again(token: str, pending: PendingCode) -> Resent:
+        """Send the challenge a new code, within the resend wait and the day's limits."""
         conn = context().conn
-        now = datetime.now(UTC)
-        if not pending.may_resend(now):
-            return _page(request, template, status=429, error=_said(TOO_SOON), **values)
-        if codes.sends_today(conn, pending.account_id, pending.email) >= codes.MAX_SENDS_PER_DAY:
-            return _page(request, template, status=429, error=_said(TOO_MANY), **values)
+        if not pending.may_resend(datetime.now(UTC)):
+            return Resent.TOO_SOON
+        if not codes.may_send(conn, pending.account_id, pending.email, pending.purpose):
+            return Resent.TOO_MANY
         if context().mailer is None:
-            return _page(request, template, status=503, error=_said(NOT_SET_UP), **values)
+            return Resent.NOT_SET_UP
         code = codes.new_code()
         kind = {CodePurpose.LOGIN: CodeMail.LOGIN, CodePurpose.EMAIL: CodeMail.CONFIRM,
                 CodePurpose.RESET: CodeMail.RESET}[pending.purpose]
@@ -242,10 +279,10 @@ def register(
             kind = CodeMail.CONFIRM
         language = get_ui_language(conn, pending.account_id)
         if not _send(pending.account_id, kind, pending.email, code, language):
-            return _page(request, template, status=503, error=_said(NOT_SENT), **values)
+            return Resent.NOT_SENT
         if not codes.renew(conn, token, pending.email, code):
-            return _back_to_login()
-        return _page(request, template, notice=_said(CODE_SENT), **values)
+            return Resent.ENDED
+        return Resent.SENT
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "", changed: str = "") -> HTMLResponse:
@@ -276,7 +313,7 @@ def register(
             challenge = codes.start(conn, ChallengeParams(
                 account_id=account.id, purpose=CodePurpose.LOGIN, email="", next_path=target))
             return _with_challenge(_to("/login/email"), challenge.token)
-        if codes.sends_today(conn, account.id, account.email) >= codes.MAX_SENDS_PER_DAY:
+        if not codes.may_send(conn, account.id, account.email, CodePurpose.LOGIN):
             return _public_form(request, "login.html", status=429, login=name, next=target,
                                 error=_said(TOO_MANY))
         sent = _first_code(ChallengeParams(
@@ -317,7 +354,7 @@ def register(
         if email_taken(conn, address):
             return _public_form(request, "signup.html", status=400,
                                 error=_said(EMAIL_TAKEN), **typed)
-        if codes.sends_today(conn, None, address) >= codes.MAX_SENDS_PER_DAY:
+        if not codes.may_send(conn, None, address, CodePurpose.LOGIN):
             return _public_form(request, "signup.html", status=429,
                                 error=_said(TOO_MANY), **typed)
         try:
@@ -334,17 +371,29 @@ def register(
                                 error=_said(NOT_SENT))
         return sent
 
+    def _first_email_step(request: Request) -> tuple[str, PendingCode | None]:
+        """The open login challenge of an account that still has no email, else None
+        (and a challenge of an account that has one by now ends)."""
+        token, pending = _challenge(request)
+        if pending is None or pending.purpose is not CodePurpose.LOGIN or pending.email:
+            return token, None
+        account = account_by_id(context().conn, pending.account_id)
+        if account is None or account.email is not None:
+            codes.end(context().conn, pending.id)
+            return token, None
+        return token, pending
+
     @app.get("/login/email", response_class=HTMLResponse)
     def login_email_page(request: Request) -> Response:
-        _, pending = _challenge(request)
-        if pending is None or pending.purpose is not CodePurpose.LOGIN or pending.email:
+        _, pending = _first_email_step(request)
+        if pending is None:
             return _back_to_login()
         return _page(request, "login_email.html")
 
     @app.post("/login/email")
     def login_email(request: Request, email: str = Form(default="")) -> Response:
-        token, pending = _challenge(request)
-        if pending is None or pending.purpose is not CodePurpose.LOGIN or pending.email:
+        token, pending = _first_email_step(request)
+        if pending is None:
             return _back_to_login()
         conn = context().conn
         if context().mailer is None:
@@ -358,7 +407,7 @@ def register(
         if email_taken(conn, address, other_than=pending.account_id):
             return _page(request, "login_email.html", status=400, email=address,
                          error=_said(EMAIL_TAKEN))
-        if codes.sends_today(conn, pending.account_id, address) >= codes.MAX_SENDS_PER_DAY:
+        if not codes.may_send(conn, pending.account_id, address, CodePurpose.LOGIN):
             return _page(request, "login_email.html", status=429, email=address,
                          error=_said(TOO_MANY))
         code = codes.new_code()
@@ -411,9 +460,12 @@ def register(
         token, pending = _code_step(request)
         if pending is None:
             return _back_to_login()
-        return _resend(request, token, pending, "login_code.html",
-                       address=masked(pending.email), minutes=codes.CODE_MINUTES,
-                       for_email=pending.purpose is CodePurpose.EMAIL)
+        resent = _send_again(token, pending)
+        if resent is Resent.ENDED:
+            return _back_to_login()
+        status, message = _RESENT_ANSWERS[resent]
+        said = {"notice" if resent is Resent.SENT else "error": _said(message)}
+        return _code_page(request, pending, status=status, **said)
 
     @app.get("/password/forgot", response_class=HTMLResponse)
     def password_forgot_page(request: Request) -> HTMLResponse:
@@ -433,17 +485,28 @@ def register(
                                 error=_said(NOT_A_ROBOT))
         conn = context().conn
         account = account_by_name(conn, name) if name else None
-        if account is None or account.email is None \
-                or codes.sends_today(conn, account.id, account.email) >= codes.MAX_SENDS_PER_DAY:
-            # A token that matches no row: the next page cannot tell this case apart.
-            return _with_challenge(_to("/password/reset"), secrets.token_urlsafe(32))
+        # A token that matches no row: the next page cannot tell these cases apart.
+        nothing_sent = _with_challenge(_to("/password/reset"), secrets.token_urlsafe(32))
+        if account is None or account.email is None:
+            return nothing_sent
+        if not codes.may_send(conn, account.id, account.email, CodePurpose.RESET):
+            logger.info("account %s: no restore code was sent: too many today", account.id)
+            return nothing_sent
         sent = _first_code(ChallengeParams(
             account_id=account.id, purpose=CodePurpose.RESET, email=account.email),
             CodeMail.RESET, get_ui_language(conn, account.id), "/password/reset")
-        if sent is None:
-            return _public_form(request, "password_forgot.html", status=503, login=name,
-                                error=_said(NOT_SENT))
-        return sent
+        return sent if sent is not None else nothing_sent
+
+    def _reset_step(request: Request) -> tuple[str, PendingCode | None]:
+        """The open restore of the browser whose code went to the account's email as it
+        is now, else None (a restore that outlived an email change ends)."""
+        token, pending = _challenge(request)
+        if pending is None or pending.purpose is not CodePurpose.RESET:
+            return token, None
+        if not _still_current(pending):
+            codes.end(context().conn, pending.id)
+            return token, None
+        return token, pending
 
     @app.get("/password/reset", response_class=HTMLResponse)
     def password_reset_page(request: Request) -> Response:
@@ -463,15 +526,14 @@ def register(
         except SignupRefused as refused:
             return _page(request, "password_reset.html", status=400, intro=_said(SAME_ANSWER),
                          error=_said(refused))
-        token, pending = _challenge(request)
-        if pending is None or pending.purpose is not CodePurpose.RESET:
+        token, pending = _reset_step(request)
+        if pending is None:
             return _page(request, "password_reset.html", status=401, intro=_said(SAME_ANSWER),
                          error=_said(WRONG_CODE))
         conn = context().conn
         checked = codes.check(conn, token, code)
-        if checked.result is CheckResult.ENDED:
-            return _without_challenge(_to("/password/forgot"))
-        if checked.result is CheckResult.WRONG:
+        if checked.result is not CheckResult.ACCEPTED:
+            # An ended restore answers like a wrong code, and like a restore of no account.
             return _page(request, "password_reset.html", status=401, intro=_said(SAME_ANSWER),
                          error=_said(WRONG_CODE))
         set_password(conn, pending.account_id, password)
@@ -482,13 +544,17 @@ def register(
 
     @app.post("/password/reset/resend")
     def password_reset_resend(request: Request) -> Response:
-        token, pending = _challenge(request)
+        token, pending = _reset_step(request)
         if not token:
             return _to("/password/forgot")
-        if pending is None or pending.purpose is not CodePurpose.RESET:
-            return _page(request, "password_reset.html", intro=_said(SAME_ANSWER),
-                         notice=_said(CODE_SENT))
-        return _resend(request, token, pending, "password_reset.html", intro=_said(SAME_ANSWER))
+        if pending is not None:
+            resent = _send_again(token, pending)
+            if resent is not Resent.SENT:
+                logger.info("account %s: no new restore code was sent: %s",
+                            pending.account_id, resent.value)
+        # One answer whatever happened, so the page tells no account from none.
+        return _page(request, "password_reset.html", intro=_said(SAME_ANSWER),
+                     notice=_said(RESET_RESENT))
 
     def _account_or_404() -> Account:
         if not context().settings.require_login:
@@ -557,7 +623,7 @@ def register(
                                  error=_said(refused))
         if email_taken(conn, address, other_than=account.id):
             return _account_page(request, account, status=400, error=_said(EMAIL_TAKEN))
-        if codes.sends_today(conn, account.id, address) >= codes.MAX_SENDS_PER_DAY:
+        if not codes.may_send(conn, account.id, address, CodePurpose.EMAIL):
             return _account_page(request, account, status=429, error=_said(TOO_MANY))
         sent = _first_code(ChallengeParams(
             account_id=account.id, purpose=CodePurpose.EMAIL, email=address,

@@ -572,7 +572,8 @@ CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
 -- and the 6-digit code only as an HMAC keyed by that token, so a copy of the database
 -- checks no code. A code: 10 minutes, 5 tries. A challenge: 30 minutes from created_at at
 -- most, whatever is resent. A row stays a day and 30 minutes for the limit of 10 code
--- emails per account, or per address, in 24 hours.
+-- emails per account, or per address, in 24 hours (at most 3 of them restores). A
+-- changed password or email ends every open row of the account.
 account_codes (
   id             INTEGER PRIMARY KEY,
   account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

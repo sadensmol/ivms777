@@ -1141,5 +1141,6 @@
  "Your code to set a new ivms777 password is {code}. It works for {minutes} minutes. If you did not ask for it, ignore this email: your password stays as it is.": "Ваш код для нового пароля ivms777: {code}. Он действует {minutes} минут. Если вы его не запрашивали, не обращайте внимания на это письмо: пароль останется прежним.",
  "The current password is wrong.": "Текущий пароль неверный.",
  "The password is wrong.": "Пароль неверный.",
- "Account email is not set up. The administrator must set the Cloudflare email settings.": "Почта учётных записей не настроена. Администратор должен задать настройки почты Cloudflare."
+ "Account email is not set up. The administrator must set the Cloudflare email settings.": "Почта учётных записей не настроена. Администратор должен задать настройки почты Cloudflare.",
+ "If an account matches, we sent it a new code. A new code goes at most once a minute.": "Если такая учётная запись есть, мы отправили ей новый код. Новый код уходит не чаще раза в минуту."
 }

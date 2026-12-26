@@ -10,9 +10,12 @@ import hmac
 import re
 import secrets
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from accounts import codes
 from accounts.passwords import DUMMY_HASH, hash_password, password_matches
 from i18n import UserMessage
 
@@ -147,15 +150,33 @@ def password_is(conn: sqlite3.Connection, account_id: int, password: str) -> boo
     return password_matches(password, row["password_hash"])
 
 
+@contextmanager
+def _write(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
 def set_password(conn: sqlite3.Connection, account_id: int, password: str) -> None:
-    conn.execute("UPDATE accounts SET password_hash = ? WHERE id = ?",
-                 (hash_password(password), account_id))
+    """Set the password; every open code challenge of the account ends with it."""
+    password_hash = hash_password(password)
+    with _write(conn):
+        codes.end_all(conn, account_id)
+        conn.execute("UPDATE accounts SET password_hash = ? WHERE id = ?",
+                     (password_hash, account_id))
 
 
 def set_email(conn: sqlite3.Connection, account_id: int, email: str) -> bool:
-    """Make `email` the account's confirmed email; False when another account has it."""
+    """Make `email` the account's confirmed email, and end every open code challenge of
+    the account; False (and nothing changed) when another account has the email."""
     try:
-        conn.execute("UPDATE accounts SET email = ? WHERE id = ?", (email, account_id))
+        with _write(conn):
+            codes.end_all(conn, account_id)
+            conn.execute("UPDATE accounts SET email = ? WHERE id = ?", (email, account_id))
     except sqlite3.IntegrityError:
         return False
     return True
