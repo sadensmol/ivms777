@@ -21,10 +21,17 @@ Two shapes:
 
 "Downloaded" is always a **path/cache probe**, never a flag — a manually placed
 GGUF counts, and the state survives a service restart with no bookkeeping.
+
+A loader child never downloads (§8.1): `ensure` runs before every child starts. The
+Hub cache probe trusts a half download (the snapshot folder and its small files exist
+before the weights finish), so the first `ensure` of a Hub model in a service run
+fetches the full snapshot in the background, with no time limit, and only a finished
+fetch lets the child start.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -32,6 +39,10 @@ from pathlib import Path
 from models.catalog import GgufSource, HfSource, ModelEntry, UrlSource
 
 Progress = Callable[[int, int], None]
+
+log = logging.getLogger(__name__)
+
+_GB = 1024**3
 
 
 class WeightsNotReady(RuntimeError):
@@ -196,8 +207,11 @@ class Downloads:
         self._hf_bytes = hf_bytes
         self._spawn = spawn
         self._lock = threading.Lock()
+        self._ended = threading.Condition(self._lock)
         # source id -> {"bytes", "total", "error", "running"}
         self._state: dict[str, dict] = {}
+        # Source ids whose files a fetch or a probe proved complete in this service run.
+        self._verified: set[str] = set()
 
     # --- identity ------------------------------------------------------------
     @staticmethod
@@ -287,8 +301,47 @@ class Downloads:
     # --- fetching ------------------------------------------------------------
     def ensure(self, entry: ModelEntry, *, wait_s: float = 10.0) -> None:
         """Return when the entry's weights are complete on disk; otherwise download them
-        in the background and raise `WeightsNotReady` with the progress or the reason."""
-        return
+        in the background and raise `WeightsNotReady` with the progress or the reason.
+
+        Waits up to `wait_s` only for a fetch this call started: a complete cache checks
+        in about a second, and the caller holds the GPU slot while it waits."""
+        source_id = self._source_id(entry)  # TypeError on an unknown source
+        with self._lock:
+            if source_id in self._verified:
+                return
+        if not isinstance(entry.source, HfSource) and self.is_present(entry):
+            with self._lock:
+                self._verified.add(source_id)
+            return
+        with self._lock:
+            started = not self._state.get(source_id, {}).get("running")
+            if started:
+                self._state[source_id] = {"bytes": 0, "total": 0, "error": None, "running": True}
+        if started:
+            log.info("download for a load started: %s %s (%s)", entry.slot, entry.key, source_id)
+            self._spawn(lambda: self._run(entry, source_id))
+            with self._ended:
+                self._ended.wait_for(
+                    lambda: not self._state[source_id]["running"], timeout=wait_s
+                )
+        with self._lock:
+            if source_id in self._verified:
+                return
+            state = dict(self._state[source_id])
+        if state["running"]:
+            total = state.get("total") or entry.size_mb * 1024 * 1024
+            raise WeightsNotReady(
+                f"{entry.display} is downloading ({state.get('bytes', 0) / _GB:.1f} of "
+                f"{total / _GB:.1f} GB); it loads when the download ends"
+            )
+        # An offline board cannot check the snapshot; the files it already has still load.
+        if self.is_present(entry):
+            with self._lock:
+                self._verified.add(source_id)
+            return
+        raise WeightsNotReady(
+            f"{entry.display} could not download: {state['error']}; the next request tries again"
+        )
 
     def start(self, entry: ModelEntry) -> None:
         """Idempotent: already on disk, or already in flight, is a no-op."""
@@ -327,7 +380,12 @@ class Downloads:
             error = None
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI, not swallowed
             error = f"{type(exc).__name__}: {exc}"
-        with self._lock:
+        log.info("download ended: %s %s (%s): %s", entry.slot, entry.key, source_id,
+                 error or "complete")
+        with self._ended:
             state = self._state.setdefault(source_id, {})
             state["running"] = False
             state["error"] = error
+            if error is None:
+                self._verified.add(source_id)
+            self._ended.notify_all()

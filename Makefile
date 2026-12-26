@@ -258,17 +258,23 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	    && sleep $(UPDATE_NOTICE_S) \
 	    || echo "  notice     : not posted (the running app is older than the notice command)"; \
 	 fi
+	@# The models service alone first: it holds the Hugging Face cache and the GGUF volume,
+	@# and every model downloads before the app and the worker start (§3.1).
+	@IVMS777_CAPTION_MODEL="$(JETSON_CAPTION_MODEL)" \
+	 IVMS777_PLANNER_MODEL="$(JETSON_PLANNER_MODEL)" \
+	 IVMS777_VERSION="$(JETSON_VERSION)" \
+	 docker compose $(JETSON_COMPOSE) up -d models
+	@echo "  waiting for the models service (first build compiles cu132 llama.cpp — slow once, then cached)…"
+	@for i in $$(seq 1 120); do \
+	  docker compose $(JETSON_COMPOSE) exec -T models curl -sf http://localhost:9000/models >/dev/null 2>&1 && break; sleep 3; done
+	@echo "  downloads  : every model the jetson uses, the gemma GGUF and projector included (a failed one stops run-jetson)"
+	@docker compose $(JETSON_COMPOSE) exec -T models uv run --no-sync python -m scripts.fetch_models
 	@# A named tunnel when its token is set; otherwise compose's default, a quick tunnel (§11.4).
 	@IVMS777_CAPTION_MODEL="$(JETSON_CAPTION_MODEL)" \
 	 IVMS777_PLANNER_MODEL="$(JETSON_PLANNER_MODEL)" \
 	 IVMS777_VERSION="$(JETSON_VERSION)" \
 	 CLOUDFLARED_COMMAND="$$( [ -n "$$CLOUDFLARED_TUNNEL_TOKEN" ] && echo 'tunnel --no-autoupdate --metrics 0.0.0.0:20250 run' )" \
 	 docker compose $(JETSON_COMPOSE) up -d
-	@echo "  waiting for the models service (first build compiles cu132 llama.cpp — slow once, then cached)…"
-	@for i in $$(seq 1 120); do \
-	  docker compose $(JETSON_COMPOSE) exec -T models curl -sf http://localhost:9000/models >/dev/null 2>&1 && break; sleep 3; done
-	@echo "  downloads  : the voice models and Whisper at their pinned commits (a failed one stops run-jetson)"
-	@docker compose $(JETSON_COMPOSE) exec -T models uv run --no-sync python -m scripts.fetch_models --only voice,asr
 	@echo "  note       : gemma loads ON DEMAND (first chat/caption, or POST /models/gemma/ensure) and idle-unloads after IVMS777_LLM_IDLE_TTL_S (plan 18)."
 	@gpu=$$(docker compose $(JETSON_COMPOSE) exec -T models uv run --no-sync python -c "import torch,numpy;print(torch.cuda.is_available(),numpy.__version__)" 2>/dev/null || true); \
 	 echo "  preflight   : cuda numpy = $${gpu:-<models not ready>}"; \

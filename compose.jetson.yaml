@@ -59,7 +59,7 @@ services:
     volumes:
       - ivms777-data:/data
       - llamacpp:/llamacpp             # prebuilt sm_87 llama-server binary + ggml libs (reused, no recompile)
-      - llama-models:/data/models       # gemma GGUF + mmproj (already populated on the board)
+      - llama-models:/data/models       # gemma GGUF + mmproj (make run-jetson downloads them)
     ports:
       - "8080:8080"   # llama-server, exposed for debugging
 
@@ -69,5 +69,5 @@ volumes:
   # recompiled by the models image. `external` = use as-is, never recreate.
   llamacpp:
     external: true
-  # gemma GGUF + mmproj (already populated on the board; a fresh board fetches once).
+  # gemma GGUF + mmproj (make run-jetson downloads them once, before the app starts).
   llama-models:

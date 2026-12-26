@@ -13,6 +13,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Protocol
 
 import httpx
@@ -85,10 +86,12 @@ class SubprocessLlm:
                 # so it does not linger as a <defunct> zombie before we respawn.
                 self._proc.wait()
                 self._proc = None
+        command = self.command_for(vision=vision)
+        _require_model_files(command)
         # scoped env so llama-server's CUDA libs never clash with torch's in-process
         run_env = {**os.environ, **(self._env or {})}
         self._vision = vision
-        self._proc = subprocess.Popen(self.command_for(vision=vision), env=run_env)
+        self._proc = subprocess.Popen(command, env=run_env)
         deadline = time.monotonic() + self._timeout
         while time.monotonic() < deadline:
             if self._probe(self._health):
@@ -114,6 +117,20 @@ class SubprocessLlm:
 
     def is_loaded(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
+
+
+def _require_model_files(command: list[str]) -> None:
+    """A missing GGUF or projector makes llama-server exit with only `rc=1`, so the
+    files are checked first and the error names the missing one."""
+    for flag in ("-m", "--mmproj"):
+        if flag not in command:
+            continue
+        path = Path(command[command.index(flag) + 1])
+        if not path.is_file():
+            raise RuntimeError(
+                f"{path.name} is not on disk in {path.parent}: run make run-jetson, "
+                "which downloads it"
+            )
 
 
 class RemoteLlm:

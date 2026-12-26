@@ -36,6 +36,11 @@ serves links while the main app, the worker and the models service are all down.
 - The anemica address, its API key and the R2 read token are secrets: they live only in the models service environment, never in the repo, a log, an API reply or a stored error.
 - A film job on a rented GPU costs money: every way out of a video job (Cancel, failure, an app restart) cancels the anemica job.
 
+## Model downloads (TECH-208)
+
+- `make run-jetson` pre-fetches every model the jetson profile uses, including the gemma GGUF and projector and the face model, before it reports "up"; a failed download fails the target.
+- A model download never runs inside a loader's readiness timeout: a load whose weights are not on disk waits for the download or fails with a clear message, and it never restarts the download from zero in a loop.
+
 ## Uploaded media (TECH-62)
 
 - Uploaded-video indexing uses the existing models gateway and memory budget; app, worker and player never load indexing models.

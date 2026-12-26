@@ -235,14 +235,22 @@ C toolchain to the image: its arm64 build succeeds without one (the desk gates i
 `docs/models.md`). It also ships the downloader
 (`scripts/__init__.py`, `scripts/fetch_models.py`).
 
-**`make run-jetson` downloads the voice models and Whisper.** Their children load
-pinned weights from disk only, and only the `models` container holds the Hugging Face
-cache. So once the models service answers `GET /models`, `make run-jetson` runs
-`scripts/fetch_models.py --only voice,asr` inside the `models` container: every `voice`
-entry the jetson offers (Kokoro, Silero and both voice-copy entries) and Whisper, each
-pinned entry at its Hub commit. A failed download stops `make run-jetson` with each
-failed model and its reason, as `make up` does. `make run-jetson` pre-fetches nothing
-else (`docs/models.md` "Model download").
+**`make run-jetson` downloads every model the jetson uses before it starts the app.**
+It starts the `models` service alone, waits until it answers `GET /models`, and runs
+`scripts/fetch_models.py` inside the `models` container, the only one with the Hugging
+Face cache and the `llama-models` volume (`/data/models`). The list is the whole jetson
+profile: SigLIP, the caption-text embedder, every `voice` entry the jetson offers
+(Kokoro, Silero and both voice-copy entries), the music model, Whisper and the face model
+`immich-app/buffalo_l`, each pinned entry at its Hub commit, and the selected caption and
+planner GGUF files (by default `gemma-4-E2B-it-Q4_K_M.gguf` and
+`mmproj-gemma-4-E2B-it-Q8_0.gguf`), each file once, into `/data/models` where the spawned
+llama-server reads them. The downloader has no subset option. A failed download stops
+`make run-jetson` with each failed model and its reason, as `make up` does, and the app,
+the worker, the player and the tunnel then do not start (on an update the old containers
+keep running). Only after every download does the full `up -d` start the rest, so no
+photo job runs against a model that is still downloading (`docs/models.md` "Model
+download"). A caption or chat load whose GGUF or projector is not on disk starts no
+llama-server and fails with the file name and `make run-jetson`.
 
 **The share-link player runs on every profile** (§11.4): on `mac` as two background host
 processes while you test (`make player`: the player and cloudflared; `make player-stop`
@@ -1464,6 +1472,20 @@ HTTP.
   entry — the next op loads it, nothing loads eagerly. `POST /models/download`
   fetches weights in a background thread (HF snapshot / GGUF stream into the same
   cache the entrypoint and `make llama-mac` use), never inside the request.
+  **A load downloads first, in the same manager, never in its child.** Before a torch
+  child starts, the service makes sure the model's files are complete: the first load
+  of a Hub model in a service run fetches its full snapshot in a background thread with
+  no time limit (the cache probe alone trusts a half download), and waits up to 10 s
+  for it. Files present: the load goes on in the same request. Still running: the
+  request fails at once with `WeightsNotReady` — "<model> is downloading (2.6 of 4.3 GB);
+  it loads when the download ends" — and later requests join the same download, which
+  is never stopped or restarted; the catalog shows it as downloading. A failed download
+  answers "<model> could not download: <reason>; the next request tries again", unless
+  the files are already on disk (an offline board), which then load. `/embed/image`,
+  `/embed/text`, `/tag`, `/embed/spec`, `/text/embed` and `/faces/detect` answer it
+  with **503** and that message, so the worker keeps those photo jobs pending with no
+  attempt counted; voice, music, transcribe and voice-embed keep their readable 500,
+  because the film code reads a 503 there as "turned off".
 - `GET /resources` — **only what the service alone knows**: which models are
   resident, and the current in-flight op. It reports **no machine metrics**.
   RAM/CPU/GPU-load/temperature are host-wide numbers that any process can read
@@ -2358,7 +2380,13 @@ So SigLIP and nomic each run in a **`TorchWorker` child process**
 `start()` and its `free` is `terminate()`, and `alive` is the child's liveness. The
 `models` parent therefore **never imports torch** and never holds a CUDA context;
 `app`/`worker` are unchanged thin HTTP clients, and no model is loaded twice — this is
-the one-model-process rule, applied the same way gemma already was. Rejected, with
+the one-model-process rule, applied the same way gemma already was. **A child starts
+only on complete files.** `start()` waits up to 300 s for the child to be ready and then
+kills it; a child that downloaded its own weights (4.3 GB for SigLIP) met that limit,
+was killed and started the download again from zero, forever. So the registry's `load`
+first asks the download manager (§5.1) and starts the child only when the files are
+complete; a model that is still downloading fails the request with "is downloading",
+and no child starts. Rejected, with
 measurements: SigLIP on the **CPU** (residue drops to ~0.7 GB) costs **54×** throughput
 (9.64 img/s GPU → 0.18 img/s CPU); `--parallel 1` on llama-server saves ~20 MB; `-ub
 256` breaks vision outright (`n_ubatch >= n_tokens` is required by the non-causal image
