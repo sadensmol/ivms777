@@ -2137,8 +2137,12 @@ def create_app(settings: Settings) -> FastAPI:
 
     # --- generated videos (design §11.2, §13) -----------------------------------
     @app.post("/feed/{key}/video")
-    def feed_video(key: str, lang: str = Form(default="")) -> RedirectResponse:
-        """Make video on a ready film: a job in the one generation slot (§3.2, §11.2)."""
+    def feed_video(request: Request, key: str, lang: str = Form(default=""),
+                   csrf: str | None = Form(default=None)) -> RedirectResponse:
+        """Make video on a ready film: a job in the one generation slot (§3.2, §11.2). An
+        accepted one costs a non-administrator one free token, like a film Prepare."""
+        if is_cross_site(request) or lacks_same_origin_marker(request, csrf):
+            raise HTTPException(status_code=403)
         ctx = context()
         language = _language(lang)
         group_id = _memory_group(key)
@@ -2149,6 +2153,8 @@ def create_app(settings: Settings) -> FastAPI:
                 or presentation.narration_key is None):
             raise HTTPException(status_code=409, detail=UserMessage(
                 "This film is not ready. Prepare it first, then make its video."))
+        if not spend_for(ctx, "video"):
+            raise HTTPException(status_code=402, detail=UserMessage(NO_TOKENS))
         _request_job(key, language, current_owner(), "video")
         return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
 

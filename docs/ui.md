@@ -672,7 +672,9 @@ and Esc/backdrop/× just closes it.
   "interrupted" for an attempt the app restarted under; a link to Generated videos once
   the film has a video. With no video service set up (the models service lacks the
   anemica secrets, design §11.2) the row says so instead, and a direct POST answers 409
-  with that sentence; a film that is not ready answers 409.
+  with that sentence; a film that is not ready answers 409. The form carries the
+  session's `csrf` marker; an accepted Make video costs a non-administrator one free
+  token, and with none left it answers 402 (design §3.2).
 - `/feed/{key}` — the **memory film**: one memory played fullscreen as a directed
   short (design §11.1). Its controls sit in **one header** at the top: an **action
   row** — the language selector, ↓ Download and ❚❚ Pause (ready film only; Pause only while it plays) and the × close — that

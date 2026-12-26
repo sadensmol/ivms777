@@ -50,7 +50,7 @@ serves links while the main app, the worker and the models service are all down.
 ## Administrator and free tokens (TECH-22)
 
 - The first account (id 1) is the only administrator. Only it sees all accounts and grants tokens, on `/admin/accounts`.
-- A non-administrator spends one free token on each chat question and each film Prepare; with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
+- A non-administrator spends one free token on each chat question, each film Prepare and each Make video (TECH-186); with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
 
 ## Map privacy and navigation
 

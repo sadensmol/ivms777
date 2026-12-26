@@ -193,6 +193,7 @@
           {% else %}
             <form method="post" action="/feed/{{ key }}/video">
               <input type="hidden" name="lang" value="{{ language }}">
+              {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
               <button type="submit" class="feed-video-make"
                       title="{{ t("Send every photograph of this film to the video service to animate, join the clips with the voice and the music, and save the video to the library. Takes many minutes; you can close this page.") }}">{{ t("Make video") }}</button>
             </form>

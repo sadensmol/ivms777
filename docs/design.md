@@ -322,22 +322,25 @@ costly model actions spend.
   it spent (`accounts.tokens_granted`, `tokens_spent`, §6). The setting applies to every
   account at once, also to accounts from before tokens. A token buys ONE of these
   actions, and only these: a **chat question** (§10; every question, also one answered
-  straight from the database) and an accepted **film Prepare** (§11.1; a Prepare refused
-  for an unknown memory or a too-long idea costs nothing). The token is spent when the
+  straight from the database), an accepted **film Prepare** (§11.1; a Prepare refused
+  for an unknown memory or a too-long idea costs nothing) and an accepted **Make video**
+  (§11.2; it rents a paid GPU on anemica; a Make video refused because no video service
+  is set up or the film is not ready costs nothing). The token is spent when the
   action is accepted, before any model work, in one database statement, so two actions
   racing for the last token never both get it. A spent token is never refunded, also
   when the action then fails or is cancelled. With no token left, the chat answers "You
   have no free tokens left. Ask the administrator for more." without asking a model and
-  saves no turn, and a Prepare is refused with **402** and the same text: no film starts
-  or waits in line. Another site must not spend a token: the session cookie
+  saves no turn, and a Prepare or a Make video is refused with **402** and the same
+  text: no film or video starts or waits in line, and nothing goes to anemica. Another
+  site must not spend a token: the session cookie
   (SameSite=Lax) rides along on a top-level GET from another site, and on plain HTTP
-  a browser sends no `Sec-Fetch-Site` and, on a GET, no `Origin`. So both charged
-  routes, for every logged-in account, need the session's **same-origin marker**
+  a browser sends no `Sec-Fetch-Site` and, on a GET, no `Origin`. So every charged
+  route, for every logged-in account, need the session's **same-origin marker**
   `csrf`: the HMAC-SHA256 of the session token (the cookie, which another site can
   neither read nor guess) over `ivms777 csrf`, as hex. The page gets it from the
-  server — the chat form's `data-csrf`, a hidden `csrf` field in each Prepare form —
+  server — the chat form's `data-csrf`, a hidden `csrf` field in each Prepare form and the Make video form —
   and sends it as the `csrf` query parameter (`/chat/stream`, an `EventSource` cannot
-  set a header), the `csrf` form field (Prepare) or the `X-CSRF-Token` header. A
+  set a header), the `csrf` form field (Prepare, Make video) or the `X-CSRF-Token` header. A
   missing or wrong marker, or a request a browser marks as cross-site (`Sec-Fetch-Site`
   other than `same-origin` or `none`, or an `Origin` of another host), gets **403**
   before anything is stored, any token spent or any model asked. With login off there
@@ -4157,6 +4160,10 @@ with ffmpeg, and saves the result to the library with no browser involved
   never prunes the audio a video is reading. Pressed while another job runs, it waits;
   pressed while the same account's job runs, that job stops first. Another account's
   job is never cancelled.
+- **It costs a free token.** An accepted Make video spends one free token of a
+  non-administrator, like a film Prepare, before anything goes to anemica (§3.2); with
+  none left it is refused with 402 and starts nothing. The administrator, and the app
+  with login off, spend none. The request carries the session's same-origin marker.
 - **Stages, percentage and Cancel.** "reading the film" → "writing the camera
   directions" → "waiting for a GPU" → "renting a GPU" → "starting the video model" →
   "animating the shots" (the bar moves with every clip anemica saves) → "returning the
