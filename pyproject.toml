@@ -81,6 +81,8 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "ruff>=0.7",
+    # The offline weight lookup is tested with the real library (`tests/test_snapshots.py`).
+    "huggingface-hub>=1.33.0",
 ]
 
 [build-system]

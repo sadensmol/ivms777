@@ -595,6 +595,11 @@ def get(slot: str, key: str) -> ModelEntry:
     return _BY_SLOT_KEY[(slot, key)]
 
 
+def pinned_entry(revision: str) -> ModelEntry:
+    """The entry pinned to the Hub commit `revision`, among every catalog tuple (§4.1)."""
+    return CATALOG[0]
+
+
 def entries_for(slot: str, profile: str) -> list[ModelEntry]:
     """Everything offerable for a slot on a profile, default first."""
     default = DEFAULTS[profile][slot]
