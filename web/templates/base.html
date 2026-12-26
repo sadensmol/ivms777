@@ -33,6 +33,7 @@
           <a href="/admin/accounts">{{ t("Accounts") }}</a>
         {% endif %}
         <span class="nav-account">{{ account_login() }}</span>
+        <a href="/account">{{ t("Account") }}</a>
         {% set tokens = account_tokens() %}
         {% if tokens is not none %}
           <span class="nav-tokens">{{ tn("{count} token", "{count} tokens", tokens) }}</span>

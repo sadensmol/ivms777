@@ -1,4 +1,5 @@
-"""The login gate and the account pages: /login, /signup, /logout (design §3.2).
+"""The login gate, log out and the administrator's accounts page (design §3.2). The
+login and account pages themselves are `web/account_pages.py`.
 
 The gate runs in front of every route. It finds the request's account from the
 session cookie and sets `current_owner()` for the request, so every query of the
@@ -22,24 +23,16 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from accounts.store import (
     MAX_GRANT,
-    MIN_PASSWORD_LENGTH,
-    SESSION_DAYS,
     Account,
-    SignupRefused,
     account_for_session,
-    authenticate,
-    create_account,
     csrf_token,
     end_session,
     grant_tokens,
-    has_accounts,
     list_accounts,
     spend_token,
-    start_session,
     tokens_left,
 )
-from accounts.turnstile import FORM_FIELD as TURNSTILE_FIELD
-from i18n import UserMessage, get_ui_language, translate
+from i18n import UserMessage
 from web.deps import AppContext
 
 SESSION_COOKIE = "ivms777_session"
@@ -222,137 +215,6 @@ def register(
     templates.env.globals["account_is_admin"] = _is_admin
     templates.env.globals["csrf_token"] = current_csrf
     templates.env.globals["account_tokens"] = lambda: nav_tokens(context(), current_account())
-
-    def _language() -> str:
-        return get_ui_language(context().conn, current_owner())
-
-    def _form(request: Request, template: str, *, status: int = 200, **values) -> HTMLResponse:
-        return templates.TemplateResponse(
-            request, template,
-            {"min_password": MIN_PASSWORD_LENGTH, "login": "", "next": "", "error": None,
-             **values},
-            status_code=status,
-        )
-
-    def _logged_in(account: Account, target: str) -> RedirectResponse:
-        token = start_session(context().conn, account.id)
-        response = RedirectResponse(safe_next(target), status_code=303)
-        response.set_cookie(SESSION_COOKIE, token, max_age=SESSION_DAYS * 86_400,
-                            httponly=True, samesite="lax", path="/")
-        return response
-
-    @app.get("/login", response_class=HTMLResponse)
-    def login_page(request: Request, next: str = "") -> HTMLResponse:
-        return _form(request, "login.html", next=safe_next(next))
-
-    @app.post("/login")
-    def login(
-        request: Request,
-        login: str = Form(default=""),
-        password: str = Form(default=""),
-        next: str = Form(default=""),
-        turnstile: str = Form(default="", alias=TURNSTILE_FIELD),
-    ) -> Response:
-        target = next or request.query_params.get("next", "")
-        account = authenticate(context().conn, login.strip(), password)
-        if account is None:
-            refusal = translate(_language(), "The login or the password is wrong.")
-            return _form(request, "login.html", status=401, login=login.strip(),
-                         next=safe_next(target), error=refusal)
-        return _logged_in(account, target)
-
-    @app.get("/signup", response_class=HTMLResponse)
-    def signup_page(request: Request) -> HTMLResponse:
-        return _form(request, "signup.html", first=not has_accounts(context().conn))
-
-    @app.post("/signup")
-    def signup(
-        request: Request,
-        login: str = Form(default=""),
-        password: str = Form(default=""),
-        password_repeat: str = Form(default=""),
-        email: str = Form(default=""),
-        turnstile: str = Form(default="", alias=TURNSTILE_FIELD),
-    ) -> Response:
-        conn = context().conn
-        try:
-            account = create_account(conn, login.strip(), password)
-        except SignupRefused as refused:
-            return _form(request, "signup.html", status=400, login=login.strip(),
-                         first=not has_accounts(conn), error=refused.translated(_language()))
-        return _logged_in(account, "/")
-
-    @app.get("/login/email", response_class=HTMLResponse)
-    def login_email_page(request: Request) -> HTMLResponse:
-        return HTMLResponse("")
-
-    @app.post("/login/email")
-    def login_email(request: Request, email: str = Form(default="")) -> Response:
-        return HTMLResponse("")
-
-    @app.get("/login/code", response_class=HTMLResponse)
-    def login_code_page(request: Request) -> HTMLResponse:
-        return HTMLResponse("")
-
-    @app.post("/login/code")
-    def login_code(request: Request, code: str = Form(default="")) -> Response:
-        return HTMLResponse("")
-
-    @app.post("/login/code/resend")
-    def login_code_resend(request: Request) -> Response:
-        return HTMLResponse("")
-
-    @app.get("/password/forgot", response_class=HTMLResponse)
-    def password_forgot_page(request: Request) -> HTMLResponse:
-        return HTMLResponse("")
-
-    @app.post("/password/forgot")
-    def password_forgot(
-        request: Request,
-        login: str = Form(default=""),
-        turnstile: str = Form(default="", alias=TURNSTILE_FIELD),
-    ) -> Response:
-        return HTMLResponse("")
-
-    @app.get("/password/reset", response_class=HTMLResponse)
-    def password_reset_page(request: Request) -> HTMLResponse:
-        return HTMLResponse("")
-
-    @app.post("/password/reset")
-    def password_reset(
-        request: Request,
-        code: str = Form(default=""),
-        password: str = Form(default=""),
-        password_repeat: str = Form(default=""),
-    ) -> Response:
-        return HTMLResponse("")
-
-    @app.post("/password/reset/resend")
-    def password_reset_resend(request: Request) -> Response:
-        return HTMLResponse("")
-
-    @app.get("/account", response_class=HTMLResponse)
-    def account_page(request: Request) -> HTMLResponse:
-        return HTMLResponse("")
-
-    @app.post("/account/password")
-    def account_password(
-        request: Request,
-        current_password: str = Form(default=""),
-        password: str = Form(default=""),
-        password_repeat: str = Form(default=""),
-        csrf: str = Form(default=""),
-    ) -> Response:
-        return HTMLResponse("")
-
-    @app.post("/account/email")
-    def account_email(
-        request: Request,
-        email: str = Form(default=""),
-        password: str = Form(default=""),
-        csrf: str = Form(default=""),
-    ) -> Response:
-        return HTMLResponse("")
 
     def _require_admin() -> None:
         if not context().settings.require_login:

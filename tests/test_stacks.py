@@ -46,6 +46,7 @@ from ingest.vocab import load_vocab
 from storage.local import LocalStorage
 from tests.factories import NOW, add_face, add_face_group, add_person, add_photo, add_upload
 from tests.pages import Page, has_cyrillic, main, store_language, visible_text
+from tests.sessions import sign_up
 from web.app import VOCAB_PATH, create_app
 from web.deps import build_context
 
@@ -1050,9 +1051,7 @@ RUNNING_STAGE = "Comparing photos"
 def _account(app, login: str) -> TestClient:
     client = TestClient(app)
     assert (
-        client.post(
-            "/signup", data={"login": login, "password": PASSWORD}, follow_redirects=False
-        ).status_code
+        sign_up(client, login, PASSWORD).status_code
         == 303
     )
     return client

@@ -1,0 +1,18 @@
+{% extends "_account_page.html" %}
+{% block heading %}{{ t("Enter the code") }}{% endblock %}
+{% block form %}
+  <p class="account-intro">{{ t("We sent a 6-digit code to {address}. It works for {minutes} minutes.", address=address, minutes=minutes) }}</p>
+  <form class="account-form" method="post" action="/login/code">
+    <label>{{ t("Code") }} <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+           autocomplete="one-time-code" required autofocus></label>
+    <button type="submit">{{ t("Confirm") }}</button>
+  </form>
+  <form class="account-resend" method="post" action="/login/code/resend">
+    <button type="submit">{{ t("Send the code again") }}</button>
+  </form>
+  {% if for_email %}
+    <p class="account-switch"><a href="/account">{{ t("Back to the account") }}</a></p>
+  {% else %}
+    <p class="account-switch"><a href="/login">{{ t("Log in again") }}</a></p>
+  {% endif %}
+{% endblock %}

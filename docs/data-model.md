@@ -551,8 +551,11 @@ accounts (
   password_hash  TEXT NOT NULL,         -- scrypt$N$r$p$salt$key
   created_at     TEXT NOT NULL,
   tokens_granted INTEGER NOT NULL DEFAULT 0,  -- added by the administrator
-  tokens_spent   INTEGER NOT NULL DEFAULT 0   -- one per chat question or film Prepare
+  tokens_spent   INTEGER NOT NULL DEFAULT 0,  -- one per chat question or film Prepare
+  email          TEXT COLLATE NOCASE          -- the confirmed address of the login codes
 );
+-- An email belongs to one account at most, case-blind.
+CREATE UNIQUE INDEX accounts_email_unique ON accounts(email) WHERE email IS NOT NULL;
 
 -- A logged-in browser (design §3.2). The cookie holds the token; only its SHA-256 is
 -- stored, so a copy of the database opens no session. 30 days.
@@ -563,6 +566,29 @@ account_sessions (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX account_sessions_account_id_idx ON account_sessions(account_id);
+
+-- A one-time email code (design §3.2): a login, a new email to confirm, or a password
+-- restore. The browser's challenge cookie holds the token; only its SHA-256 is stored,
+-- and the 6-digit code only as an HMAC keyed by that token, so a copy of the database
+-- checks no code. A code: 10 minutes, 5 tries. A challenge: 30 minutes from created_at at
+-- most, whatever is resent. A row stays a day and 30 minutes for the limit of 10 code
+-- emails per account, or per address, in 24 hours.
+account_codes (
+  id             INTEGER PRIMARY KEY,
+  account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  purpose        TEXT NOT NULL CHECK (purpose IN ('login', 'email', 'reset')),
+  email          TEXT NOT NULL,           -- where the code went
+  code_hash      TEXT NOT NULL,
+  challenge_hash TEXT NOT NULL UNIQUE,
+  tries          INTEGER NOT NULL DEFAULT 0,
+  sends          INTEGER NOT NULL DEFAULT 1,  -- code emails sent for this row
+  next_path      TEXT,                    -- where a login returns
+  created_at     TEXT NOT NULL,
+  sent_at        TEXT NOT NULL,           -- the last send; a resend waits 60 s
+  expires_at     TEXT NOT NULL,
+  ended_at       TEXT                     -- used, replaced or tried 5 times wrong
+);
+CREATE INDEX account_codes_account_id_idx ON account_codes(account_id);
 
 -- A video the app MADE from a memory's film (design §6, §11.2), one row per attempt.
 -- Never `photos`: no ingest stage, search, organizer or plan reads it. `group_id` is
@@ -597,7 +623,10 @@ next start (`CREATE TABLE IF NOT EXISTS`).
 
 The schema version is 18. `accounts.tokens_granted` and `tokens_spent` (design §3.2)
 are added columns: every start adds them to an older database with 0, so an account from
-before tokens has the full free allowance, and they need no version step. `share_links` and `share_link_photos` (design §3.2) are new
+before tokens has the full free allowance, and they need no version step.
+`accounts.email` is an added column too (NULL on an older database: that account adds
+its email at its next login), and `account_codes` is a new table, so neither needs a
+version step. `share_links` and `share_link_photos` (design §3.2) are new
 tables created by the schema script on every start, so they need no version step.
 Version 18 adds uploaded clips: the `photos` columns `media_type` (default `image`),
 `duration_seconds` and `playback_key`, the `jobs` columns `progress` and

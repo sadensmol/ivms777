@@ -184,6 +184,7 @@ from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
 from search.tags import parse_tag_filters, tag_sidebar, tag_where
+from web.account_pages import register as register_account_pages
 from web.accounts_api import (
     CSRF_FIELD,
     NO_TOKENS,
@@ -574,6 +575,7 @@ def create_app(settings: Settings) -> FastAPI:
         drain_pass(context(), vocab, prepare_videos=False)
 
     register_accounts_api(app, context, templates)
+    register_account_pages(app, context, templates)
     register_upload_api(app, context, drain_now)
     register_voices_api(app, context, templates)
     register_faces_api(app, context, templates)

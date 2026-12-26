@@ -10,6 +10,7 @@ from config import Settings
 from feed.saved_voices import create_voice
 from feed.voice_preview import PreviewJob, PreviewText
 from tests.pages import Page
+from tests.sessions import sign_up
 from web.app import create_app
 
 PASSWORD = "pass8chr"
@@ -33,8 +34,7 @@ def accounts(app) -> tuple[TestClient, TestClient]:
     clients = []
     for login in ("vj_anna", "vj_ben"):
         client = TestClient(app)
-        assert client.post("/signup", data={"login": login, "password": PASSWORD},
-                           follow_redirects=False).status_code == 303
+        assert sign_up(client, login, PASSWORD).status_code == 303
         clients.append(client)
     return clients[0], clients[1]
 

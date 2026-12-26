@@ -19,6 +19,7 @@ from feed.video import VideoStorage
 from inference.models_client import FilmError, VideoSpec
 from storage.local import LocalStorage
 from tests.i18n_qa.support import has_cyrillic, main, store_language, visible_text
+from tests.sessions import sign_up
 from tests.test_video_build_qa import (
     JOB,
     FakeVideoModels,
@@ -431,7 +432,7 @@ def accounts_app(tmp_path, monkeypatch):
 
 def _signed_up(app, login: str) -> TestClient:
     browser = TestClient(app, follow_redirects=False)
-    assert browser.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    assert sign_up(browser, login, PASSWORD).status_code == 303
     # A charged route needs the session's same-origin marker (design §3.2). Read it
     # from a page, as the browser does; a tree without the marker serves none.
     found = SESSION_MARKER.search(browser.get("/chat").text)

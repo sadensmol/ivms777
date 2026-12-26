@@ -18,6 +18,7 @@ from ingest.people import get_person, set_nickname
 from ingest.thumbs import thumb_key
 from tests.factories import add_face, add_face_group, add_person, add_photo
 from tests.pages import Page, visible_text
+from tests.sessions import sign_up
 from web.app import create_app
 
 OWNER = 1
@@ -489,7 +490,7 @@ SECOND_LOGIN = "relation_second"
 
 def _sign_up(app, login: str) -> tuple[TestClient, int]:
     client = TestClient(app, follow_redirects=False)
-    assert client.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    assert sign_up(client, login, PASSWORD).status_code == 303
     account_id = app.state.context.conn.execute(
         "SELECT id FROM accounts WHERE login = ?", (login,)).fetchone()["id"]
     return client, int(account_id)

@@ -1,16 +1,218 @@
 """One-time email codes of the account flows (design §3.2): a login's second factor, a
-new email's confirmation and a password restore."""
+new email's confirmation and a password restore.
 
-from enum import StrEnum
+A code belongs to a challenge: a random token in the browser's challenge cookie. The
+database keeps only the token's SHA-256 and the code as an HMAC keyed by the token, so a
+copy of the database checks no code.
+
+A challenge lives at most CHALLENGE_MINUTES from its start, whatever is resent: after
+that it is found by no lookup, so its tries and its sends cannot be stretched. Every send
+of a challenge therefore falls within that time of its `created_at`, and the daily limit
+counts the sends of every challenge of the account, or to the address, started within a
+day and that time; an ended challenge stays that long for the count.
+"""
+
+import hashlib
+import hmac
+import secrets
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import Enum, StrEnum
 
 CODE_DIGITS = 6
 CODE_MINUTES = 10
 MAX_TRIES = 5
 RESEND_SECONDS = 60
 MAX_SENDS_PER_DAY = 10
+CHALLENGE_MINUTES = 30
+_LIFETIME = timedelta(minutes=CHALLENGE_MINUTES)
+# A send in the last 24 hours belongs to a challenge started at most this long ago.
+_COUNTED = timedelta(days=1) + _LIFETIME
 
 
 class CodePurpose(StrEnum):
     LOGIN = "login"
     EMAIL = "email"
     RESET = "reset"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PendingCode:
+    id: int
+    account_id: int
+    purpose: CodePurpose
+    email: str
+    next_path: str | None
+    tries: int
+    sent_at: datetime
+    expires_at: datetime
+
+    def is_expired(self, now: datetime) -> bool:
+        return self.expires_at <= now
+
+    def may_resend(self, now: datetime) -> bool:
+        return now - self.sent_at >= timedelta(seconds=RESEND_SECONDS)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Challenge:
+    token: str
+    code: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ChallengeParams:
+    account_id: int
+    purpose: CodePurpose
+    email: str
+    next_path: str | None = None
+
+
+class CheckResult(Enum):
+    ACCEPTED = "accepted"
+    WRONG = "wrong"
+    ENDED = "ended"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CodeCheck:
+    result: CheckResult
+    pending: PendingCode | None = None
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.isoformat(timespec="seconds")
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _code_hash(token: str, code: str) -> str:
+    return hmac.new(token.encode("utf-8"), code.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def new_code() -> str:
+    return f"{secrets.randbelow(10**CODE_DIGITS):0{CODE_DIGITS}d}"
+
+
+def sends_today(conn: sqlite3.Connection, account_id: int | None, email: str = "") -> int:
+    """The code emails of the last 24 hours that went to the account, or to `email` from
+    any account. It errs on the safe side: a challenge started just over a day ago counts
+    all its sends."""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(sends), 0) FROM account_codes WHERE created_at > ?"
+        " AND (account_id = ? OR (? <> '' AND lower(email) = lower(?)))",
+        (_stamp(_now() - _COUNTED), account_id, email, email),
+    ).fetchone()
+    return int(row[0])
+
+
+def start(conn: sqlite3.Connection, params: ChallengeParams) -> Challenge:
+    """Open a challenge and end the account's open one of the same purpose. With an
+    empty email (a login of an account that has none yet) no code is made: the email
+    comes first (`renew`)."""
+    now = _now()
+    conn.execute("DELETE FROM account_codes WHERE created_at <= ?", (_stamp(now - _COUNTED),))
+    conn.execute(
+        "UPDATE account_codes SET ended_at = ?"
+        " WHERE account_id = ? AND purpose = ? AND ended_at IS NULL",
+        (_stamp(now), params.account_id, params.purpose.value),
+    )
+    token = secrets.token_urlsafe(32)
+    code = new_code() if params.email else ""
+    conn.execute(
+        "INSERT INTO account_codes(account_id, purpose, email, code_hash, challenge_hash,"
+        " sends, next_path, created_at, sent_at, expires_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (params.account_id, params.purpose.value, params.email,
+         _code_hash(token, code) if code else "", _token_hash(token), 1 if code else 0,
+         params.next_path, _stamp(now), _stamp(now),
+         _stamp(now + timedelta(minutes=CODE_MINUTES))),
+    )
+    return Challenge(token=token, code=code)
+
+
+def find(conn: sqlite3.Connection, token: str) -> PendingCode | None:
+    """The open challenge of the token, or None (unknown, used, ended or older than
+    CHALLENGE_MINUTES)."""
+    if not token:
+        return None
+    row = conn.execute(
+        "SELECT id, account_id, purpose, email, next_path, tries, sent_at, expires_at"
+        " FROM account_codes WHERE challenge_hash = ? AND ended_at IS NULL AND created_at > ?",
+        (_token_hash(token), _stamp(_now() - _LIFETIME)),
+    ).fetchone()
+    if row is None:
+        return None
+    return PendingCode(
+        id=row["id"], account_id=row["account_id"], purpose=CodePurpose(row["purpose"]),
+        email=row["email"], next_path=row["next_path"], tries=row["tries"],
+        sent_at=datetime.fromisoformat(row["sent_at"]),
+        expires_at=datetime.fromisoformat(row["expires_at"]),
+    )
+
+
+def renew(conn: sqlite3.Connection, token: str, email: str, code: str) -> bool:
+    """`code`, already sent to `email`, replaces the challenge's code: the old one stops
+    working, the time limit and the tries start again, and one more send counts. The
+    code never outlives the challenge. False when the challenge is no longer open."""
+    now = _now()
+    row = conn.execute(
+        "SELECT created_at FROM account_codes"
+        " WHERE challenge_hash = ? AND ended_at IS NULL AND created_at > ?",
+        (_token_hash(token), _stamp(now - _LIFETIME)),
+    ).fetchone()
+    if row is None:
+        return False
+    expires = min(now + timedelta(minutes=CODE_MINUTES),
+                  datetime.fromisoformat(row["created_at"]) + _LIFETIME)
+    cursor = conn.execute(
+        "UPDATE account_codes SET email = ?, code_hash = ?, tries = 0, sends = sends + 1,"
+        " sent_at = ?, expires_at = ?"
+        " WHERE challenge_hash = ? AND ended_at IS NULL AND created_at = ?",
+        (email, _code_hash(token, code), _stamp(now), _stamp(expires),
+         _token_hash(token), row["created_at"]),
+    )
+    return cursor.rowcount == 1
+
+
+def discard(conn: sqlite3.Connection, token: str) -> None:
+    """Drop a challenge whose first email was never sent, so it counts for nothing."""
+    conn.execute("DELETE FROM account_codes WHERE challenge_hash = ?", (_token_hash(token),))
+
+
+def check(conn: sqlite3.Connection, token: str, code: str) -> CodeCheck:
+    """Check `code` against the challenge. The 5th wrong code ends it; an expired code
+    is wrong, like any other, until then."""
+    pending = find(conn, token)
+    if pending is None:
+        return CodeCheck(result=CheckResult.ENDED)
+    row = conn.execute("SELECT code_hash FROM account_codes WHERE id = ?",
+                       (pending.id,)).fetchone()
+    stored = row["code_hash"] if row else ""
+    given = code.strip()
+    right = bool(stored) and hmac.compare_digest(stored, _code_hash(token, given))
+    if right and not pending.is_expired(_now()):
+        # Ending the row and accepting the code are one step, so a code opens one session.
+        if not end(conn, pending.id):
+            return CodeCheck(result=CheckResult.ENDED)
+        return CodeCheck(result=CheckResult.ACCEPTED, pending=pending)
+    conn.execute("UPDATE account_codes SET tries = tries + 1 WHERE id = ?", (pending.id,))
+    if pending.tries + 1 >= MAX_TRIES:
+        end(conn, pending.id)
+        return CodeCheck(result=CheckResult.ENDED)
+    return CodeCheck(result=CheckResult.WRONG, pending=pending)
+
+
+def end(conn: sqlite3.Connection, pending_id: int) -> bool:
+    """End the challenge; False when it had already ended."""
+    cursor = conn.execute(
+        "UPDATE account_codes SET ended_at = ? WHERE id = ? AND ended_at IS NULL",
+        (_stamp(_now()), pending_id))
+    return cursor.rowcount == 1

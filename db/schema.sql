@@ -614,8 +614,8 @@ CREATE TABLE IF NOT EXISTS account_sessions (
 CREATE INDEX IF NOT EXISTS account_sessions_account_id_idx ON account_sessions(account_id);
 -- `accounts.email` (an added column) holds only a confirmed address, unique case-blind.
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_email_unique ON accounts(email) WHERE email IS NOT NULL;
--- A pending one-time email code (§3.2). The browser's challenge cookie holds the token;
--- only its SHA-256 is stored, and the code only as an HMAC keyed by that token.
+-- A one-time email code (§3.2). The browser's challenge cookie holds the token; only its
+-- SHA-256 is stored, and the code only as an HMAC keyed by that token.
 CREATE TABLE IF NOT EXISTS account_codes (
   id             INTEGER PRIMARY KEY,
   account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -628,6 +628,10 @@ CREATE TABLE IF NOT EXISTS account_codes (
   next_path      TEXT,
   created_at     TEXT NOT NULL,
   sent_at        TEXT NOT NULL,
-  expires_at     TEXT NOT NULL
+  expires_at     TEXT NOT NULL,
+  -- Set when the code is used, replaced or tried 5 times wrong. A challenge is open 30
+  -- minutes from created_at at most; the row stays a day and 30 minutes for the daily
+  -- limit of code emails.
+  ended_at       TEXT
 );
 CREATE INDEX IF NOT EXISTS account_codes_account_id_idx ON account_codes(account_id);

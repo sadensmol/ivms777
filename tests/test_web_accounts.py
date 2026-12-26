@@ -144,8 +144,8 @@ def seeded(app):
 
 
 
-def test_a_page_without_a_session_goes_to_login_and_returns_to_the_same_query(app):
-    assert _sign_up(_client(app), LOGIN_A).status_code in REDIRECTS
+def test_a_page_without_a_session_goes_to_login_and_returns_to_the_same_query(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
     visitor = _client(app)
 
     asked = visitor.get("/library?q=beach")
@@ -156,7 +156,8 @@ def test_a_page_without_a_session_goes_to_login_and_returns_to_the_same_query(ap
     login_page = visitor.get(asked.headers["location"])
     assert login_page.status_code == 200
     assert _asks_for_a_password(login_page.text)
-    back = _log_in(visitor, LOGIN_A, PASSWORD, next_target)
+    assert _location_path(_post_login(visitor, LOGIN_A, next_target=next_target)) == "/login/code"
+    back = _enter_code(visitor, _code(mailbox, EMAIL_A))
     assert back.status_code in REDIRECTS
     assert _local_target(back.headers["location"]) == "/library?q=beach"
 
@@ -168,10 +169,12 @@ def test_a_page_without_a_session_goes_to_login_and_returns_to_the_same_query(ap
         pytest.param("//evil.example/steal", id="protocol-relative"),
     ],
 )
-def test_login_never_returns_to_another_site(app, target):
-    assert _sign_up(_client(app), LOGIN_A).status_code in REDIRECTS
+def test_login_never_returns_to_another_site(app, mailbox, target):
+    _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    assert _location_path(_post_login(person, LOGIN_A, next_target=target)) == "/login/code"
 
-    back = _log_in(_client(app), LOGIN_A, PASSWORD, target)
+    back = _enter_code(person, _code(mailbox, EMAIL_A))
 
     assert back.status_code in REDIRECTS
     parts = urlsplit(back.headers["location"])
@@ -228,10 +231,11 @@ def test_login_is_required_when_the_setting_is_not_given(tmp_path):
 
 
 
-def test_create_account_with_an_eight_character_password_logs_the_person_in(app):
+def test_create_account_with_an_eight_character_password_logs_the_person_in(app, mailbox):
     person = _client(app)
 
-    created = _sign_up(person, LOGIN_A, PASSWORD)
+    assert _location_path(_post_signup(person, LOGIN_A, EMAIL_A)) == "/login/code"
+    created = _enter_code(person, _code(mailbox, EMAIL_A))
 
     assert created.status_code in REDIRECTS
     library = person.get("/library")
@@ -239,37 +243,43 @@ def test_create_account_with_an_eight_character_password_logs_the_person_in(app)
     assert LOGIN_A in visible_text(library.text)
 
 
-def test_create_account_refuses_a_login_taken_in_another_case(app):
-    assert _sign_up(_client(app), LOGIN_A, PASSWORD).status_code in REDIRECTS
+def test_create_account_refuses_a_login_taken_in_another_case(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
     second = _client(app)
 
-    refused = _sign_up(second, LOGIN_A.upper(), OTHER_PASSWORD)
+    refused = second.post("/signup", data={
+        "login": LOGIN_A.upper(), "email": EMAIL_B, "password": OTHER_PASSWORD,
+        "password_repeat": OTHER_PASSWORD})
 
     assert refused.status_code not in REDIRECTS
     assert _asks_for_a_password(refused.text)
     assert _is_login_redirect(second.get("/library"))
-    assert _log_in(_client(app), LOGIN_A.upper(), OTHER_PASSWORD).status_code not in REDIRECTS
-    assert _log_in(_client(app), LOGIN_A, PASSWORD).status_code in REDIRECTS
+    assert mailbox.sent == []
+    assert _post_login(_client(app), LOGIN_A.upper(), OTHER_PASSWORD).status_code == 401
+    assert _location_path(_post_login(_client(app), LOGIN_A)) == "/login/code"
 
 
-def test_create_account_refuses_a_password_shorter_than_eight_characters(app):
+def test_create_account_refuses_a_password_shorter_than_eight_characters(app, mailbox):
     person = _client(app)
 
-    refused = _sign_up(person, LOGIN_A, SHORT_PASSWORD)
+    refused = person.post("/signup", data={
+        "login": LOGIN_A, "email": EMAIL_A, "password": SHORT_PASSWORD,
+        "password_repeat": SHORT_PASSWORD})
 
     assert refused.status_code not in REDIRECTS
     assert _asks_for_a_password(refused.text)
     assert _is_login_redirect(person.get("/library"))
-    assert _log_in(_client(app), LOGIN_A, SHORT_PASSWORD).status_code not in REDIRECTS
+    assert _account_count(app) == 0
+    assert mailbox.sent == []
 
 
 
 
-def test_log_in_with_the_right_pair_opens_the_app(app):
-    assert _sign_up(_client(app), LOGIN_A).status_code in REDIRECTS
+def test_log_in_with_the_right_pair_opens_the_app(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
     person = _client(app)
 
-    logged_in = _log_in(person, LOGIN_A, PASSWORD)
+    logged_in = _enter_code(person, _start_login(mailbox, person))
 
     assert logged_in.status_code in REDIRECTS
     library = person.get("/library")
@@ -277,13 +287,13 @@ def test_log_in_with_the_right_pair_opens_the_app(app):
     assert LOGIN_A in visible_text(library.text)
 
 
-def test_a_wrong_password_and_an_unknown_login_get_the_same_refusal(app):
-    assert _sign_up(_client(app), LOGIN_A).status_code in REDIRECTS
+def test_a_wrong_password_and_an_unknown_login_get_the_same_refusal(app, mailbox):
+    _add_account(app, LOGIN_A, EMAIL_A)
     wrong_client, unknown_client = _client(app), _client(app)
     unknown_login = "nobody"
 
-    wrong = _log_in(wrong_client, LOGIN_A, OTHER_PASSWORD)
-    unknown = _log_in(unknown_client, unknown_login, OTHER_PASSWORD)
+    wrong = _post_login(wrong_client, LOGIN_A, OTHER_PASSWORD)
+    unknown = _post_login(unknown_client, unknown_login, OTHER_PASSWORD)
 
     assert wrong.status_code not in REDIRECTS
     assert _asks_for_a_password(wrong.text)
@@ -291,13 +301,13 @@ def test_a_wrong_password_and_an_unknown_login_get_the_same_refusal(app):
     assert wrong.text.replace(LOGIN_A, "") == unknown.text.replace(unknown_login, "")
     assert _is_login_redirect(wrong_client.get("/library"))
     assert _is_login_redirect(unknown_client.get("/library"))
+    assert mailbox.sent == []
 
 
 
 
 def test_log_out_sends_the_next_page_request_to_login(app):
-    person = _client(app)
-    assert _sign_up(person, LOGIN_A).status_code in REDIRECTS
+    person = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
     assert person.get("/library").status_code == 200
 
     person.post("/logout")
@@ -306,8 +316,7 @@ def test_log_out_sends_the_next_page_request_to_login(app):
 
 
 def test_a_cookie_kept_from_before_log_out_opens_nothing(app):
-    person = _client(app)
-    assert _sign_up(person, LOGIN_A).status_code in REDIRECTS
+    person = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
     kept = dict(person.cookies)
 
     person.post("/logout")
@@ -318,8 +327,8 @@ def test_a_cookie_kept_from_before_log_out_opens_nothing(app):
 
 
 def test_a_session_survives_an_app_restart(login_settings):
-    person = _client(create_app(login_settings))
-    assert _sign_up(person, LOGIN_A).status_code in REDIRECTS
+    first_run = create_app(login_settings)
+    person = _session_client(first_run, _add_account(first_run, LOGIN_A, EMAIL_A))
     kept = dict(person.cookies)
 
     restarted = create_app(login_settings)
@@ -333,10 +342,8 @@ def test_a_session_survives_an_app_restart(login_settings):
 
 
 def test_the_first_account_owns_the_library_already_on_the_device(app, seeded):
-    first = _client(app)
-    assert _sign_up(first, LOGIN_A).status_code in REDIRECTS
-    second = _client(app)
-    assert _sign_up(second, LOGIN_B).status_code in REDIRECTS
+    first = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    second = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     assert _shows_photo(first.get("/library").text, seeded["photo"])
     assert first.get(f"/thumb/{seeded['photo']}").status_code == 200
@@ -347,9 +354,8 @@ def test_the_first_account_owns_the_library_already_on_the_device(app, seeded):
 
 
 def test_another_account_lists_none_of_the_first_accounts_photos_or_people(app, seeded):
-    assert _sign_up(_client(app), LOGIN_A).status_code in REDIRECTS
-    other = _client(app)
-    assert _sign_up(other, LOGIN_B).status_code in REDIRECTS
+    _add_account(app, LOGIN_A, EMAIL_A)
+    other = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     library = other.get("/library")
     people = other.get("/people")
@@ -371,9 +377,8 @@ def test_another_account_lists_none_of_the_first_accounts_photos_or_people(app, 
     ],
 )
 def test_a_direct_link_to_another_accounts_item_is_404(app, seeded, link):
-    assert _sign_up(_client(app), LOGIN_A).status_code in REDIRECTS
-    other = _client(app)
-    assert _sign_up(other, LOGIN_B).status_code in REDIRECTS
+    _add_account(app, LOGIN_A, EMAIL_A)
+    other = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     response = other.get(link.format(**seeded))
 
@@ -399,9 +404,8 @@ def _upload_as(client: TestClient, root_label: str, data: bytes):
 
 def test_a_photo_the_first_account_has_becomes_a_photo_of_its_own_for_another(app):
     a_photo, data = _receive_photo(app)
-    assert _sign_up(_client(app), LOGIN_A).status_code in REDIRECTS
-    other = _client(app)
-    assert _sign_up(other, LOGIN_B).status_code in REDIRECTS
+    _add_account(app, LOGIN_A, EMAIL_A)
+    other = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     sent = _upload_as(other, "Shared", data)
 
@@ -413,10 +417,8 @@ def test_a_photo_the_first_account_has_becomes_a_photo_of_its_own_for_another(ap
 def test_another_accounts_folder_delete_keeps_the_first_accounts_photo_and_files(app):
     ctx = app.state.context
     a_photo, data = _receive_photo(app)
-    first = _client(app)
-    assert _sign_up(first, LOGIN_A).status_code in REDIRECTS
-    other = _client(app)
-    assert _sign_up(other, LOGIN_B).status_code in REDIRECTS
+    first = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    other = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     b_photo = _upload_as(other, "Shared", data)["photo_id"]
     assert b_photo != a_photo
 
@@ -457,10 +459,8 @@ def test_another_account_never_sees_the_progress_of_a_running_memories_build(app
     for pid in (1, 2, 3):
         add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg",
                   caption="x", shot_at=f"2025-07-12T1{pid}:00:00")
-    owner = _client(app)
-    assert _sign_up(owner, LOGIN_A).status_code in REDIRECTS
-    other = _client(app)
-    assert _sign_up(other, LOGIN_B).status_code in REDIRECTS
+    owner = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    other = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     held = _HeldInference([json.dumps(
         {"action": "answer", "keep": True, "title": "Beach day",
          "description": "An afternoon by the water.", "drop_photo_ids": []}
@@ -593,7 +593,8 @@ def _prepare(app, client: TestClient, key: str = MEMORY, **form: str):
 
 
 def test_the_first_account_opens_the_accounts_page(app):
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
 
     page = admin.get("/admin/accounts")
 
@@ -602,7 +603,8 @@ def test_the_first_account_opens_the_accounts_page(app):
 
 
 def test_the_accounts_page_lists_each_account_with_its_date_and_tokens_left(app):
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
     app.state.context.conn.execute(
         "UPDATE accounts SET tokens_granted = 23, tokens_spent = 5 WHERE id = ?", (USER_ID,))
     created = app.state.context.conn.execute(
@@ -618,7 +620,8 @@ def test_the_accounts_page_lists_each_account_with_its_date_and_tokens_left(app)
 
 
 def test_the_administrator_grants_tokens_to_an_account(app):
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
 
     granted = admin.post(f"/admin/accounts/{USER_ID}/tokens",
                          data={"amount": "20", "csrf": _marker(admin)})
@@ -634,7 +637,8 @@ def test_the_administrator_grants_tokens_to_an_account(app):
     pytest.param(10_000, id="highest"),
 ])
 def test_a_grant_at_the_amount_bounds_is_accepted(app, amount):
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
 
     granted = admin.post(f"/admin/accounts/{USER_ID}/tokens",
                          data={"amount": str(amount), "csrf": _marker(admin)})
@@ -652,7 +656,8 @@ def test_a_grant_at_the_amount_bounds_is_accepted(app, amount):
     pytest.param("", id="empty"),
 ])
 def test_a_grant_with_a_bad_amount_is_refused_and_changes_nothing(app, amount):
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
 
     refused = admin.post(f"/admin/accounts/{USER_ID}/tokens",
                          data={"amount": amount, "csrf": _marker(admin)})
@@ -662,7 +667,8 @@ def test_a_grant_with_a_bad_amount_is_refused_and_changes_nothing(app, amount):
 
 
 def test_a_grant_to_an_unknown_account_is_404(app):
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
 
     refused = admin.post("/admin/accounts/999/tokens", data={"amount": "5", "csrf": _marker(admin)})
 
@@ -671,7 +677,8 @@ def test_a_grant_to_an_unknown_account_is_404(app):
 
 
 def test_a_non_administrator_gets_403_on_the_accounts_page(app):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     refused = user.get("/admin/accounts")
 
@@ -688,7 +695,8 @@ def test_a_non_administrator_gets_403_on_the_accounts_page(app):
 def test_a_grant_without_the_same_origin_marker_is_403_and_changes_nothing(
         app, marker, headers):
     # Another site could grant tokens with the administrator's session cookie (bug-csrf).
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
     form = {"amount": "50"}
     if marker is not None:
         form["csrf"] = _marker(admin) if marker == "valid" else marker
@@ -700,7 +708,8 @@ def test_a_grant_without_the_same_origin_marker_is_403_and_changes_nothing(
 
 
 def test_the_grant_form_of_the_accounts_page_grants_tokens(app):
-    admin, _ = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    _add_account(app, LOGIN_B, EMAIL_B)
     action = f"/admin/accounts/{USER_ID}/tokens"
     [form] = [f for f in forms(admin.get("/admin/accounts").text) if f.action == action]
 
@@ -711,7 +720,8 @@ def test_the_grant_form_of_the_accounts_page_grants_tokens(app):
 
 
 def test_a_non_administrator_grant_is_403_and_changes_nothing(app):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     refused = user.post(f"/admin/accounts/{USER_ID}/tokens",
                         data={"amount": "50", "csrf": _marker(user)})
@@ -728,7 +738,8 @@ def _nav_text(body: str) -> str:
 def test_the_free_allowance_comes_from_the_setting(tmp_path, monkeypatch):
     monkeypatch.setenv("IVMS777_FREE_TOKENS", "7")
     app = create_app(_login_settings(tmp_path))
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     page = user.get("/library")
 
@@ -737,7 +748,8 @@ def test_the_free_allowance_comes_from_the_setting(tmp_path, monkeypatch):
 
 
 def test_a_non_administrator_sees_its_tokens_left_in_the_nav_on_every_page(app):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     for page in SHELL_PAGES:
         response = user.get(page)
@@ -746,7 +758,8 @@ def test_a_non_administrator_sees_its_tokens_left_in_the_nav_on_every_page(app):
 
 
 def test_each_chat_question_spends_one_token(app, fake_model):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     first, _ = _chat(user, QUESTION)
     second, _ = _chat(user, QUESTION)
@@ -758,7 +771,8 @@ def test_each_chat_question_spends_one_token(app, fake_model):
 
 
 def test_a_question_answered_without_the_model_spends_one_token_too(app, fake_model):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     _chat(user, DIRECT_QUESTION)
 
@@ -767,7 +781,8 @@ def test_a_question_answered_without_the_model_spends_one_token_too(app, fake_mo
 
 
 def test_each_accepted_prepare_spends_one_token(app, films):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     accepted = _prepare(app, user)
 
@@ -782,7 +797,8 @@ def test_each_accepted_prepare_spends_one_token(app, films):
     pytest.param(MEMORY, {"idea": "x" * (MAX_IDEA_CHARS + 1)}, 422, id="idea-too-long"),
 ])
 def test_a_refused_prepare_spends_nothing(app, films, refused_key, refused_form, status):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     refused = _prepare(app, user, refused_key, **refused_form)
     accepted = _prepare(app, user)
@@ -793,7 +809,8 @@ def test_a_refused_prepare_spends_nothing(app, films, refused_key, refused_form,
 
 
 def test_a_question_with_no_tokens_left_gets_the_refusal(app, fake_model):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     _empty(app, USER_ID)
 
     answer, done = _chat(user, QUESTION)
@@ -804,7 +821,8 @@ def test_a_question_with_no_tokens_left_gets_the_refusal(app, fake_model):
 
 
 def test_a_question_with_no_tokens_left_asks_no_model_and_saves_no_turn(app, fake_model):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     _empty(app, USER_ID)
 
     _chat(user, QUESTION)
@@ -815,7 +833,8 @@ def test_a_question_with_no_tokens_left_asks_no_model_and_saves_no_turn(app, fak
 
 
 def test_a_prepare_with_no_tokens_left_is_402_and_starts_no_film(app, films):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     _empty(app, USER_ID)
 
     refused = _prepare(app, user)
@@ -828,7 +847,8 @@ def test_a_prepare_with_no_tokens_left_is_402_and_starts_no_film(app, films):
 
 
 def test_the_prepare_after_the_last_token_is_402(app, films):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     _set_spent(app, USER_ID, app.state.context.settings.free_tokens - 1)
 
     first = _prepare(app, user)
@@ -841,7 +861,8 @@ def test_the_prepare_after_the_last_token_is_402(app, films):
 
 
 def test_the_administrator_is_never_charged_or_refused(app, fake_model, films):
-    admin, user = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     _set_spent(app, ADMIN_ID, 1000)
 
     answer, done = _chat(admin, QUESTION)
@@ -875,7 +896,8 @@ def test_with_login_off_nothing_is_charged_and_the_accounts_page_is_404(
 
 def test_a_cross_site_chat_request_spends_no_token(app, fake_model):
     # A page on another site could spend a user's token with one GET (security-finding-1).
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     user.get("/chat/stream", params={"q": QUESTION, "csrf": _marker(user)},
              headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})
@@ -892,7 +914,8 @@ def test_a_cross_site_chat_request_spends_no_token(app, fake_model):
 
 def test_a_chat_request_with_only_the_session_cookie_spends_no_token(app, fake_model):
     # Over plain HTTP a cross-site link sends no Sec-Fetch-Site and no Origin (finding-2).
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     user.get("/chat/stream", params={"q": QUESTION})
 
@@ -907,7 +930,8 @@ def test_a_chat_request_with_only_the_session_cookie_spends_no_token(app, fake_m
 ])
 def test_a_prepare_without_the_same_origin_marker_is_403_and_changes_nothing(
         app, films, marker, headers):
-    _, user = _admin_and_user(app)
+    _add_account(app, LOGIN_A, EMAIL_A)
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
     form = {"lang": "en", "idea": "A slow walk by the sea"}
     if marker is not None:
         form["csrf"] = _marker(user) if marker == "valid" else marker
@@ -924,7 +948,8 @@ def test_a_prepare_without_the_same_origin_marker_is_403_and_changes_nothing(
 
 def test_the_chat_done_event_carries_the_tokens_left_only_for_a_charged_account(
         app, fake_model):
-    admin, user = _admin_and_user(app)
+    admin = _session_client(app, _add_account(app, LOGIN_A, EMAIL_A))
+    user = _session_client(app, _add_account(app, LOGIN_B, EMAIL_B))
 
     _, user_done = _chat(user, QUESTION)
     _, admin_done = _chat(admin, QUESTION)
