@@ -3,12 +3,18 @@ torch, no transformers, no Ollama. Task 1 of the models-service refactor."""
 
 import base64
 import hashlib
+import io
 import json
+import math
+import uuid
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
+from inference.models_client import FilmShot, FilmStatus, ModelsClient
 from modelsvc.app import create_models_app
 from modelsvc.backends.base import CloningUnavailable
 from modelsvc.backends.fake import FAKE_BAKE_ADAPTER, FAKE_CONTEXT, FakeBackend
@@ -177,7 +183,6 @@ def test_music_is_clamped_to_the_models_ceiling():
     assert duration_seconds(base64.b64decode(resp.json()["audio"])) <= 47.0
 
 
-
 def test_speak_defaults_to_english():
     with _client() as tc:
         assert tc.post("/speak", json={"text": "hello"}).status_code == 200
@@ -190,8 +195,6 @@ def test_the_language_picks_the_voice_without_the_user_choosing():
     with _client() as tc:
         assert tc.post("/speak", json={"text": "привет", "language": "ru"}).status_code == 200
         assert tc.post("/speak", json={"text": "hello", "language": "en"}).status_code == 200
-
-
 
 
 def test_music_always_has_a_model_to_use():
@@ -215,9 +218,6 @@ def test_text_context_reports_what_the_server_accepts():
         resp = tc.get("/text/context")
     assert resp.status_code == 200
     assert resp.json()["context"] == FAKE_CONTEXT
-
-
-# --- the score (§11.1) --------------------------------------------------------------
 
 
 def test_music_accepts_a_whole_score_and_says_where_each_section_landed():
@@ -1147,3 +1147,118 @@ def test_a_face_vector_of_another_size_is_an_error():
         resp = tc.post("/faces/detect", json=_detect_body())
     assert resp.status_code == 500
     assert "7 values, not 512" in resp.json()["detail"]
+
+
+PROMPT = "the boat rocks gently as the morning light moves across the water"
+SECONDS = 2
+
+
+def _jpeg(size: tuple[int, int] = (160, 120)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, (200, 40, 40)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _film(image: bytes, *, seconds: int = SECONDS, prompt: str = PROMPT) -> dict:
+    return {"shots": [{"image": base64.b64encode(image).decode(), "prompt": prompt,
+                       "seconds": seconds}]}
+
+
+def _models_client(profile: str) -> ModelsClient:
+    transport = TestClient(create_models_app(FakeBackend(profile)))._transport
+    return ModelsClient("http://modelsvc", transport=transport)
+
+
+def test_a_film_job_answers_a_finished_status_and_an_mp4_clip_per_shot():
+    with TestClient(create_models_app(FakeBackend("mac"))) as service:
+        started = service.post("/video/films", json=_film(_jpeg()))
+        assert started.status_code == 200, started.text
+        job = started.json()["job"]
+        status = service.get(f"/video/films/{job}")
+        clip = service.get(f"/video/films/{job}/clips/0")
+
+    assert str(uuid.UUID(job)) == job
+    assert status.json() == {"status": "succeeded", "stage": "finished", "percent": 100,
+                             "error": None, "shots_ready": [0]}
+    assert clip.status_code == 200, clip.text
+    assert clip.headers["content-type"] == "video/mp4"
+    assert clip.content[4:8] == b"ftyp"
+
+
+@pytest.mark.parametrize(("image", "seconds", "reason"), [
+    pytest.param(b"this is not an image", SECONDS, "the photo of shot 1 is not a JPEG or PNG",
+                 id="not-an-image"),
+    pytest.param(None, 0, "shot 1 must last a whole 1 to 30 seconds, got 0", id="zero-seconds"),
+    pytest.param(None, -1, "shot 1 must last a whole 1 to 30 seconds, got -1",
+                 id="negative-seconds"),
+])
+def test_a_film_shot_of_bad_input_is_a_422_and_starts_no_job(image, seconds, reason):
+    backend = FakeBackend("mac")
+    with TestClient(create_models_app(backend)) as service:
+        response = service.post("/video/films", json=_film(image or _jpeg(), seconds=seconds))
+
+    assert response.status_code == 422, response.text
+    assert reason in response.json()["detail"]
+    assert backend.films == {}
+
+
+def test_the_jetson_models_service_offers_the_video_service_and_takes_a_film_job():
+    with TestClient(create_models_app(FakeBackend("jetson"))) as service:
+        spec = service.get("/video/spec")
+        started = service.post("/video/films", json=_film(_jpeg()))
+
+    assert spec.status_code == 200, spec.text
+    assert (spec.json()["offered"], spec.json()["model"]) == (True, "anemica-wan2.2-i2v")
+    assert started.status_code == 200, started.text
+
+
+def test_the_client_round_trips_a_film_job():
+    client = _models_client("mac")
+
+    job = client.start_film([FilmShot(image=_jpeg(), prompt=PROMPT, seconds=SECONDS)])
+    status = client.film_status(job)
+    clip = client.film_clip(job, 0)
+    client.cancel_film(job)
+
+    assert status == FilmStatus(status="succeeded", stage="finished", percent=100, error=None,
+                                shots_ready=(0,))
+    assert clip[4:8] == b"ftyp"
+
+
+def test_the_client_raises_for_a_clip_the_film_job_does_not_hold():
+    client = _models_client("mac")
+    job = client.start_film([FilmShot(image=_jpeg(), prompt=PROMPT, seconds=SECONDS)])
+
+    with pytest.raises(httpx.HTTPStatusError) as refused:
+        client.film_clip(job, 1)
+
+    assert refused.value.response.status_code == 404
+    assert "no clip for shot 2" in refused.value.response.json()["detail"]
+
+
+TOKEN_TEXT = "Бабушке восемьдесят лет"
+MIXED_TEXT = "С днём рождения, бабушка Нина! 🎂🎉 Happy birthday"
+
+
+class _SilentTokensBackend(FakeBackend):
+    def text_tokens(self, text: str) -> int | None:
+        return None
+
+
+def test_text_tokens_endpoint_answers_the_backend_count():
+    with TestClient(create_models_app(FakeBackend())) as tc:
+        resp = tc.post("/text/tokens", json={"text": MIXED_TEXT})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"tokens": math.ceil(len(MIXED_TEXT) / 3)}
+
+
+def test_text_tokens_endpoint_answers_null_when_the_backend_cannot_count():
+    with TestClient(create_models_app(FakeBackend())) as tc:
+        counted = tc.post("/text/tokens", json={"text": TOKEN_TEXT})
+    with TestClient(create_models_app(_SilentTokensBackend())) as tc:
+        silent = tc.post("/text/tokens", json={"text": TOKEN_TEXT})
+
+    assert counted.json() == {"tokens": math.ceil(len(TOKEN_TEXT) / 3)}
+    assert silent.status_code == 200
+    assert silent.json() == {"tokens": None}

@@ -209,7 +209,7 @@ def current_signature(conn: sqlite3.Connection, owner_id: int) -> str:
     updated_at. A rebuild is skipped when this still matches the stored one."""
     row = conn.execute(
         "SELECT count(*) AS n, COALESCE(max(updated_at), '') AS m"
-        " FROM photos WHERE owner_id = ? AND caption IS NOT NULL",
+        " FROM photos WHERE owner_id = ? AND caption IS NOT NULL AND media_type = 'image'",
         (owner_id,),
     ).fetchone()
     return f"{row['n']}:{row['m']}"

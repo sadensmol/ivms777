@@ -1,5 +1,6 @@
 import json
-import re
+import pathlib
+import subprocess
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,11 +13,47 @@ from embedding.store import write_caption_vector, write_vector
 from embedding.vectors import l2_normalize
 from inference.fakes import FakeInferenceClient
 from tests.factories import add_photo
+from tests.pages import Page, visible_text
+from tests.test_web_voices import needs_node
 from web.app import create_app
 
+CHAT_JS = pathlib.Path(__file__).resolve().parents[1] / "web" / "static" / "chat.js"
 
-def _input(body, name):
-    return re.search(rf'<input[^>]*name="{name}"[^>]*>', body).group(0)
+
+def _checked(body: str, name: str) -> bool:
+    [control] = Page(body).controls(name)
+    return "checked" in control.attrs
+
+
+def _events(body: str) -> list[tuple[str, dict]]:
+    """Each server-sent event of a chat stream: its name ("message" when unnamed) and data."""
+    events = []
+    for block in body.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        events.append((fields.get("event", "message"), json.loads(fields.get("data", "null"))))
+    return events
+
+
+def _names(body: str) -> list[str]:
+    return [name for name, _ in _events(body)]
+
+
+def _answer(body: str) -> str:
+    return "".join(data["delta"] for name, data in _events(body)
+                   if name == "message" and isinstance(data, dict) and "delta" in data)
+
+
+def _done(body: str) -> dict:
+    [stats] = [data for name, data in _events(body) if name == "done"]
+    return stats
+
+
+def _memory_cards(body: str) -> list[Page]:
+    return [Page(data["html"]) for name, data in _events(body) if name == "memory"]
+
+
+def _thumbs(body: str) -> set[str]:
+    return {src.split("?", 1)[0] for src in Page(body).images()}
 
 
 @pytest.fixture
@@ -43,26 +80,21 @@ def chat_client(settings, monkeypatch):
 
 
 def test_chat_page_has_input_log_and_nav_order(chat_client):
-    body = chat_client.get("/chat").text
-    assert 'id="chat-form"' in body      # the message input
-    assert 'id="chat-log"' in body       # the conversation-history container
-    assert 'href="/chat"' in body        # nav link present
-    # Chat now sits before Organize in the nav (review before reorganize).
-    assert body.index('href="/chat"') < body.index('href="/organize"')
+    page = Page(chat_client.get("/chat").text)
+    assert [e.tag for e in page.controls("q")] == ["textarea"]
+    links = page.links()
+    assert links.index("/chat") < links.index("/organize")
 
 
 def test_stream_emits_tokens_then_done_no_candidate_strip(chat_client):
     body = chat_client.get("/chat/stream?q=beach").text
-    assert "A beach " in body
-    assert "[photo:1]" in body       # citation passes through untouched, rendered inline
-    assert "event: done" in body
-    # No raw-candidate strip: the loosely-related retrieved set is never pushed to
-    # the client — only what the answer cites (design §6, §10).
-    assert "event: sources" not in body
+    assert _answer(body) == "A beach [photo:1]."
+    assert _names(body)[-1] == "done"
+    assert "sources" not in _names(body)
 
 
 def test_chat_page_shows_the_model_in_use(chat_client):
-    assert 'id="chat-model"' in chat_client.get("/chat").text
+    assert "gemma4-E2B" in visible_text(chat_client.get("/chat").text)
 
 
 def test_chat_names_the_selected_planner_slot_not_the_profile_default(chat_client):
@@ -71,19 +103,14 @@ def test_chat_names_the_selected_planner_slot_not_the_profile_default(chat_clien
     # the resident model was the one picked in the settings popup.
     conn = chat_client.app.state.context.conn
     set_setting(conn, APP_SCOPE, "model_slot.planner", "qwen3-vl-8b")
-    assert "qwen3-vl-8b" in chat_client.get("/chat").text
-
-    done = [ln for ln in chat_client.get("/chat/stream?q=beach").text.splitlines()
-            if ln.startswith("data:") and "model" in ln][-1]
-    assert json.loads(done[len("data:"):])["model"] == "qwen3-vl-8b"
+    assert "qwen3-vl-8b" in visible_text(chat_client.get("/chat").text)
+    assert _done(chat_client.get("/chat/stream?q=beach").text)["model"] == "qwen3-vl-8b"
 
 
 def test_stream_done_event_reports_model_and_decode_speed(chat_client):
-    body = chat_client.get("/chat/stream?q=beach").text
-    done = [ln for ln in body.splitlines() if ln.startswith("data:") and "model" in ln][-1]
-    stats = json.loads(done[len("data:"):])
-    assert stats["model"]  # the configured planner model, shown in the UI
-    assert "tok_per_sec" in stats and "tokens" in stats  # decode-speed readout
+    stats = _done(chat_client.get("/chat/stream?q=beach").text)
+    assert stats["model"]
+    assert "tok_per_sec" in stats and "tokens" in stats
 
 
 def test_only_cited_photos_are_persisted_not_the_candidate_set(chat_client):
@@ -91,31 +118,29 @@ def test_only_cited_photos_are_persisted_not_the_candidate_set(chat_client):
     # cited photo 1 must be stored/shown, so the "30 thumbnails, 1 dog" mismatch
     # can't happen.
     chat_client.get("/chat/stream?q=beach")
-    body = chat_client.get("/chat").text
-    assert "/thumb/1" in body
-    assert "/thumb/2" not in body
+    shown = _thumbs(chat_client.get("/chat").text)
+    assert "/thumb/1" in shown
+    assert "/thumb/2" not in shown
 
 
 def test_stream_says_so_when_nothing_retrieved(chat_client, monkeypatch):
     # No query -> no retrieval; the model is handed the no-match sentinel.
     fake_inf = FakeInferenceClient(streams=[["I have no photos matching that."]])
     monkeypatch.setattr(Settings, "build_inference_client", lambda self: (fake_inf, "fake"))
-    body = chat_client.get("/chat/stream?q=%20").text
-    assert "no photos matching" in body.lower()
+    assert "no photos matching" in _answer(chat_client.get("/chat/stream?q=%20").text).lower()
 
 
 def test_history_persists_and_renders_on_load(chat_client):
-    chat_client.get("/chat/stream?q=beach")          # streams + persists one turn
-    body = chat_client.get("/chat").text             # re-rendered from the DB
-    assert "beach" in body                            # the question survives reload
-    assert "/thumb/1" in body                         # the persisted answer's citation
+    chat_client.get("/chat/stream?q=beach")
+    body = chat_client.get("/chat").text
+    assert "beach" in visible_text(body)
+    assert "/thumb/1" in _thumbs(body)
 
 
 def test_new_session_clears_the_visible_history(chat_client):
     chat_client.get("/chat/stream?q=beach")
     chat_client.post("/chat/new")
-    body = chat_client.get("/chat").text
-    assert "beach" not in body                        # the fresh session is empty
+    assert "beach" not in visible_text(chat_client.get("/chat").text)
 
 
 def _searchable(conn, pid, caption, *, with_caption_vec=True):
@@ -146,10 +171,10 @@ def test_chat_grounds_only_on_the_agent_verified_match(settings, monkeypatch):
     _searchable(conn, 2, "a plate of pasta")
     with TestClient(app) as tc:
         body = tc.get("/chat/stream", params={"q": "a dog on a beach"}).text
-        assert "[photo:1]" in body
-        page = tc.get("/chat").text
-        assert "/thumb/1" in page
-        assert "/thumb/2" not in page          # the pasta photo was never grounded
+        assert "[photo:1]" in _answer(body)
+        shown = _thumbs(tc.get("/chat").text)
+        assert "/thumb/1" in shown
+        assert "/thumb/2" not in shown
 
 
 def test_chat_reports_nothing_found_when_floor_rejects_all(settings, monkeypatch):
@@ -166,9 +191,9 @@ def test_chat_reports_nothing_found_when_floor_rejects_all(settings, monkeypatch
     _searchable(conn, 1, "a plate of pasta", with_caption_vec=False)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream", params={"q": "a dog on a beach"}).text
-        assert "couldn't find" in body.lower()
-        assert "photo:" not in body            # nothing cited
-        assert "/thumb/1" not in tc.get("/chat").text
+        assert "couldn't find" in _answer(body).lower()
+        assert "photo:" not in _answer(body)
+        assert "/thumb/1" not in _thumbs(tc.get("/chat").text)
 
 
 def test_chat_total_count_question_answers_the_real_total_not_shown_photos(settings, monkeypatch):
@@ -186,15 +211,14 @@ def test_chat_total_count_question_answers_the_real_total_not_shown_photos(setti
         add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg")
     with TestClient(app) as tc:
         body = tc.get("/chat/stream", params={"q": question}).text
-    assert "12" in body           # the real total
-    assert fake.calls == []        # answered deterministically, the model untouched
+    assert "12" in _answer(body)
+    assert fake.calls == []
 
 
 def test_normal_answer_streams_no_memory_card(chat_client):
     # A non-memory question never carries a memory card — the event is exclusive to
     # "show me a memory" turns.
-    body = chat_client.get("/chat/stream?q=beach").text
-    assert "event: memory" not in body
+    assert "memory" not in _names(chat_client.get("/chat/stream?q=beach").text)
 
 
 def _seed_one_memory(conn):
@@ -216,9 +240,9 @@ def test_memory_show_streams_the_memory_card_with_chat_memory_links(settings, mo
     _seed_one_memory(app.state.context.conn)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream", params={"q": "show me my memory in borjomi"}).text
-    assert "event: memory" in body
-    assert "Trip to Borjomi" in body                     # the card's title
-    assert "ctx=chat-memory:memory-0" in body            # covers link into the memory grid
+    [card] = _memory_cards(body)
+    assert "Trip to Borjomi" in card.text
+    assert any("ctx=chat-memory:memory-0" in link for link in card.links())
 
 
 def test_show_all_memories_streams_a_card_per_memory(settings, monkeypatch):
@@ -239,9 +263,9 @@ def test_show_all_memories_streams_a_card_per_memory(settings, monkeypatch):
     ])
     with TestClient(app) as tc:
         body = tc.get("/chat/stream", params={"q": "show me all my memories"}).text
-    assert "event: memory" in body
-    assert "Trip to Borjomi" in body and "Tbilisi evening" in body   # a card each
-    assert 'no memory matches' not in body                           # no confabulation
+    titles = " | ".join(card.text for card in _memory_cards(body))
+    assert "Trip to Borjomi" in titles and "Tbilisi evening" in titles
+    assert "no memory matches" not in _answer(body)
 
 
 def test_memory_card_survives_reload_in_history(settings, monkeypatch):
@@ -255,9 +279,8 @@ def test_memory_card_survives_reload_in_history(settings, monkeypatch):
     with TestClient(app) as tc:
         tc.get("/chat/stream", params={"q": "show me my memory in borjomi"})
         page = tc.get("/chat").text
-    assert "Trip to Borjomi" in page
-    assert "ctx=chat-memory:memory-0" in page
-    assert 'class="msg-memory"' in page
+    assert "Trip to Borjomi" in visible_text(page)
+    assert any("ctx=chat-memory:memory-0" in link for link in Page(page).links())
 
 
 def test_stream_surfaces_error_instead_of_silent_no_answer(settings, monkeypatch):
@@ -271,15 +294,14 @@ def test_stream_surfaces_error_instead_of_silent_no_answer(settings, monkeypatch
     app = create_app(settings)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=should+I+walk+or+drive").text
-        assert "unavailable" in body.lower()   # a real error delta streamed to the UI
-        assert "event: done" in body           # the stream still closes cleanly
-        # the failed turn is persisted, so reload shows the error, not an empty bubble
-        assert "unavailable" in tc.get("/chat").text.lower()
+        assert "unavailable" in _answer(body).lower()
+        assert _names(body)[-1] == "done"
+        assert "unavailable" in visible_text(tc.get("/chat").text).lower()
 
 
 def test_count_question_streams_answer_not_no_answer(chat_client):
     body = chat_client.get("/chat/stream?q=how many images in my library?").text
-    assert "data:" in body and "event: done" in body   # streamed → not "(no answer)"
+    assert _answer(body) and _names(body)[-1] == "done"
 
 
 def test_count_question_answers_from_the_db_without_a_model(settings):
@@ -292,8 +314,8 @@ def test_count_question_answers_from_the_db_without_a_model(settings):
         add_photo(conn, photo_id=pid, content_hash=f"h{pid}", thumb_key=f"{pid}.jpg")
     with TestClient(app) as tc:
         body = tc.get("/chat/stream", params={"q": "how many photos do I have?"}).text
-    assert "3" in body                       # the real total, from the DB
-    assert "event: done" in body
+    assert "3" in _answer(body)
+    assert _names(body)[-1] == "done"
 
 
 def test_off_topic_question_is_answered_generally(settings, monkeypatch):
@@ -308,28 +330,25 @@ def test_off_topic_question_is_answered_generally(settings, monkeypatch):
     app = create_app(settings)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=should+I+walk+or+drive").text
-        assert "Walking" in body and "fine." in body      # answered from general knowledge
-        assert "only answer questions about your photos" not in body  # not refused
-        history = tc.get("/chat").text
-        assert "should I walk or drive" in history         # the turn is saved
-        assert "Walking is fine." in history               # persisted joined answer
+        assert _answer(body) == "Walking is fine."
+        history = visible_text(tc.get("/chat").text)
+        assert "should I walk or drive" in history
+        assert "Walking is fine." in history
 
 
 # --- Global toggles: guardrails + direct-answer (§10) -------------------------
 
 def test_chat_page_shows_toggles_with_defaults(chat_client):
     body = chat_client.get("/chat").text
-    assert 'name="guardrails"' in body and 'name="direct_answers"' in body
-    # direct answers ON by default (checked); guardrails OFF (unchecked)
-    assert "checked" in _input(body, "direct_answers")
-    assert "checked" not in _input(body, "guardrails")
+    assert _checked(body, "direct_answers")
+    assert not _checked(body, "guardrails")
 
 
 def test_prefs_post_persists_and_reflects(chat_client):
     chat_client.post("/chat/prefs", data={"guardrails": "on"})  # direct omitted -> off
     body = chat_client.get("/chat").text
-    assert "checked" in _input(body, "guardrails")
-    assert "checked" not in _input(body, "direct_answers")
+    assert _checked(body, "guardrails")
+    assert not _checked(body, "direct_answers")
 
 
 def test_guardrails_on_refuses_off_topic(settings, monkeypatch):
@@ -340,8 +359,8 @@ def test_guardrails_on_refuses_off_topic(settings, monkeypatch):
     set_prefs(app.state.context.conn, settings.owner_id, guardrails=True, direct_answers=True)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=should+I+walk+or+drive").text
-    assert "only answer questions about your photos" in body.lower()
-    assert "event: done" in body
+    assert "only answer questions about your photos" in _answer(body).lower()
+    assert _names(body)[-1] == "done"
 
 
 def test_guardrails_off_answers_off_topic_generally(settings, monkeypatch):
@@ -353,8 +372,7 @@ def test_guardrails_off_answers_off_topic_generally(settings, monkeypatch):
     app = create_app(settings)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=should+I+walk+or+drive").text
-    assert "Walking" in body
-    assert "only answer questions about your photos" not in body.lower()
+    assert _answer(body) == "Walking is fine."
 
 
 def test_direct_off_counts_go_through_the_agentic_count_tool(settings, monkeypatch):
@@ -374,8 +392,7 @@ def test_direct_off_counts_go_through_the_agentic_count_tool(settings, monkeypat
     set_prefs(conn, settings.owner_id, guardrails=False, direct_answers=False)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=how+many+photos+do+I+have").text
-    assert "event: done" in body
-    # the REAL count reached the final grounded prompt as a fact line
+    assert _names(body)[-1] == "done"
     final_msgs = fake.calls[-1][1]
     assert "count: 7" in final_msgs[1]["content"]
 
@@ -392,8 +409,8 @@ def test_direct_off_memory_show_has_no_card(settings, monkeypatch):
     set_prefs(app.state.context.conn, settings.owner_id, guardrails=False, direct_answers=False)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=show+me+my+memories").text
-    assert "event: memory" not in body
-    assert "event: done" in body
+    assert "memory" not in _names(body)
+    assert _names(body)[-1] == "done"
 
 
 def test_guardrails_on_never_refuses_an_app_count_question(settings, monkeypatch):
@@ -417,8 +434,8 @@ def test_guardrails_on_never_refuses_an_app_count_question(settings, monkeypatch
     set_prefs(conn, settings.owner_id, guardrails=True, direct_answers=False)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=how+many+photos+do+I+have").text
-    assert "only answer questions about your photos" not in body.lower()  # NOT refused
-    assert "count: 4" in fake.calls[-1][1][1]["content"]                  # real count gathered
+    assert "only answer questions about your photos" not in _answer(body).lower()
+    assert "count: 4" in fake.calls[-1][1][1]["content"]
 
 
 def _chat_app(settings, monkeypatch, fake_inf):
@@ -512,8 +529,8 @@ def test_guardrails_on_still_routes_and_can_refuse(settings, monkeypatch):
     set_prefs(app.state.context.conn, 1, guardrails=True, direct_answers=True)
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=what%20is%20the%20capital%20of%20France").text
-    assert len(fake.complete_kwargs) == 1    # the router DID run
-    assert "only answer questions about your photos" in body
+    assert len(fake.complete_kwargs) == 1
+    assert "only answer questions about your photos" in _answer(body)
 
 
 def test_the_photo_context_is_bounded_to_fit_the_smallest_context(conn):
@@ -576,8 +593,8 @@ def test_a_turn_records_and_renders_its_duration_and_time(settings, monkeypatch)
         body = tc.get("/chat/stream?q=hello").text
     # Announced BEFORE the answer, on its own event, so the UI can print it above
     # the bubble as the first token lands — not after the whole answer has streamed.
-    assert body.index("event: thinking") < body.index("data:")
-    assert '"elapsed_ms"' in body
+    name, data = _events(body)[0]
+    assert name == "thinking" and "elapsed_ms" in data
 
     row = conn.execute("SELECT elapsed_ms FROM chat_messages ORDER BY id DESC").fetchone()
     assert row["elapsed_ms"] is not None and row["elapsed_ms"] >= 0
@@ -623,8 +640,8 @@ def test_a_count_line_can_never_become_a_photo_citation(settings, monkeypatch):
     with TestClient(app) as tc:
         body = tc.get("/chat/stream?q=find%20me%20all%20photos%20with%20dog").text
 
-    assert "[photo:1]" not in body            # the fabrication never reaches the user
-    assert "You have 1 photo of a dog" in body  # the prose itself is untouched
+    assert "[photo:1]" not in _answer(body)
+    assert "You have 1 photo of a dog" in _answer(body)
     # ...and it is not persisted either, so a reload cannot resurrect it.
     row = conn.execute("SELECT answer, sources FROM chat_messages ORDER BY id DESC").fetchone()
     assert "[photo:1]" not in row["answer"]
@@ -658,15 +675,35 @@ def test_the_recorded_wait_excludes_streaming_time(settings, monkeypatch):
     assert row["elapsed_ms"] < 100
 
 
-def test_a_bfcache_return_reloads_only_the_chat_page():
-    # The pageshow listener outlives a boosted move from Chat to Organize, so it must
-    # not reload Organize when a film closes back to it (design §13.1).
-    import pathlib
+PAGESHOW_HARNESS = r"""
+const DATA = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const listeners = [];
+let reloads = 0;
+const window = globalThis;
+window.addEventListener = (type, fn) => { if (type === 'pageshow') listeners.push(fn); };
+globalThis.location = { reload() { reloads += 1; } };
+globalThis.t = (text) => text;
+globalThis.document = {
+  getElementById: (id) => (id === 'chat-q' && DATA.onChat ? { dataset: { wired: '1' } } : null),
+  createElement: () => ({}),
+};
+for (let i = 0; i < DATA.loads; i++) { (0, eval)(DATA.source); }
+listeners.forEach((fn) => fn({ persisted: DATA.persisted }));
+console.log(JSON.stringify({ listeners: listeners.length, reloads }));
+"""
 
-    source = pathlib.Path("web/static/chat.js").read_text()
-    assert "window.__chatPageshowWired" in source
-    listener = re.search(r'window\.addEventListener\("pageshow",.*?\}\);', source, re.DOTALL)
-    assert listener, "no pageshow listener"
-    assert re.search(r'if \(e\.persisted && document\.getElementById\("chat-q"\)\)\s*location\.reload\(\)',
-                     listener.group(0))
-    assert source.count("location.reload()") == 1
+
+@needs_node
+@pytest.mark.parametrize(("on_chat", "persisted", "reloads"), [
+    pytest.param(True, True, 1, id="chat-from-bfcache"),
+    pytest.param(False, True, 0, id="organize-after-a-boosted-move"),
+    pytest.param(True, False, 0, id="chat-fresh-load"),
+])
+def test_a_bfcache_return_reloads_only_the_chat_page(on_chat, persisted, reloads):
+    data = {"source": CHAT_JS.read_text(encoding="utf-8"), "loads": 2, "onChat": on_chat,
+            "persisted": persisted}
+    done = subprocess.run(["node", "-e", PAGESHOW_HARNESS], input=json.dumps(data),
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+
+    assert json.loads(done.stdout) == {"listeners": 1, "reloads": reloads}

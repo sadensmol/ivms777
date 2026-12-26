@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from db.settings import set_setting
+from tests.pages import Page, html_lang, visible_text
 from tests.test_web_voices import needs_node
 from web.app import create_app
 
@@ -43,7 +44,7 @@ def test_a_boosted_click_from_an_english_page_after_a_switch_goes_to_its_url(cli
 
     assert response.status_code == 200
     assert response.headers["X-UI-Language-Stale"] == "1"
-    assert '<html lang="ru">' in response.text
+    assert html_lang(response.text) == "ru"
     assert "HX-Redirect" not in response.headers and "HX-Refresh" not in response.headers
 
 
@@ -76,7 +77,7 @@ def test_a_post_from_an_english_page_after_a_switch_is_still_done(client):
                            headers={"HX-Request": "true", "X-UI-Language": "en"})
 
     assert response.status_code == 200
-    assert PERSON in response.text
+    assert PERSON in visible_text(response.text)
     assert "X-UI-Language-Stale" not in response.headers and "HX-Refresh" not in response.headers
 
 
@@ -91,7 +92,8 @@ def test_every_page_sends_its_language_with_its_htmx_requests(client):
     _choose(client, "ru")
 
     for page in ("/library", "/upload", "/people"):
-        assert """<body hx-headers='{"X-UI-Language": "ru"}'>""" in client.get(page).text
+        [body] = Page(client.get(page).text).find_all("body")
+        assert json.loads(body.attrs["hx-headers"]) == {"X-UI-Language": "ru"}
 
 
 def test_the_current_language_is_read_without_a_cache(client):

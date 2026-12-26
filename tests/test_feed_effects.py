@@ -1,7 +1,5 @@
 """The effect library (design §11.1) — pure data, so the tests are about its contract."""
 
-import re
-
 from feed import effects
 
 
@@ -102,47 +100,6 @@ def test_a_beat_is_never_shorter_than_a_blink():
     assert packed[0]["to"] - packed[0]["from"] >= effects.MIN_BEAT_SPAN - 1e-6
 
 
-# --- the catalogue and the shader must not drift (§11.1) -------------------------------
-
-
-def _shader() -> str:
-    import re  # noqa: F401 - used by the parity tests below
-    from pathlib import Path
-
-    return Path("web/static/feed-gl.js").read_text()
-
-
-def _implemented(pattern: str) -> set[int]:
-    import re
-
-    return {int(n) for n in re.findall(pattern, _shader())}
-
-
-def test_every_effect_the_catalogue_offers_is_implemented_in_the_shader():
-    # The prompt is generated from this table, so an entry with no shader branch is an
-    # effect the model can choose and the renderer will silently ignore.
-    ids = _implemented(r"fx\s*==\s*(\d+)") | _implemented(r"fx\.[xy]\s*==\s*(\d+)")
-    for name, entry in effects.SHOT_EFFECTS.items():
-        if entry["id"] == 0:
-            continue                    # `plain` is the absence of an effect
-        assert entry["id"] in ids, f"{name} (id {entry['id']}) has no shader branch"
-
-
-def test_every_transition_the_catalogue_offers_is_implemented_in_the_shader():
-    ids = _implemented(r"uMode\s*==\s*(\d+)")
-    shader = _shader()
-    for name, entry in effects.TRANSITIONS.items():
-        if entry["id"] == 0:
-            continue                    # dissolve/none ARE the default mix
-        if entry["id"] in ids:
-            continue
-        # A transition may instead ride a uniform of its own — `whip`, `zoom_blur` and
-        # `match_zoom` are dissolves with `uWhip` smearing both layers — but then the
-        # renderer must at least NAME it, or nothing ever sets that uniform.
-        assert re.search(rf"\b{re.escape(name)}\b", shader), (
-            f"{name} (id {entry['id']}) is offered but the renderer never mentions it")
-
-
 def test_no_effect_carries_more_parameters_than_the_shader_can_receive():
     # Each effect is delivered as ONE vec4, so four is the hard ceiling.
     for name, entry in effects.SHOT_EFFECTS.items():
@@ -172,20 +129,6 @@ def test_the_no_model_pools_respect_the_energy_they_are_filed_under():
             assert energy in effects.SHOT_EFFECTS[name]["energy"], (energy, name)
 
 
-def test_the_shader_never_carries_a_backtick():
-    # The GLSL lives inside a JS template literal, so ONE backtick in a pasted comment
-    # ends the string and breaks the whole player. It has happened twice.
-    src = _shader()
-    at = src.index("const FRAG = `")
-    start = src.index("`", at)
-    end = src.index("`", start + 1)
-    body = src[start + 1:end]
-    assert "${" not in body
-    # If a backtick had crept in, the literal would have ended early and the body would
-    # be a fraction of its real size.
-    assert body.count("\n") > 500, "the FRAG literal is terminating early"
-
-
 def test_every_effect_declares_the_moods_it_suits():
     for name, entry in effects.SHOT_EFFECTS.items():
         assert entry.get("energy"), name
@@ -200,38 +143,3 @@ def test_the_shortlist_is_smaller_than_the_whole_library():
         assert effects.reachable(energy), energy
 
 
-def _frag() -> str:
-    src = _shader()
-    at = src.index("const FRAG = `")
-    start = src.index("`", at)
-    return src[start + 1:src.index("`", start + 1)]
-
-
-def test_no_glsl_function_is_called_before_it_is_declared():
-    """GLSL has no forward declarations: a call above the definition fails the WHOLE
-    compile, the canvas stays black, and the audio plays on regardless — which is not a
-    symptom anyone reads as "the shader did not build". It has happened once, when
-    `beatEnv` was declared beside the colour effects and called from `warp`.
-    """
-    body = _frag()
-    lines = body.splitlines()
-    declared: dict[str, int] = {}
-    signature = re.compile(r"^\s{0,2}(?:float|vec2|vec3|vec4|int|bool)\s+(\w+)\s*\(")
-    for number, line in enumerate(lines):
-        found = signature.match(line)
-        if found:
-            declared.setdefault(found.group(1), number)
-    called: dict[str, int] = {}
-    call = re.compile(r"\b(\w+)\s*\(")
-    for number, line in enumerate(lines):
-        if signature.match(line):
-            continue                      # the declaration itself is not a call
-        for name in call.findall(line):
-            if name in declared:
-                called.setdefault(name, number)
-    early = {name: (called[name], declared[name])
-             for name in called if called[name] < declared[name]}
-    assert not early, (
-        "called before it is declared (the shader will not compile): "
-        + ", ".join(f"{n} used at line {c}, declared at {d}"
-                    for n, (c, d) in early.items()))

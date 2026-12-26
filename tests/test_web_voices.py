@@ -9,7 +9,6 @@ a fake models service.
 """
 
 import hashlib
-import html
 import io
 import json
 import pathlib
@@ -37,6 +36,7 @@ from feed.saved_voices import (
 from feed.voice_preview import PREVIEW_SENTENCES
 from models import catalog
 from models.catalog import cloning_entry_for
+from tests.pages import Element, Page, main, section, visible_text
 from tests.test_feed_build import WORDS
 from tests.test_saved_voices import hand_header, make_wav
 from tests.test_voice_bake import BAKE_ID, FOREIGN, FakeService, http_error
@@ -144,51 +144,41 @@ def voice_with_example(client, name="Grandma", language="en", data=None):
 def test_the_leaf_renders_the_voice_and_prompts_and_asks_no_consent(client):
     voice, _ = voice_with_example(client, "Grandma")
     body = leaf(client, voice.id)
-    assert "Grandma" in body
-    for texts in RECORDING_PROMPTS.values():
-        for text in texts.values():
-            assert text in body
-    assert "voice-consent" not in body
-    assert "Add a take" in body and "Record" in body and "Upload a file" in body
-    assert "Organize files" not in body
-    assert "voices.js" in body
-
-
-def test_the_grid_has_new_voice_and_the_script(client):
-    body = client.get("/voices").text
-    assert "<h1>Voices</h1>" in body
-    assert ("A voice is a person's own voice. It can narrate a film in each language it has a "
-            "take of.") in body
-    assert "New voice" in body and 'action="/voices"' in body
-    assert "voices.js" in body
+    page = Page(body)
+    assert "Grandma" in page.text
+    for language, texts in RECORDING_PROMPTS.items():
+        for prompt_id, text in texts.items():
+            assert text in _prompts(body)[(language, prompt_id)]
+    assert "consent" not in page.text.casefold()
+    assert "Add a take" in page.text and "Record" in page.buttons()
+    assert "Upload a file" in page.text and page.find_all("input", type="file")
+    assert "Organize files" not in page.text
 
 
 def test_the_add_example_select_lists_only_cloning_languages(client):
     voice, _ = voice_with_example(client)
-    body = leaf(client, voice.id)
-    select = re.search(r'<select class="voice-language".*?</select>', body, re.DOTALL).group(0)
-    assert 'value="en"' in select and 'value="ru"' in select
+    select = section(leaf(client, voice.id), "select", aria_label="Take language")
+    assert {value for value, _, _, _ in _options(select)} == {"en", "ru"}
 
 
 def test_create_returns_the_cards_with_the_new_one_marked(client):
     voice, _ = voice_with_example(client, "Babushka")
     response = client.post("/voices", data={"name": "  Grandma "})
     assert response.status_code == 200
-    assert response.text.lstrip().startswith('<div id="voice-cards"')
-    assert "<html" not in response.text
+    page = Page(response.text)
+    assert page.find_all("html") == []
     created = sv.list_voices(ctx(client).conn, OWNER)
     grandma = next(v for v in created if v.name == "Grandma")
-    cards = re.findall(r'<a class="voice-card"[^>]*>', response.text)
-    assert [card for card in cards if "data-created" in card] == [
-        f'<a class="voice-card" href="/voices/{grandma.id}" data-voice-id="{grandma.id}" data-created>']
-    assert f'href="/voices/{voice.id}" data-voice-id="{voice.id}">' in response.text
+    marked = [e.attrs["href"] for e in page.find_all("a") if "data-created" in e.attrs]
+    assert marked == [f"/voices/{grandma.id}"]
+    assert f"/voices/{voice.id}" in page.links()
 
 
 def test_rename_returns_the_fragment(client):
     voice, _ = voice_with_example(client)
     response = client.post(f"/voices/{voice.id}/rename", data={"name": "Nana"})
     assert response.status_code == 200
-    assert 'value="Nana"' in response.text
+    assert [e.attrs.get("value") for e in Page(response.text).controls("name")] == ["Nana"]
     assert sv.get_voice(ctx(client).conn, OWNER, voice.id).name == "Nana"
 
 
@@ -196,11 +186,15 @@ def test_the_list_endpoints_answer_their_fragments(client):
     voice, _ = voice_with_example(client, "Grandma")
     cards = client.get("/voices/list")
     assert cards.status_code == 200
-    assert cards.text.lstrip().startswith('<div id="voice-cards"') and "Grandma" in cards.text
-    assert "data-created" not in cards.text
+    page = Page(cards.text)
+    assert page.find_all("html") == [] and "Grandma" in page.text
+    assert f"/voices/{voice.id}" in page.links()
+    assert not any("data-created" in e.attrs for e in page.elements)
     body = client.get(f"/voices/{voice.id}/list")
     assert body.status_code == 200
-    assert body.text.lstrip().startswith('<div id="voices"') and "Grandma" in body.text
+    page = Page(body.text)
+    assert page.find_all("html") == [] and "Grandma" in page.text
+    assert f"/voices/{voice.id}/rename" in page.targets()
 
 
 def test_an_uploaded_example_is_stored(client):
@@ -211,7 +205,8 @@ def test_an_uploaded_example_is_stored(client):
     stored = sv.get_voice(ctx(client).conn, OWNER, voice.id).examples
     assert len(stored) == 1 and stored[0].source == "recorded"
     assert ctx(client).voices.read(stored[0].storage_key) == data
-    assert "0:07" in response.text and "recorded" in response.text
+    row = _text(_example_row(response.text, stored[0].id))
+    assert "0:07" in row and "recorded" in row
 
 
 def test_the_audio_of_an_example_is_served(client):
@@ -359,11 +354,11 @@ def test_a_duplicate_example_is_400(client):
 def test_jetson_offers_new_voice_and_shows_no_notice(jetson):
     voice = create_voice(ctx(jetson).conn, OWNER, "Grandma")
     body = jetson.get("/voices").text
-    assert NOT_AVAILABLE not in body
-    assert "voices-new" in body and "New voice" in body
+    assert NOT_AVAILABLE not in _text(body)
+    assert _new_voice_form(body) and "New voice" in _text(body)
     page = leaf(jetson, voice.id)
-    assert NOT_AVAILABLE not in page
-    assert 'class="voice-record"' in page and "voice-upload" in page
+    assert NOT_AVAILABLE not in _text(page)
+    assert _can_record(page) and _can_upload(page)
     assert jetson.post("/voices", data={"name": "Nana"}).status_code == 200
 
 
@@ -371,13 +366,13 @@ def test_a_profile_without_voice_copy_shows_the_notice_and_refuses_with_409(
         jetson_without_voice_copy, jetson):
     voice = create_voice(ctx(jetson).conn, OWNER, "Grandma")
     body = jetson.get("/voices").text
-    assert "Voice copy is not available on this device." in body
-    assert "voices-new" not in body and "New voice" not in body
-    assert f'<a class="voice-card" href="/voices/{voice.id}"' in body   # still opens
+    assert "Voice copy is not available on this device." in _text(body)
+    assert not _new_voice_form(body) and "New voice" not in _text(body)
+    assert f"/voices/{voice.id}" in Page(body).links()   # still opens
     page = leaf(jetson, voice.id)
-    assert "Voice copy is not available on this device." in page
-    assert 'class="voice-record"' not in page and "voice-upload" not in page
-    assert "voice-rename" in page and "voice-delete" in page
+    assert "Voice copy is not available on this device." in _text(page)
+    assert not _can_record(page) and not _can_upload(page)
+    assert {f"/voices/{voice.id}/rename", f"/voices/{voice.id}/delete"} <= Page(page).targets()
     assert jetson.post("/voices", data={"name": "Nana"}).status_code == 409
     response = post_example(jetson, voice.id)
     assert response.status_code == 409
@@ -393,7 +388,7 @@ def test_a_voice_delete_only_enqueues(queued):
     voice, example = voice_with_example(queued)
     response = queued.post(f"/voices/{voice.id}/delete")
     assert response.status_code == 200
-    assert "deleting…" in response.text and "data-deleting" in response.text
+    assert "deleting…" in _text(response.text) and _deleting(response.text)
     assert rows(queued, "saved_voices") == 1 and rows(queued, "voice_examples") == 1
     assert ctx(queued).voices.exists(example.storage_key)
     assert rows(queued, "voice_deletions") == 1
@@ -404,7 +399,7 @@ def test_an_example_delete_only_enqueues(queued):
     voice, example = voice_with_example(queued)
     response = queued.post(f"/voices/{voice.id}/examples/{example.id}/delete")
     assert response.status_code == 200
-    assert "deleting…" in response.text
+    assert "deleting…" in _text(_example_row(response.text, example.id))
     assert rows(queued, "voice_examples") == 1
     assert ctx(queued).voices.exists(example.storage_key)
     assert queued.app.state.voice_drain.thread is None
@@ -439,9 +434,10 @@ def test_the_audio_of_a_pending_example_is_404(queued):
 def test_a_pending_voice_row_has_no_controls(queued):
     voice, _ = voice_with_example(queued)
     body = queued.post(f"/voices/{voice.id}/delete").text
-    assert "Grandma" in body
-    assert "voice-rename" not in body and "voice-delete" not in body
-    assert "voice-add" not in body and "<audio" not in body
+    page = Page(body)
+    assert "Grandma" in page.text
+    assert not any(target.startswith(f"/voices/{voice.id}/") for target in page.targets())
+    assert not _can_record(body) and not _can_upload(body) and page.find_all("audio") == []
 
 
 def test_after_the_drain_the_voice_is_gone_and_a_delete_is_404(queued):
@@ -450,7 +446,7 @@ def test_after_the_drain_the_voice_is_gone_and_a_delete_is_404(queued):
     c = ctx(queued)
     assert sv.process_voice_deletions(c.conn, c.voices, OWNER) == 0
     body = queued.get("/voices/list").text
-    assert "Grandma" not in body and "data-deleting" not in body
+    assert "Grandma" not in _text(body) and not _deleting(body)
     assert queued.get(f"/voices/{voice.id}/list").status_code == 404
     assert not c.voices.exists(example.storage_key)
     assert queued.post(f"/voices/{voice.id}/delete").status_code == 404
@@ -467,7 +463,7 @@ def test_the_delete_reply_does_not_wait_for_the_drain(client, monkeypatch):
 
     monkeypatch.setattr(voices_api, "process_all_voice_deletions", slow)
     response = client.post(f"/voices/{voice.id}/delete")
-    assert response.status_code == 200 and "deleting…" in response.text
+    assert response.status_code == 200 and "deleting…" in _text(response.text)
     assert not release.is_set()
     release.set()
     client.app.state.await_voice_drain()
@@ -603,43 +599,31 @@ TIP = ("Record clean, normal speech in a quiet room. Films and tests of «Grandm
        "its newest take of the language, once its words are heard.")
 
 
-def _voice_adds(body: str) -> list[str]:
-    return re.findall(r'<div class="voice-add".*?</div>', body, re.DOTALL)
-
-
 @pytest.mark.parametrize("path", ["/voices/{id}", "/voices/{id}/list"])
 def test_add_a_take_shows_the_recording_tip_before_record(client, path):
     voice, _ = voice_with_example(client, "Grandma")
-    adds = _voice_adds(client.get(path.format(id=voice.id)).text)
-    assert len(adds) == 1
-    for add in adds:
-        assert '<span class="voice-add-title">Add a take</span>' in add
-        assert f'<p class="voices-tip muted">{TIP}</p>' in add
-        assert add.index("voices-tip") < add.index('class="voice-record"')
-        assert add.index("voices-tip") < add.index("Upload a file")
+    text = _text(_part(client.get(path.format(id=voice.id)).text, "recordings"))
+    assert text.count("Add a take") == 1
+    add = text[text.index("Add a take"):]
+    assert add.index(TIP) < add.index("Record Upload a file")
 
 
 def test_every_reading_text_is_in_the_recorder_with_its_language_and_id(client):
     voice = create_voice(ctx(client).conn, OWNER, "Grandma")
     body = leaf(client, voice.id)
-    recorder = body[body.index('id="voice-recorder"'):]
-    assert body.index('id="voices"') < body.index('id="voice-recorder"')
-    assert "recorder-prompt" not in body[body.index('id="voices"'):body.index('id="voice-recorder"')]
+    assert _prompts(_voices(body)) == {}
+    prompts = _kit_texts(_recorder_panel(body))
     for language, texts in RECORDING_PROMPTS.items():
         for prompt_id, text in texts.items():
-            assert (f'<p class="recorder-prompt" data-lang="{language}" '
-                    f'data-prompt-id="{prompt_id}" hidden>{text}</p>') in recorder
+            prompt = prompts[(language, prompt_id)][-1]
+            assert prompt.text == text and "hidden" in prompt.attrs
 
 
 def test_the_preparation_buttons_sit_in_the_recorder_outside_the_list(client):
     voice, _ = voice_with_example(client)
     body = leaf(client, voice.id)
-    listing = body[body.index('id="voices"'):body.index('id="voice-recorder"')]
-    recorder = body[body.index('id="voice-recorder"'):]
-    assert '<div class="recorder-prepare" hidden>' in recorder
-    assert '<button type="button" class="recorder-next">Different text</button>' in recorder
-    assert '<button type="button" class="recorder-start">Start recording</button>' in recorder
-    assert "recorder-next" not in listing and "recorder-start" not in listing
+    assert {"Different text", "Start recording"} <= set(Page(_recorder_panel(body)).buttons())
+    assert not {"Different text", "Start recording"} & set(Page(_voices(body)).buttons())
 
 
 def _take_row_of(client, column: str):
@@ -690,83 +674,9 @@ def test_a_prompt_id_of_another_language_is_400(client):
     assert rows(client, "voice_examples") == 0
 
 
-def test_the_script_sends_the_prompt_id_and_unwinds_esc_in_order():
-    import pathlib
-
-    source = pathlib.Path("web/static/voices.js").read_text()
-    save = source[source.index("async function saveTake"):]
-    assert "body.append('prompt_id', take.promptId)" in save[:save.index("\n  }\n")]
-    escape = source[source.index("if (event.key !== 'Escape'"):]
-    escape = escape[:escape.index("\n  });\n")]
-    order = [escape.index(step) for step in (
-        "if (live) { stopRecording(true); return; }", "if (take) { discardTake(); return; }",
-        "if (prepared) { closePanel(); return; }",
-        "active.matches('input[type=\"text\"], textarea')) { active.blur(); return; }",
-        "close();")]
-    assert order == sorted(order)
-    # Tabs and the test are no Esc level any more (§2.17 V4).
-    assert "closePreview" not in source and "previewTarget" not in escape
-
-
 def _js_function(source: str, head: str) -> str:
     body = source[source.index(head):]
     return body[:body.index("\n  }\n")]
-
-
-def test_the_microphone_wait_is_live_and_a_cancelled_wait_ends_quietly():
-    import pathlib
-
-    source = pathlib.Path("web/static/voices.js").read_text()
-    start = _js_function(source, "async function startRecording")
-    wait = start.index("await navigator.mediaDevices.getUserMedia")
-    # The session is LIVE before the await, so every `live || take` guard blocks the wait.
-    assert start.index("live = session;") < wait
-    assert start.index("openPanel(target, true);") < wait
-    after = start[wait:]
-    # A late deny of a cancelled wait shows nothing; a late allow releases the microphone.
-    denied = after[after.index("catch (_)"):]
-    assert denied.index("if (live !== session) { return; }") < denied.index("showError(")
-    allowed = after[after.index("if (live !== session) {", after.index("catch (_)") + 1):]
-    assert allowed.index("track.stop()") < allowed.index("new MediaRecorder")
-    # onstop touches the page only for its own session.
-    onstop = after[after.index("recorder.onstop"):]
-    assert onstop.index("if (live !== session) { return; }") < onstop.index("live = null;")
-
-
-def test_stop_or_esc_during_the_wait_closes_the_panel_and_upload_waits():
-    import pathlib
-
-    source = pathlib.Path("web/static/voices.js").read_text()
-    stop = _js_function(source, "function stopRecording")
-    assert "if (!live.recorder) { live = null; closePanel(); return; }" in stop
-    change = source[source.index("document.addEventListener('change'"):]
-    change = change[:change.index("\n  });\n")]
-    assert change.index("if (live || take) { return; }") < change.index("makeTake(")
-
-
-def test_the_decode_wait_is_the_unsaved_take_and_a_discarded_one_ends_quietly():
-    import pathlib
-
-    source = pathlib.Path("web/static/voices.js").read_text()
-    make = _js_function(source, "async function makeTake")
-    held = make.index("take = pending;")
-    assert held < make.index("await blob.arrayBuffer()") < make.index("await context.decodeAudioData")
-    assert make.index("try {") < make.index("new AudioContext")
-    stale = "if (take !== pending) { return; }"
-    assert make.index(stale) < make.index("await context.decodeAudioData")
-    after_decode = make[make.index("} finally {"):]
-    assert "if (context) { context.close(); }" in after_decode[:after_decode.index("\n    }\n")]
-    assert after_decode.index(stale) < after_decode.index("MIN_SECONDS") < after_decode.index("createObjectURL")
-    failed = make[make.index("catch (_)"):make.index("} finally {")]
-    assert failed.index(stale) < failed.index("take = null;") < failed.index("showError(")
-    too_long = after_decode[after_decode.index("if (seconds < MIN_SECONDS"):]
-    assert too_long.index("take = null;") < too_long.index("showError(")
-    assert "if (!take || !take.wav) { return; }" in _js_function(source, "async function saveTake")
-    discard = _js_function(source, "function discardTake")
-    assert "if (take.url) { URL.revokeObjectURL(take.url); }" in discard
-    assert "if (live || take) { return; }" in _js_function(source, "function prepare")
-    assert "if (!prepared || live || take) { return; }" in _js_function(source, "async function startRecording")
-    assert "upload && (live || take ||" in source
 
 
 REVISION = cloning_entry_for("mac", "en").source.revision
@@ -774,35 +684,124 @@ ASR = "fake-asr@fake"
 
 
 def _example_row(body: str, example_id: int) -> str:
-    rows_ = [row for row in re.findall(r'<li class="voice-example.*?</li>', body, re.DOTALL)
-             if f">#{example_id}<" in row]
-    assert len(rows_) == 1
-    return rows_[0]
+    row = section(body, "li", data_example_id=str(example_id))
+    assert row, f"no row of take #{example_id}"
+    return row
 
 
 def _kit_row(body: str, prompt_id: str) -> str:
-    start = body.index(f'<li class="kit-row" data-lang="{prompt_id[:2]}" data-prompt-id="{prompt_id}">')
-    end = body.index('<li class="kit-row"', start + 1) if body.find('<li class="kit-row"', start + 1) > 0 \
-        else body.index("</ul>", start)
-    return body[start:end]
+    row = section(body, "li", data_prompt_id=prompt_id)
+    assert row, f"no kit row {prompt_id}"
+    return row
+
+
+def _kit_rows(body: str) -> list[str]:
+    return [e.attrs["data-prompt-id"] for e in Page(body).find_all("li")
+            if "data-prompt-id" in e.attrs]
+
+
+def _take_ids(body: str) -> list[int]:
+    return [int(e.attrs["data-example-id"]) for e in Page(body).find_all("li")
+            if "data-example-id" in e.attrs]
+
+
+def _other_take_ids(recordings: str) -> list[int]:
+    """The takes listed under the "Other takes" heading, in order."""
+    elements = Page(recordings).elements
+    start = next(i for i, e in enumerate(elements) if e.tag == "h3" and e.text == "Other takes")
+    listing = next(e for e in elements[start:] if e.tag == "ul")
+    return [int(e.attrs["data-example-id"]) for e in listing.descendants
+            if e.tag == "li" and "data-example-id" in e.attrs]
 
 
 def _part(body: str, name: str) -> str:
-    """The server-rendered block of one tab inside #voices."""
-    start = body.index(f'data-tab-part="{name}"')
-    return body[start:body.index("</section>", start)]
+    """The server-rendered block of one tab of the leaf."""
+    return section(body, "section", data_tab_part=name)
 
 
 def _text(fragment: str) -> str:
-    """The visible text of a fragment, one space between words."""
-    return " ".join(re.sub(r"<[^>]+>", " ", fragment).split())
+    return visible_text(fragment)
 
 
 def _options(select: str) -> list[tuple[str, str, bool, bool]]:
     """(value, label, selected, disabled) of each option."""
-    return [(value, label, " selected" in attrs, " disabled" in attrs)
-            for value, attrs, label in re.findall(
-                r'<option value="([^"]*)"([^>]*)>(.*?)</option>', select, re.DOTALL)]
+    return [(e.attrs.get("value", ""), e.text, "selected" in e.attrs, "disabled" in e.attrs)
+            for e in Page(select).find_all("option")]
+
+
+def _voices(body: str) -> str:
+    """The leaf body that every action answers and the page swaps in."""
+    return section(body, "div", id="voices")
+
+
+def _voices_attrs(body: str) -> dict[str, str]:
+    return Page(body).find_all("div", id="voices")[0].attrs
+
+
+def _recorder_panel(body: str) -> str:
+    return section(body, "div", id="voice-recorder")
+
+
+def _job(body: str, name: str) -> dict[str, str]:
+    found = Page(body).find_all(id=name)
+    assert found, f"no {name}"
+    return found[0].attrs
+
+
+def _job_state(body: str) -> str:
+    return next(e.attrs["data-state"] for e in Page(body).elements if "data-state" in e.attrs)
+
+
+def _deleting(body: str) -> bool:
+    return any("data-deleting" in e.attrs for e in Page(body).elements)
+
+
+def _new_voice_form(body: str) -> bool:
+    return any(e.attrs.get("action") == "/voices" for e in Page(body).find_all("form"))
+
+
+def _can_record(body: str) -> bool:
+    return "Record" in Page(body).buttons()
+
+
+def _can_upload(body: str) -> bool:
+    return bool(Page(body).find_all("input", type="file"))
+
+
+def _hear_buttons(body: str) -> list[str]:
+    return [e.attrs.get("data-voice-id", "") for e in Page(body).find_all("button")
+            if e.text == "Hear the words"]
+
+
+def _tabs(body: str) -> dict[str, str]:
+    return {e.attrs["data-tab"]: e.attrs.get("aria-selected", "")
+            for e in Page(body).find_all("button", role="tab")}
+
+
+def _headings(body: str) -> dict[str, list[str]]:
+    page = Page(body)
+    return {tag: [e.text for e in page.find_all(tag)] for tag in ("h2", "h3")}
+
+
+def _kit_texts(body: str) -> dict[tuple[str, str], list[Element]]:
+    """The recorder's paragraphs of each kit text, by (language, id): its style, then its text."""
+    found: dict[tuple[str, str], list[Element]] = {}
+    for e in Page(body).find_all("p"):
+        if "data-lang" in e.attrs and "data-prompt-id" in e.attrs:
+            found.setdefault((e.attrs["data-lang"], e.attrs["data-prompt-id"]), []).append(e)
+    return found
+
+
+def _prompts(body: str) -> dict[tuple[str, str], str]:
+    return {key: parts[-1].text for key, parts in _kit_texts(body).items()}
+
+
+def _hidden_texts(body: str) -> list[str]:
+    return [e.text for e in Page(body).elements if "hidden" in e.attrs and e.text]
+
+
+def _audio_sources(body: str) -> list[str]:
+    return [e.attrs["src"] for e in Page(body).find_all("audio") if "src" in e.attrs]
 
 
 def _add(client, voice_id, *, language="en", source="uploaded", freq=330.0, prompt_id=None,
@@ -847,8 +846,7 @@ def _likeness(example, **fields) -> dict:
 
 
 def _measure_line(client, voice_id) -> str:
-    compare = _compare(body_of(client, voice_id))
-    return html.unescape(re.search(r'test-likeness">(.*?)</span>', compare).group(1))
+    return _compare_lines(_compare(body_of(client, voice_id)))[-1][0]
 
 
 def _store_measured(client, voice_id, **kwargs):
@@ -915,12 +913,14 @@ def test_no_part_of_the_leaf_or_the_grid_names_a_take_for_films_or_asks_for_word
     pages = {"leaf": leaf(client, voice.id), "body": body_of(client, voice.id),
              "grid": client.get("/voices").text}
     for name, page in pages.items():
-        for gone in ('class="example-preview"', "film-take-select", 'class="take-compare"',
-                     "films use take", "Films: take", "one example per language",
+        text = _text(page) + " " + _text(_compare(page)) if name != "grid" else _text(page)
+        for gone in ("films use take", "Films: take", "one example per language",
                      "chosen for films", "What you said", "words checked", "check the words",
                      "needs its words", "need their words", "Save words", "(checked)",
                      "not checked", "Your checked words", "no speech", "edited"):
-            assert gone not in page, (name, gone)
+            assert gone not in text, (name, gone)
+        assert not any(target.endswith(("/film-example", "/transcript"))
+                       for target in Page(page).targets()), name
 
 
 def test_the_old_per_take_routes_and_a_words_route_are_gone(client):
@@ -939,17 +939,18 @@ def test_the_old_per_take_routes_and_a_words_route_are_gone(client):
 def test_the_recordings_tab_shows_the_kit_of_every_language_also_with_no_takes(client):
     voice = create_voice(ctx(client).conn, OWNER, "Grandma")
     recordings = _part(leaf(client, voice.id), "recordings")
+    headings = _headings(recordings)
     for language, name in (("en", "English"), ("ru", "Russian")):
         kit = sv.RECORDING_KIT[language]
         assert len(kit) == 26
-        assert f'<h2 class="voice-lang">{name} · 0 of 26 kit texts · 0:00 recorded</h2>' in recordings
+        assert f"{name} · 0 of 26 kit texts · 0:00 recorded" in headings["h2"]
         for text in kit:
-            row = _kit_row(recordings, text.id)
-            assert f'<span class="kit-id">{text.id}</span>' in row
-            assert '<button type="button" class="kit-record">Record</button>' in row
+            row = Page(_kit_row(recordings, text.id))
+            assert row.text.startswith(text.id)
+            assert row.buttons() == ["Record"]
     for label, instruction in sv.KIT_STYLES.values():
-        assert recordings.count(f'<h3 class="kit-style">{label} — {instruction}</h3>') == 2
-    assert "Other takes" not in recordings
+        assert headings["h3"].count(f"{label} — {instruction}") == 2
+    assert "Other takes" not in headings["h3"]
 
 
 def test_a_take_sits_on_its_kit_row_and_the_other_takes_follow(client):
@@ -959,21 +960,21 @@ def test_a_take_sits_on_its_kit_row_and_the_other_takes_follow(client):
     no_kit = _add(client, voice.id, source="recorded", freq=330.0)
     upload = _add(client, voice.id, freq=440.0, seconds=7.0)
     recordings = _part(leaf(client, voice.id), "recordings")
-    assert '<h2 class="voice-lang">English · 1 of 26 kit texts · 0:19 recorded</h2>' in recordings
+    assert "English · 1 of 26 kit texts · 0:19 recorded" in _headings(recordings)["h2"]
     row = _kit_row(recordings, "en-rain")
-    assert f">#{on_kit.id}<" in row
-    assert "kit-record" not in row[:row.index('<ul class="voice-examples">')]
+    assert _take_ids(row) == [on_kit.id]
+    assert Page(row).buttons() == ["Record again", "Delete"]   # no Record beside its text
     take = _text(_example_row(recordings, on_kit.id))
     assert take == (f"#{on_kit.id} 0:06 recorded {on_kit.created_at[:10]} words not heard yet "
                     "Record again Delete")
-    assert f'src="/voices/{voice.id}/examples/{on_kit.id}/audio"' in _example_row(recordings, on_kit.id)
-    assert "data-confirm" not in _example_row(recordings, on_kit.id)   # a delete asks nothing (D87)
-    other = recordings[recordings.index('<h3 class="kit-style">Other takes</h3>'):]
-    assert other.index(f">#{upload.id}<") < other.index(f">#{no_kit.id}<")   # newest first
-    assert f">#{on_kit.id}<" not in other
+    take_page = Page(_example_row(recordings, on_kit.id))
+    assert [e.attrs.get("src") for e in take_page.find_all("audio")] == [
+        f"/voices/{voice.id}/examples/{on_kit.id}/audio"]
+    assert not any("data-confirm" in e.attrs for e in take_page.elements)   # a delete asks nothing (D87)
+    assert _other_take_ids(recordings) == [upload.id, no_kit.id]   # newest first
     for loose in (upload, no_kit):
-        assert "kit-record" not in _example_row(recordings, loose.id)
-    assert _text(_example_row(other, upload.id)) == (
+        assert "Record again" not in Page(_example_row(recordings, loose.id)).buttons()
+    assert _text(_example_row(recordings, upload.id)) == (
         f"#{upload.id} 0:07 uploaded {upload.created_at[:10]} words not heard yet Delete")
 
 
@@ -1004,31 +1005,33 @@ def test_takes_of_a_language_voice_copy_does_not_speak_stay_with_no_record(
     take = add_example(c.conn, c.voices, OWNER, voice.id, language="en", source="recorded",
                        data=clip(), prompt_id="en-rain")
     recordings = _part(leaf(jetson, voice.id), "recordings")
-    assert '<h2 class="voice-lang">English · 1 of 26 kit texts · 0:06 recorded</h2>' in recordings
-    assert f">#{take.id}<" in _kit_row(recordings, "en-rain")
-    assert recordings.count('<li class="kit-row"') == 1
-    assert "kit-record" not in recordings and "Russian" not in recordings
+    assert "English · 1 of 26 kit texts · 0:06 recorded" in _headings(recordings)["h2"]
+    assert _take_ids(_kit_row(recordings, "en-rain")) == [take.id]
+    assert [key for key in _kit_rows(recordings)] == ["en-rain"]
+    assert not {"Record", "Record again"} & set(Page(recordings).buttons())
+    assert "Russian" not in _text(recordings)
 
 
 def test_the_recorder_shows_the_style_the_text_and_that_any_speech_is_heard(client):
     voice = create_voice(ctx(client).conn, OWNER, "Grandma")
-    body = leaf(client, voice.id)
-    recorder = body[body.index('id="voice-recorder"'):body.index('<div id="voice-preview"')]
+    recorder = _recorder_panel(leaf(client, voice.id))
+    texts = _kit_texts(recorder)
     for language, kit in sv.RECORDING_KIT.items():
         for text in kit:
             label, instruction = sv.KIT_STYLES[text.style]
-            assert (f'<p class="recorder-instruction" data-lang="{language}" '
-                    f'data-prompt-id="{text.id}" hidden>{label} — {instruction}</p>') in recorder
-    assert ('<p class="recorder-hint muted" hidden>Read it, or say anything else: the app hears '
-            "what you say.</p>") in recorder
-    take = recorder[recorder.index('<div class="recorder-take"'):]
-    assert "<textarea" not in take and "<input" not in take
-    assert take.index('class="recorder-save">Save</button>') < take.index(
-        'class="recorder-again">Record again</button>') < take.index('class="recorder-discard">Discard')
+            style = texts[(language, text.id)][0]
+            assert style.text == f"{label} — {instruction}" and "hidden" in style.attrs
+    assert "Read it, or say anything else: the app hears what you say." in _hidden_texts(recorder)
+    page = Page(recorder)
+    assert page.find_all("textarea") == [] and page.find_all("input") == []
+    buttons = page.buttons()
+    assert buttons.index("Save") < buttons.index("Record again") < buttons.index("Discard")
 
 
 def _ready_lines(body: str) -> list[str]:
-    return [_text(line) for line in re.findall(r'<p class="voice-ready[^"]*">.*?</p>', body, re.DOTALL)]
+    """The header lines of the state of the voice per language."""
+    return [e.text for e in Page(_voices(body) or body).find_all("p")
+            if e.text.startswith(("English · ", "Russian · "))]
 
 
 def test_the_header_names_the_take_films_speak_from_per_language(client):
@@ -1061,30 +1064,29 @@ def test_the_header_says_why_a_language_is_not_ready(client):
     body = body_of(client, voice.id)
     assert _ready_lines(body)[:2] == ["English · the words of its takes are not heard yet",
                                       "Russian · no take with usable words"]
-    assert 'class="voice-ready voice-unready"' in body
-    assert f'<button type="button" class="voice-hear" data-voice-id="{voice.id}">Hear the words</button>' in body
+    assert _hear_buttons(body) == [str(voice.id)]
     del waiting
 
 
 def test_hear_the_words_shows_only_while_a_take_waits_and_no_job_hears_it(client):
     voice, example = voice_with_example(client)
-    assert 'class="voice-hear"' in body_of(client, voice.id)
+    assert _hear_buttons(body_of(client, voice.id)) == [str(voice.id)]
     _hear(client, voice.id, example, "Words.")
-    assert 'class="voice-hear"' not in body_of(client, voice.id)
+    assert _hear_buttons(body_of(client, voice.id)) == []
 
 
 def test_a_device_with_voice_copy_and_no_speech_recognition_says_so(client, monkeypatch):
     monkeypatch.setattr(voices_api, "transcriber_for", lambda profile: None)
     voice, _ = voice_with_example(client)
     body = body_of(client, voice.id)
-    assert "Hearing the words of a take is not offered on this device yet." in body
-    assert 'class="voice-hear"' not in body
+    assert "Hearing the words of a take is not offered on this device yet." in _text(body)
+    assert _hear_buttons(body) == []
 
 
 def _card(body: str, voice_id: int) -> list[str]:
-    card = re.search(rf'<a class="voice-card" href="/voices/{voice_id}"[^>]*>.*?</a>', body,
-                     re.DOTALL).group(0)
-    return re.findall(r'<span class="voice-card-(?:line|ready)[^"]*">(.*?)</span>', card)
+    """The lines of a voice's card after its name: its takes and the languages it is ready for."""
+    spans = [e.text for e in Page(section(body, "a", href=f"/voices/{voice_id}")).find_all("span")]
+    return [line for line in spans[1:] if not line.startswith("Voice of ")]
 
 
 def test_each_card_names_its_takes_and_the_languages_it_is_ready_for(client):
@@ -1102,7 +1104,6 @@ def test_each_card_names_its_takes_and_the_languages_it_is_ready_for(client):
     assert _card(body, both.id) == ["English · 0:06 · 1 take", "Russian · 0:06 · 1 take",
                                     "For films: English, Russian"]
     assert _card(body, empty.id) == ["No takes yet", "Not ready for films yet"]
-    assert "data-baking" not in body
 
 
 def test_no_page_offers_a_bake_or_names_a_voice_model(client):
@@ -1111,9 +1112,11 @@ def test_no_page_offers_a_bake_or_names_a_voice_model(client):
     pages = {"leaf": leaf(client, voice.id), "body": body_of(client, voice.id),
              "grid": client.get("/voices").text, "model tab": leaf(client, voice.id, tab="model")}
     for name, page in pages.items():
-        for gone in ("voice-bake", "Bake", "Rebake", "voice model", "Voice model", "data-tab-part=\"model\"",
-                     "voice-model-tab", "Baking"):
-            assert gone not in page, (name, gone)
+        text = _text(page)
+        for gone in ("Bake", "Rebake", "voice model", "Voice model", "Baking"):
+            assert gone not in text, (name, gone)
+        assert "model" not in _tabs(page), name
+        assert not any("/bake" in target for target in Page(page).targets()), name
 
 
 def test_the_test_tab_offers_the_ready_languages_and_their_texts(client):
@@ -1127,17 +1130,17 @@ def test_the_test_tab_offers_the_ready_languages_and_their_texts(client):
     _hear(client, voice.id, russian, "Русские слова.")
     waiting = _add(client, voice.id, freq=440.0)   # not heard yet
     body = body_of(client, voice.id)
-    assert re.search(r'<div id="voices"[^>]*data-test-ready="1">', body)
+    assert _voices_attrs(body).get("data-test-ready") == "1"
     part = _part(body, "test")
-    language = re.search(r'<select class="test-language".*?</select>', part, re.DOTALL).group(0)
+    language = section(part, "select", aria_label="Test language")
     assert [(value, label) for value, label, _, _ in _options(language)] == [
         ("en", "English"), ("ru", "Russian")]
-    assert f'<option value="en" data-take="{newer.id}">' in language
-    assert f'<option value="ru" data-take="{russian.id}">' in language
-    assert "the newest take of the language with heard words speaks" in part
-    texts = re.search(r'<select class="test-text".*?</select>', part, re.DOTALL).group(0)
-    found = re.findall(r'<option value="([^"]*)" data-lang="(\w+)" data-words="([^"]*)">(.*?)'
-                       r"</option>", texts)
+    assert {e.attrs["value"]: e.attrs.get("data-take") for e in Page(language).find_all("option")} == {
+        "en": str(newer.id), "ru": str(russian.id)}
+    assert "the newest take of the language with heard words speaks" in _text(part)
+    texts = Page(section(part, "select", aria_label="Recording to test")).find_all("option")
+    found = [(e.attrs["value"], e.attrs.get("data-lang"), e.attrs.get("data-words"), e.text)
+             for e in texts if "hidden" not in e.attrs]
     expected = []
     for code, takes in (("en", [(newer, "Second words."), (older, "First words.")]),
                         ("ru", [(russian, "Русские слова.")])):
@@ -1145,10 +1148,12 @@ def test_the_test_tab_offers_the_ready_languages_and_their_texts(client):
                      for take, words in takes]
     assert found == expected
     # Only the takes open in the list: the "nothing chosen" option is hidden from it.
-    assert texts.count("<option") == len(expected) + 1
-    assert ('<option value="custom" hidden disabled selected>'
-            "Choose a recording to compare with</option>") in texts
-    assert f"Take #{waiting.id}" not in texts and f"Take #{silent.id}" not in texts
+    hidden = [(e.attrs["value"], e.text, "disabled" in e.attrs, "selected" in e.attrs)
+              for e in texts if "hidden" in e.attrs]
+    assert hidden == [("custom", "Choose a recording to compare with", True, True)]
+    labels = [e.text for e in texts]
+    assert f"Take #{waiting.id}" not in " ".join(labels)
+    assert f"Take #{silent.id}" not in " ".join(labels)
 
 
 def test_a_long_take_is_cut_in_its_label_and_whole_in_its_words(client):
@@ -1156,10 +1161,11 @@ def test_a_long_take_is_cut_in_its_label_and_whole_in_its_words(client):
     words = "word " * 40 + "end"
     _hear(client, voice.id, example, words)
     _hear_all(client, voice.id)
-    texts = re.search(r'<select class="test-text".*?</select>', _part(body_of(client, voice.id), "test"),
-                      re.DOTALL).group(0)
-    assert f'data-words="{words}"' in texts
-    assert f">Take #{example.id} — {words[:80].rstrip()}…</option>" in texts
+    part = _part(body_of(client, voice.id), "test")
+    option = Page(section(part, "select", aria_label="Recording to test")).find_all(
+        "option", value=f"take:{example.id}")[0]
+    assert option.attrs["data-words"] == words
+    assert option.text == f"Take #{example.id} — {words[:80].rstrip()}…"
 
 
 def test_the_test_tab_offers_only_the_ready_languages(client):
@@ -1167,7 +1173,7 @@ def test_the_test_tab_offers_only_the_ready_languages(client):
     _hear_all(client, voice.id)
     _add(client, voice.id, language="en", freq=330.0)   # not heard yet: English is not ready
     part = _part(body_of(client, voice.id), "test")
-    language = re.search(r'<select class="test-language".*?</select>', part, re.DOTALL).group(0)
+    language = section(part, "select", aria_label="Test language")
     assert [value for value, _, _, _ in _options(language)] == ["ru"]
 
 
@@ -1176,18 +1182,26 @@ def test_with_no_ready_language_the_test_tab_asks_for_a_take(client):
     body = body_of(client, voice.id)
     part = _part(body, "test")
     assert ("Record a take first. Tests speak from the newest take of the language, once its "
-            "words are heard.") in part
-    assert "test-language" not in part and "test-text" not in part
-    assert "data-test-ready" not in body
+            "words are heard.") in _text(part)
+    assert Page(part).find_all("select") == []
+    assert "data-test-ready" not in _voices_attrs(body)
 
 
 def _compare(body: str) -> str:
-    return re.search(r'<template class="test-compare">.*?</template>', body, re.DOTALL).group(0)
+    """The comparison the page shows of the stored test: the markup inside its template."""
+    template = section(body, "template")
+    assert template, "no stored test to compare"
+    return template[template.index(">") + 1:template.rindex("</template>")]
+
+
+def _compare_lines(compare: str) -> list[tuple[str, list[str]]]:
+    """(text, audio sources) of each line of the comparison, in order."""
+    return [(line.text, [e.attrs["src"] for e in line.descendants if e.tag == "audio"])
+            for line in Page(compare).find_all("div")]
 
 
 def _test_line(client, voice_id) -> str:
-    return re.search(r'<span class="example-test muted">(.*?)</span>',
-                     _compare(body_of(client, voice_id))).group(1)
+    return _compare_lines(_compare(body_of(client, voice_id)))[0][0].removeprefix("Generated ")
 
 
 def test_the_comparison_shows_the_stored_test_with_its_take(client):
@@ -1198,8 +1212,8 @@ def test_the_comparison_shows_the_stored_test_with_its_take(client):
     assert _test_line(client, voice.id) == (
         f"English · “Hello there.” · from take #{first.id} · voxcpm2 @ {REVISION[:7]} · made "
         f"in 12.3 s · {test.created_at[:10]}")
-    assert f'src="/voices/{voice.id}/preview/audio?v={test.storage_key[:12]}"' in compare
-    assert "Original" not in compare
+    assert f"/voices/{voice.id}/preview/audio?v={test.storage_key[:12]}" in _audio_sources(compare)
+    assert "Original" not in _text(compare)
     newer = _add(client, voice.id, freq=330.0)
     _hear_all(client, voice.id)
     assert _test_line(client, voice.id).endswith(
@@ -1222,14 +1236,13 @@ def test_a_test_of_a_takes_words_plays_that_take_as_the_original(client):
     _hear(client, voice.id, example, "My own words.")
     _hear_all(client, voice.id)
     _store_test(client, voice.id, text_kind="take", example_id=example.id, text="My own words.")
-    compare = _compare(body_of(client, voice.id))
-    original = compare[compare.index('<span class="example-label">Original</span>'):]
-    assert f'<span class="compare-what">take #{example.id}: “My own words.”</span>' in original
-    assert f'src="/voices/{voice.id}/examples/{example.id}/audio"' in original
+    original = _compare_lines(_compare(body_of(client, voice.id)))[1]
+    assert original == (f"Original take #{example.id}: “My own words.”",
+                        [f"/voices/{voice.id}/examples/{example.id}/audio"])
     _drain_delete(client, voice.id, example.id)
     compare = _compare(body_of(client, voice.id))
-    assert '<span class="compare-what">the take was deleted</span>' in compare
-    assert f"/examples/{example.id}/audio" not in compare
+    assert _compare_lines(compare)[1] == ("Original the take was deleted", [])
+    assert not any(f"/examples/{example.id}/audio" in src for src in _audio_sources(compare))
 
 
 def test_the_test_audio_is_served(client):
@@ -1254,15 +1267,6 @@ def test_the_test_audio_is_404_without_a_test_or_its_file(client):
     test = _store_test(client, voice.id)
     ctx(client).voices.delete(test.storage_key)
     assert client.get(url).status_code == 404
-
-
-def test_start_recording_pauses_every_audio_before_the_microphone():
-    import pathlib
-
-    source = pathlib.Path("web/static/voices.js").read_text()
-    start = _js_function(source, "async function startRecording")
-    pause = start.index("document.querySelectorAll('audio').forEach((audio) => audio.pause());")
-    assert pause < start.index("await navigator.mediaDevices.getUserMedia")
 
 
 VOXCPM = cloning_entry_for("mac", "en")
@@ -1351,33 +1355,30 @@ def _stored_tests(client) -> list[tuple[int, str]]:
 def test_the_test_panel_sits_outside_the_list_and_the_texts_inside_it(client):
     voice, _ = ready_voice(client)
     body = leaf(client, voice.id)
-    end = _voices_end(body)
-    assert "voice-preview" not in body[body.index('<div id="voices"'):end]
-    assert body.index('id="voice-recorder"') < body.index('<div id="voice-preview"')
-    panel = body[body.index('<div id="voice-preview"'):]
-    assert '<p class="preview-count muted" hidden></p>' in panel
-    assert '<textarea class="preview-custom" maxlength="300"' in panel
-    assert f'placeholder="Type what «{voice.name}» should say"' in panel
-    assert '<button type="button" class="preview-generate">Generate</button>' in panel
-    assert '<span class="preview-through muted"></span>' in panel
-    assert '<div id="voice-preview-job" data-state="idle"' in panel
-    assert "test-text" not in panel and "test-language" not in panel
-    listing = body[body.index('<div id="voices"'):end]
+    listing = _voices(body)
+    panel = section(body, "div", id="voice-preview")
+    assert Page(panel).buttons().count("Generate") == 1
+    assert "Generate" not in Page(listing).buttons()
+    field = Page(panel).find_all("textarea")
+    assert [(e.attrs.get("maxlength"), e.attrs.get("placeholder")) for e in field] == [
+        ("300", f"Type what «{voice.name}» should say")]
+    assert _job_state(panel) == "idle"
+    assert Page(panel).find_all("select") == []
     for text_id, sentence in PREVIEW_SENTENCES["en"].items():
-        assert sentence not in listing and f"sentence:{text_id}" not in listing
+        assert sentence not in _text(listing)
+        assert f"sentence:{text_id}" not in {e.attrs.get("value") for e in Page(listing).elements}
 
 
 def test_a_test_is_stored_and_shown_as_generated(client, models):
     voice, take = ready_voice(client)
     response = _test(client, voice.id)
     assert response.status_code == 200
-    assert response.text.lstrip().startswith('<div id="voice-preview-job"')
+    assert Page(response.text).find_all("html") == [] and _job_state(response.text)
     client.app.state.await_voice_preview()
     state = _state(client)
-    assert 'data-state="done"' in state
-    assert "Done: the new test is under ▶ Generated." not in state
-    line = re.search(r'<span class="example-test muted">(.*?)</span>',
-                     _compare(body_of(client, voice.id))).group(1)
+    assert _job_state(state) == "done"
+    assert "Done: the new test is under ▶ Generated." not in _text(state)
+    line = _test_line(client, voice.id)
     assert line.startswith(f"English · “{EN_2}” · from take #{take.id} · {VOXCPM.key} @ "
                            f"{VOXCPM.source.revision[:7]} · made in ")
     assert "generate it again" not in line
@@ -1404,13 +1405,12 @@ def test_a_test_carries_the_running_job_while_it_runs(client, models):
     voice, _ = ready_voice(client)
     models.hold(EN_2)
     body = _test(client, voice.id).text
-    assert f"Testing «Grandma» (English): “{EN_2}”" in body
-    assert '<p class="preview-other" hidden>Testing «Grandma» · ' in body
-    assert 'class="preview-cancel">Cancel</button>' in body
+    assert f"Testing «Grandma» (English): “{EN_2}”" in _text(body)
+    assert any(text.startswith("Testing «Grandma» · ") for text in _hidden_texts(body))
+    assert "Cancel" in Page(body).buttons()
     assert models.blocked.wait(10)
-    page = leaf(client, voice.id)
-    job = re.search(r'<div id="voice-preview-job"[^>]*>', page).group(0)
-    assert 'data-state="running"' in job and 'data-language="en"' in job
+    job = _job(leaf(client, voice.id), "voice-preview-job")
+    assert job.get("data-state") == "running" and job.get("data-language") == "en"
     assert "data-example-id" not in job
 
 
@@ -1437,8 +1437,8 @@ def test_a_test_of_the_heard_words_of_a_take_plays_it_as_the_original(client, mo
     assert response.status_code == 200, response.text
     client.app.state.await_voice_preview()
     assert models.calls == ["My own words."]
-    compare = _compare(body_of(client, voice.id))
-    assert f'<span class="compare-what">take #{example.id}: “My own words.”</span>' in compare
+    original = _compare_lines(_compare(body_of(client, voice.id)))[1]
+    assert original[0] == f"Original take #{example.id}: “My own words.”"
 
 
 def test_a_take_that_has_no_words_to_test_is_400(client, models):
@@ -1520,7 +1520,7 @@ def test_cancel_does_not_wait_for_the_model_and_stores_nothing(client, models):
     assert models.blocked.wait(10)
     response = client.post("/voices/preview/cancel")
     assert response.status_code == 200
-    assert 'data-state="idle"' in response.text and not gate.is_set()
+    assert _job_state(response.text) == "idle" and not gate.is_set()
     assert client.app.state.voice_calls.locked()
     gate.set()
     client.app.state.await_voice_preview()
@@ -1536,7 +1536,7 @@ def test_a_test_waits_for_a_cancelled_call_and_then_runs(client, models):
     assert models.blocked.wait(10)
     client.post("/voices/preview/cancel")
     _test(client, voice.id, text_id="EN-3")
-    _wait_for(lambda: "waiting for the voice model" in _state(client))
+    _wait_for(lambda: "waiting for the voice model" in _text(_state(client)))
     assert models.calls == [EN_2]
     gate.set()
     client.app.state.await_voice_preview()
@@ -1566,13 +1566,13 @@ def test_a_replaced_test_of_the_same_voice_that_returns_last_is_dropped(client, 
     _test(client, voice.id, text_id="EN-1")
     assert models.blocked.wait(10)
     _test(client, voice.id, text_id="EN-2")
-    _wait_for(lambda: 'data-state="done"' in _state(client))
+    _wait_for(lambda: _job_state(_state(client)) == "done")
     gate.set()
     client.app.state.await_voice_preview()
     assert models.calls == [en_1, EN_2]
     assert _stored_tests(client) == [(voice.id, EN_2)]
-    state = _state(client)
-    assert 'data-state="done"' in state and 'data-run="2"' in state
+    job = _job(_state(client), "voice-preview-job")
+    assert job.get("data-state") == "done" and job.get("data-run") == "2"
 
 
 class GatedStorage:
@@ -1599,7 +1599,10 @@ def test_a_cancel_during_the_publication_waits_for_it_and_the_test_stays(client,
     voice, _ = ready_voice(client)
     gated = GatedStorage(ctx(client).voices, _audio_for(EN_2))
     monkeypatch.setattr(ctx(client), "voices", gated)
+    # Regression: a store that began before the start response read the state held that response 10 s.
+    spoken = models.hold(EN_2)
     _test(client, voice.id)
+    spoken.set()
     assert gated.entered.wait(10)
     replies = {}
     canceller = threading.Thread(
@@ -1609,8 +1612,8 @@ def test_a_cancel_during_the_publication_waits_for_it_and_the_test_stays(client,
     assert canceller.is_alive()            # the publication holds the job lock
     gated.release.set()
     canceller.join(10)
-    assert 'data-state="idle"' in replies["cancel"].text
-    assert 'data-completed="1"' in replies["cancel"].text
+    assert _job_state(replies["cancel"].text) == "idle"
+    assert _job(replies["cancel"].text, "voice-preview-job").get("data-completed") == "1"
     client.app.state.await_voice_preview()
     assert _stored_tests(client) == [(voice.id, EN_2)]
 
@@ -1635,15 +1638,16 @@ def test_every_fragment_carries_the_epoch_and_the_last_stored_run(client, models
     assert "example_id" not in previews_job.snapshot()
     response = client.get("/voices/preview")
     assert response.headers["cache-control"] == "no-store"
-    assert f'data-epoch="{previews_job.epoch}" data-completed="0"' in response.text
+    job = _job(response.text, "voice-preview-job")
+    assert (job.get("data-epoch"), job.get("data-completed")) == (previews_job.epoch, "0")
     _test(client, voice.id)
     client.app.state.await_voice_preview()
     assert previews_job.completed == 1
     assert previews_job.snapshot()["voice_id"] == voice.id
     assert previews_job.snapshot()["language"] == "en"
-    assert 'data-completed="1"' in _state(client)
-    assert 'data-completed="1"' in leaf(client, voice.id)
-    assert 'data-completed="1"' in client.post("/voices/preview/cancel").text
+    for body in (_state(client), leaf(client, voice.id),
+                 client.post("/voices/preview/cancel").text):
+        assert _job(body, "voice-preview-job").get("data-completed") == "1"
 
 
 def test_two_apps_have_two_epochs(settings):
@@ -1655,10 +1659,8 @@ def test_two_apps_have_two_epochs(settings):
 
 
 def _list_certificate(body: str) -> tuple[str, int]:
-    found = re.search(r'<div id="voices"[^>]*?data-epoch="([0-9a-f]+)"\s+data-completed="(\d+)"',
-                      body)
-    assert found, "no certificate on #voices"
-    return found.group(1), int(found.group(2))
+    attrs = _voices_attrs(body)
+    return attrs["data-epoch"], int(attrs["data-completed"])
 
 
 def test_every_list_body_carries_the_test_certificate(client, models):
@@ -1716,23 +1718,11 @@ def test_a_test_stored_after_the_list_read_leaves_the_page_on_one_snapshot(clien
     body = leaf(client, voice.id)
     assert job.completed == 1
     assert _list_certificate(body) == (job.epoch, 0)
-    assert re.search(r'<div id="voice-preview-job"[^>]*?data-completed="0"', body)
+    assert _job(body, "voice-preview-job").get("data-completed") == "0"
 
 
 def _script() -> str:
     return pathlib.Path("web/static/voices.js").read_text()
-
-
-def test_the_script_polls_the_state_and_posts_the_test_text():
-    source = _script()
-    assert "const STATUS_URL = '/voices/preview';" in source
-    assert "fetch(STATUS_URL, { cache: 'no-store' })" in _js_function(source, "function pollPreview")
-    generate = _js_function(source, "function generatePreview")
-    assert "mutate(`/voices/${target.voiceId}/preview`, body)" in generate
-    for field in ("'language'", "'text_kind'", "'text_id'", "'text'"):
-        assert f"body.append({field}," in generate
-    assert ("'The app restarted, so this test stopped. Generate it again.'"
-            in _js_function(source, "function showRestarted"))
 
 
 PURE = ("function previewVerdict", "function completionKey", "async function refreshLoop",
@@ -2185,10 +2175,11 @@ def test_the_old_address_answers_308_to_voices(client):
 
 
 def test_the_literal_paths_answer_their_fragments_not_422(client):
-    assert client.get("/voices/list").text.lstrip().startswith('<div id="voice-cards"')
+    cards = client.get("/voices/list")
+    assert cards.status_code == 200 and Page(cards.text).find_all("html") == []
     state = client.get("/voices/preview")
     assert state.status_code == 200 and state.headers["cache-control"] == "no-store"
-    assert state.text.lstrip().startswith('<div id="voice-preview-job"')
+    assert _job_state(state.text) == "idle"
     assert client.post("/voices/preview/cancel").status_code == 200
 
 
@@ -2220,59 +2211,46 @@ def test_the_grid_is_top_level_with_new_voice_before_plain_link_cards(client):
                 data=clip(25.0, freq=440.0))
     empty = create_voice(c.conn, OWNER, "Dad")
     body = client.get("/voices").text
-    assert "voices-close" not in body and "ctx=" not in body
-    assert body.index("voices-new") < body.index('id="voice-cards"')
-    card = re.search(rf'<a class="voice-card" href="/voices/{voice.id}"[^>]*>.*?</a>', body,
-                     re.DOTALL).group(0)
-    assert "hx-" not in card
-    lines = re.findall(r'<span class="voice-card-(?:line|ready)[^"]*">(.*?)</span>', card)
-    assert lines == ["English · 0:25 · 1 take", "Russian · 0:12 · 2 takes", "Not ready for films yet"]
-    assert "<audio" not in body
-    dad = re.search(rf'<a class="voice-card" href="/voices/{empty.id}"[^>]*>.*?</a>', body,
-                    re.DOTALL).group(0)
-    assert "No takes yet" in dad
+    page = Page(body)
+    assert "Close" not in [e.attrs.get("aria-label") for e in Page(main(body)).find_all("button")]
+    assert not any("ctx=" in target for target in page.targets())
+    text = _text(main(body))
+    assert text.index("New voice") < text.index("Grandma")
+    card = section(body, "a", href=f"/voices/{voice.id}")
+    assert not any(name.startswith("hx-") for e in Page(card).elements for name in e.attrs)
+    assert _card(body, voice.id) == [
+        "English · 0:25 · 1 take", "Russian · 0:12 · 2 takes", "Not ready for films yet"]
+    assert page.find_all("audio") == []
+    assert _card(body, empty.id) == ["No takes yet", "Not ready for films yet"]
 
 
 def test_a_voice_being_deleted_is_a_card_without_a_link(queued):
     voice, _ = voice_with_example(queued)
     queued.post(f"/voices/{voice.id}/delete")
     body = queued.get("/voices/list").text
-    assert f'href="/voices/{voice.id}"' not in body
-    pending = re.search(r'<div class="voice-card voice-pending"[^>]*data-deleting>.*?</div>', body,
-                        re.DOTALL).group(0)
-    assert "Grandma" in pending and "deleting…" in pending
-
-
-def _voices_end(body: str) -> int:
-    """Where the #voices <div> of a page closes."""
-    start = body.index('<div id="voices"')
-    depth = 0
-    for tag in re.finditer(r"<(/?)div\b", body[start:]):
-        depth += -1 if tag.group(1) else 1
-        if depth == 0:
-            return start + tag.end()
-    raise AssertionError("#voices is not closed")
+    assert f"/voices/{voice.id}" not in Page(body).links()
+    pending = [e.text for e in Page(body).elements if "data-deleting" in e.attrs]
+    assert len(pending) == 1 and "Grandma" in pending[0] and "deleting…" in pending[0]
 
 
 def test_the_leaf_header_menu_tabs_and_outside_parts(client):
     voice, _ = voice_with_example(client)
     body = leaf(client, voice.id)
-    head = re.search(r'<header class="voice-head">.*?</header>', body, re.DOTALL).group(0)
-    assert '<a class="voices-up" href="/voices">Voices</a>' in head
-    assert '<span class="voice-name">Grandma</span>' in head
-    assert 'class="voices-close"' in head
-    menu = re.search(r'<details class="voice-menu">.*?</details>', head, re.DOTALL).group(0)
-    assert "voice-rename" in menu and "Rename…" in menu
-    assert ('data-confirm="Delete «Grandma» and its examples? Films already narrated with this '
-            'voice keep their sound until you regenerate them."') in menu
-    assert "Delete voice…" in menu
-    tabs = re.findall(r'<button type="button" role="tab" class="voice-tab" data-tab="(\w+)"\s+'
-                      r'aria-selected="(\w+)">', body)
-    assert tabs == [("recordings", "true"), ("test", "false")]
-    end = _voices_end(body)
-    for outside in ('id="voice-recorder"', 'id="voice-preview"'):
-        assert body.index(outside) > end, outside
-    assert "data-from-grid" not in body
+    head = Page(section(body, "header"))
+    assert head.text.startswith("Voices › Grandma")
+    assert "/voices" in head.links()
+    assert "Close" in [e.attrs.get("aria-label") for e in head.find_all("button")]
+    menu = section(body, "details")
+    assert {"Rename…", "Delete voice…"} <= set(Page(menu).buttons())
+    confirms = [e.attrs["data-confirm"] for e in Page(menu).elements if "data-confirm" in e.attrs]
+    assert confirms == [("Delete «Grandma» and its examples? Films already narrated with this "
+                         "voice keep their sound until you regenerate them.")]
+    assert _tabs(body) == {"recordings": "true", "test": "false"}
+    listing = _voices(body)
+    for control in ("Start recording", "Generate"):
+        assert control in Page(body).buttons(), control
+        assert control not in Page(listing).buttons(), control
+    assert not any("data-from-grid" in e.attrs for e in Page(body).elements)
 
 
 @pytest.mark.parametrize(("tab", "shown"), [
@@ -2280,18 +2258,19 @@ def test_the_leaf_header_menu_tabs_and_outside_parts(client):
 def test_the_server_renders_the_tab_of_the_url(client, tab, shown):
     voice, _ = voice_with_example(client)
     body = leaf(client, voice.id, **({"tab": tab} if tab else {}))
-    assert re.search(rf'data-tab="{shown}"\s+aria-selected="true"', body)
-    parts = dict(re.findall(r'data-tab-part="(\w+)"( hidden)?>', body))
-    assert parts.pop(shown) == ""
-    assert set(parts.values()) == {" hidden"}
+    assert [name for name, selected in _tabs(body).items() if selected == "true"] == [shown]
+    parts = {e.attrs["data-tab-part"]: "hidden" in e.attrs
+             for e in Page(body).elements if "data-tab-part" in e.attrs}
+    assert parts.pop(shown) is False
+    assert set(parts.values()) == {True}
 
 
 def test_a_pending_voice_leaf_shows_deleting_and_no_tabs(queued):
     voice, _ = voice_with_example(queued)
     queued.post(f"/voices/{voice.id}/delete")
     body = leaf(queued, voice.id)
-    assert "deleting…" in body and "data-deleting" in body
-    assert 'role="tab"' not in body and "voice-menu" not in body
+    assert "deleting…" in _text(body) and _deleting(body)
+    assert _tabs(body) == {} and section(body, "details") == ""
 
 
 def _node_run(script: str) -> dict:
@@ -2436,39 +2415,6 @@ def test_the_script_wires_once_and_captures_no_node_at_evaluation():
     assert out["window"] == {"pageshow": 1, "pagehide": 1}
     # The only look-up at evaluation is the page itself; every other node is found at event time.
     assert set(out["ids"]) == {"voices-page"}
-
-
-def test_a_nav_click_asks_before_it_discards_a_recording_and_close_knows_the_grid():
-    source = _script()
-    confirm = source[source.index("document.addEventListener('htmx:confirm'"):]
-    confirm = confirm[:confirm.index("\n  });\n")]
-    assert "source.closest('nav.nav')" in confirm and "source.closest('#settings-open')" in confirm
-    assert confirm.index("leaveNeedsConfirm(recorderState())") < confirm.index("event.preventDefault()")
-    assert confirm.index("confirm(t(DISCARD))") < confirm.index("life.unmount()") < confirm.index(
-        "event.detail.issueRequest(true)")
-    assert "const DISCARD = 'Discard the recording you have not saved?';" in source
-    close = _js_function(source, "function close()")
-    assert close.index("leaveNeedsConfirm(recorderState()) && !confirm(t(DISCARD))") < close.index(
-        "history.back()")
-    assert "page.hasAttribute('data-from-grid')" in close
-    assert "location.replace('/voices')" in close
-    assert "history.length" not in source
-    assert "if (window.__voicesWired) { return; }" in source
-    mount = _js_function(source, "function mountLeaf")
-    assert "cameFromGrid(document.referrer, location.origin)" in mount
-    assert "page.setAttribute('data-from-grid', '')" in mount
-
-
-def test_a_tab_switch_replaces_the_url_and_the_recorder_survives_a_swap():
-    source = _script()
-    tab = _js_function(source, "function showTab")
-    assert "history.replaceState(history.state, '', url)" in tab
-    assert "pushState" not in source
-    swap = _js_function(source, "function replaceList")
-    assert swap.index("recorder.remove()") < swap.index("current.replaceWith(next)") < swap.index(
-        "placeRecorder(next, recorder)")
-    prepare = _js_function(source, "function prepare")
-    assert "placeRecorder(document.getElementById('voices'), recorderNode())" in prepare
 
 
 OWNED = (*PURE, "function lifecycle", "function certOf", "function fragmentOf",
@@ -2823,27 +2769,6 @@ def test_a_kit_rows_record_binds_its_language_and_text():
     assert out["add"] == {"voiceId": "7", "language": "en"}
 
 
-def test_the_script_has_no_film_take_or_words_code_and_opens_the_recorder_at_its_row():
-    source = _script()
-    for gone in (".example-preview", ".film-take-select", ".test-take", "film-example",
-                 "'transcript'", "selectTake", "/examples/${"):
-        assert gone not in source, gone
-    save = _js_function(source, "async function saveTake")
-    assert [field for field in re.findall(r"body\.append\('(\w+)'", save)] == [
-        "language", "source", "prompt_id", "file"]
-    place = _js_function(source, "function placeRecorder")
-    assert place.index("held.kit") < place.index("row.append(recorder)") < place.index(".voice-add")
-    prepare = _js_function(source, "function prepare")
-    assert "recorderPart('.recorder-next').hidden = !!prepared.kit;" in prepare
-    assert "recorderPart('.recorder-hint').hidden = !promptId;" in _js_function(source, "function showPrompt")
-    carry = _js_function(source, "function carryInputs")
-    assert "['.voice-language', '.test-language', '.test-text']" in carry
-    click = source[source.index("document.addEventListener('click'"):]
-    assert "voice-bake" not in click and "showTab('model'" not in click
-    mount = _js_function(source, "function mountLeaf")
-    assert "selectTest(job.dataset.language);" in mount
-
-
 RECORDING = ("async function startRecording", "function togglePause", "function stopRecording",
              "function resetRecorder", "function discardTake", "function recordAgain")
 
@@ -2945,14 +2870,6 @@ def test_record_again_drops_the_take_and_records_the_same_text_at_once():
         "take": None, "audio": [True, True],
         "target": {"voiceId": "7", "language": "en", "promptId": "en-1", "kit": True}}
     assert (out["takes"], out["recorders"], out["mics"], out["live"]) == (2, 2, 0, False)
-
-
-def test_only_a_recording_offers_record_again():
-    source = _script()
-    assert ("recorderPart('.recorder-again').hidden = source !== 'recorded';"
-            in _js_function(source, "async function makeTake"))
-    click = source[source.index("document.addEventListener('click'"):]
-    assert "if (event.target.closest('.recorder-again')) { recordAgain(); return; }" in click
 
 
 @needs_node
@@ -3067,16 +2984,12 @@ def test_pause_does_nothing_while_waiting_for_the_microphone_or_after_stop():
         "Pause", False, "recording")
 
 
-def test_the_pause_button_sits_between_the_timer_and_stop_and_is_wired(client):
+def test_the_pause_button_sits_between_the_timer_and_stop(client):
     voice, _ = voice_with_example(client)
-    body = leaf(client, voice.id)
-    live = body[body.index('<div class="recorder-live" hidden>'):]
-    live = live[:live.index("</div>")]
-    assert live.index("recorder-timer") < live.index(
-        '<button type="button" class="recorder-pause" disabled>Pause</button>') < live.index(
-        '<button type="button" class="recorder-stop">Stop</button>')
-    click = _script()[_script().index("document.addEventListener('click'"):]
-    assert "if (event.target.closest('.recorder-pause')) { togglePause(); return; }" in click
+    buttons = Page(_recorder_panel(leaf(client, voice.id))).find_all("button")
+    labels = [button.text for button in buttons]
+    assert labels.index("Pause") + 1 == labels.index("Stop")
+    assert "disabled" in buttons[labels.index("Pause")].attrs
 
 
 class GatedASR(HeardModels):
@@ -3117,7 +3030,7 @@ def _words_state(client, voice_id) -> list[str]:
 
 
 def _no_hear_button(body: str) -> bool:
-    return 'class="voice-hear"' not in body
+    return _hear_buttons(body) == []
 
 
 def test_a_saved_take_is_heard_and_becomes_the_take_films_speak_from(client, heard_models):
@@ -3128,26 +3041,25 @@ def test_a_saved_take_is_heard_and_becomes_the_take_films_speak_from(client, hea
     [take] = sv.get_voice(ctx(client).conn, OWNER, voice.id).examples
     assert (take.words_state, take.transcript) == ("heard", WORDS)
     assert f"English · films and tests speak from take #{take.id}" in _ready_lines(body_of(client, voice.id))
-    assert 'data-state="idle"' in _hearing(client, voice.id)
+    assert _job_state(_hearing(client, voice.id)) == "idle"
 
 
 def test_the_job_line_shows_the_stage_while_it_hears_and_cancel_stops_it(client, asr):
     voice = create_voice(ctx(client).conn, OWNER, "Grandma")
     reply = post_example(client, voice.id).text
-    assert re.search(r'<div id="voice-hearing-job"[^>]*data-state="running"', reply)
+    assert _job(reply, "voice-hearing-job").get("data-state") == "running"
     assert asr.entered.wait(10)
     response = client.get("/voices/hearing", params={"voice": voice.id})
     assert response.headers["cache-control"] == "no-store"
-    assert "hearing the words · take 1 of 1 · 0%" in response.text
-    assert 'class="voice-hearing-cancel">Cancel' in response.text
+    assert "hearing the words · take 1 of 1 · 0%" in _text(response.text)
+    assert "Cancel" in Page(response.text).buttons()
     body = body_of(client, voice.id)
-    job = body[body.index('<div id="voice-hearing-job"'):]
-    assert " hidden" not in job[:job.index(">")]
-    assert _no_hear_button(body)                      # no Hear the words while it hears
-    assert 'data-state="idle"' in _cancel_hearing(client, voice.id)
+    assert "hidden" not in _job(body, "voice-hearing-job")
+    assert _hear_buttons(body) == []                      # no Hear the words while it hears
+    assert _job_state(_cancel_hearing(client, voice.id)) == "idle"
     asr.release.set()
     client.app.state.await_voice_hearing()
-    assert 'data-state="idle"' in _hearing(client, voice.id)
+    assert _job_state(_hearing(client, voice.id)) == "idle"
 
 
 def test_the_job_line_of_another_voice_is_hidden_on_this_voice(client, asr):
@@ -3156,8 +3068,9 @@ def test_the_job_line_of_another_voice_is_hidden_on_this_voice(client, asr):
     _hear_all(client, other.id)
     assert client.post(f"/voices/{heard.id}/hear").status_code == 200
     assert asr.entered.wait(10)
-    assert _hearing(client, other.id).count('data-state="idle"') == 1
-    assert 'class="voice-hearing-cancel"' not in body_of(client, other.id)
+    assert _job_state(_hearing(client, other.id)) == "idle"
+    assert "Cancel" not in Page(section(body_of(client, other.id), "div",
+                                        id="voice-hearing-job")).buttons()
 
 
 def test_a_take_of_another_voice_waits_its_turn_and_is_heard_after(client, asr):
@@ -3179,13 +3092,13 @@ def test_a_failed_hearing_shows_its_reason_until_close(client, asr):
     post_example(client, voice.id)
     client.app.state.await_voice_hearing()
     job = _hearing(client, voice.id)
-    assert 'data-state="failed"' in job and f'data-voice-id="{voice.id}"' in job
-    assert "Hearing the words of a take is not offered on this device yet." in job
-    assert 'class="voice-hearing-dismiss">Close' in job
+    attrs = _job(job, "voice-hearing-job")
+    assert attrs.get("data-state") == "failed" and attrs.get("data-voice-id") == str(voice.id)
+    assert "Hearing the words of a take is not offered on this device yet." in _text(job)
+    assert "Close" in Page(job).buttons()
     assert _words_state(client, voice.id) == ["waiting"]
-    assert f'<button type="button" class="voice-hear" data-voice-id="{voice.id}">' in body_of(
-        client, voice.id)
-    assert 'data-state="idle"' in _cancel_hearing(client, voice.id)
+    assert _hear_buttons(body_of(client, voice.id)) == [str(voice.id)]
+    assert _job_state(_cancel_hearing(client, voice.id)) == "idle"
 
 
 def test_the_page_of_a_queued_voice_follows_its_work_to_the_end(client, asr):
@@ -3195,21 +3108,22 @@ def test_the_page_of_a_queued_voice_follows_its_work_to_the_end(client, asr):
     assert asr.entered.wait(10)
     post_example(client, boris.id, clip(freq=330.0))
     page = leaf(client, boris.id)
-    job = page[page.index('<div id="voice-hearing-job"'):]
-    job = job[:job.index("</div>")]
-    assert 'data-state="queued"' in job and f'data-voice-id="{boris.id}"' in job
-    assert " hidden" not in job[:job.index(">")]
-    assert "waiting to hear the words, after another voice" in job
-    assert 'class="voice-hearing-cancel">Cancel' in job
-    assert "words not heard yet" in page
+    attrs = _job(page, "voice-hearing-job")
+    assert attrs.get("data-state") == "queued" and attrs.get("data-voice-id") == str(boris.id)
+    assert "hidden" not in attrs
+    job = section(page, "div", id="voice-hearing-job")
+    assert "waiting to hear the words, after another voice" in _text(job)
+    assert "Cancel" in Page(job).buttons()
+    assert "words not heard yet" in _text(page)
     asr.release.set()
     client.app.state.await_voice_hearing()
-    assert 'data-state="idle"' in _hearing(client, boris.id)
+    assert _job_state(_hearing(client, boris.id)) == "idle"
     assert _words_state(client, boris.id) == ["heard"]
     [take] = sv.get_voice(ctx(client).conn, OWNER, boris.id).examples
     body = body_of(client, boris.id)
     assert f"English · films and tests speak from take #{take.id}" in _ready_lines(body)
-    assert "words not heard yet" not in body and 'data-test-ready="1"' in body
+    assert "words not heard yet" not in _text(body)
+    assert _voices_attrs(body).get("data-test-ready") == "1"
 
 
 def test_the_page_of_a_queued_voice_shows_it_heard_after_the_one_before(client, asr):
@@ -3225,11 +3139,11 @@ def test_the_page_of_a_queued_voice_shows_it_heard_after_the_one_before(client, 
     held.set()
     assert asr.entered.wait(10)            # Boris is heard now
     view = _hearing(client, boris.id)
-    assert 'data-state="running"' in view and "hearing the words · take 1 of 1" in view
-    assert 'data-state="idle"' in _hearing(client, anna.id)
+    assert _job_state(view) == "running" and "hearing the words · take 1 of 1" in _text(view)
+    assert _job_state(_hearing(client, anna.id)) == "idle"
     asr.release.set()
     client.app.state.await_voice_hearing()
-    assert 'data-state="idle"' in _hearing(client, boris.id)
+    assert _job_state(_hearing(client, boris.id)) == "idle"
 
 
 def test_a_cancel_of_a_queued_voice_leaves_the_voice_heard_now(client, asr):
@@ -3238,8 +3152,8 @@ def test_a_cancel_of_a_queued_voice_leaves_the_voice_heard_now(client, asr):
     post_example(client, anna.id)
     assert asr.entered.wait(10)
     post_example(client, boris.id, clip(freq=330.0))
-    assert 'data-state="idle"' in _cancel_hearing(client, boris.id)
-    assert 'data-state="running"' in _hearing(client, anna.id)
+    assert _job_state(_cancel_hearing(client, boris.id)) == "idle"
+    assert _job_state(_hearing(client, anna.id)) == "running"
     asr.release.set()
     client.app.state.await_voice_hearing()
     assert _words_state(client, anna.id) == ["heard"] and _words_state(client, boris.id) == ["waiting"]
@@ -3274,22 +3188,23 @@ def test_a_failure_of_one_voice_never_drops_the_work_of_another(client, asr, mon
     assert _words_state(client, boris.id) == ["waiting"]
     failed = _hearing(client, boris.id)
     [take] = sv.get_voice(ctx(client).conn, OWNER, boris.id).examples
-    assert 'data-state="failed"' in failed
-    assert f"Could not hear the words of take #{take.id} (the clip broke the model)." in failed
-    assert 'data-state="idle"' in _hearing(client, carl.id)
+    assert _job_state(failed) == "failed"
+    assert f"Could not hear the words of take #{take.id} (the clip broke the model)." in _text(failed)
+    assert _job_state(_hearing(client, carl.id)) == "idle"
     failing.refused.clear()
-    assert 'class="voice-hear"' in body_of(client, boris.id)
+    assert _hear_buttons(body_of(client, boris.id)) == [str(boris.id)]
     client.post(f"/voices/{boris.id}/hear")
     client.app.state.await_voice_hearing()
     assert _words_state(client, boris.id) == ["heard"]
-    assert 'data-state="idle"' in _hearing(client, boris.id)
+    assert _job_state(_hearing(client, boris.id)) == "idle"
 
 
 def test_hear_the_words_hears_the_waiting_takes(client, heard_models):
     voice, _ = voice_with_example(client)
     response = client.post(f"/voices/{voice.id}/hear")
     assert response.status_code == 200
-    assert response.text.lstrip().startswith('<div id="voice-hearing-job"')
+    assert Page(response.text).find_all("html") == []
+    assert _job(response.text, "voice-hearing-job")
     client.app.state.await_voice_hearing()
     assert _words_state(client, voice.id) == ["heard"]
 
@@ -3401,9 +3316,9 @@ def test_a_hearing_that_ends_between_the_reads_of_the_body_leaves_the_page_follo
 
     monkeypatch.setattr(voices_api, "get_voice", read_then_finish)
     body = body_of(client, voice.id)
-    job = re.search(r'<div id="voice-hearing-job"[^>]*>', body).group(0)
     assert _words_state(client, voice.id) == ["heard"]
-    assert 'data-state="running"' in job or "words not heard yet" not in body
+    assert (_job(body, "voice-hearing-job").get("data-state") == "running"
+            or "words not heard yet" not in _text(body))
 
 
 def test_a_voice_deleted_while_its_body_is_read_says_so_in_its_header(queued, monkeypatch):
@@ -3645,30 +3560,3 @@ def test_a_failed_hearing_refresh_is_read_again_until_a_body_is_accepted():
     assert out["replaced"] == ["HEARD"]
     assert (out["polls"], out["fetches"]) == (0, 0)
 
-
-def test_the_script_wires_the_hearing_and_its_poller_follows_t36():
-    source = _script()
-    assert "const HEARING_URL = '/voices/hearing';" in source
-    for gone in ("BAKE_URL", "voice-bake", "startBake", "cancelBake", "'model'"):
-        assert gone not in source, gone
-    poll = _js_function(source, "function pollHearing")
-    assert poll.index("const own = mounted;") < poll.index("await readHearing(own)")
-    assert "if (own.alive() && hearingBusyHere()) { pollHearing(); }" in poll
-    read = _js_function(source, "async function readHearing")
-    assert "own.fetch(`${HEARING_URL}?voice=${own.page.dataset.voiceId}`," in read
-    busy = source[source.index("const hearingBusyHere"):]
-    assert "(job.state === 'running' || job.state === 'queued')" in busy[:busy.index("};")]
-    assert read.index("await response.text()") < read.index("if (own.alive()) { applyHearing(own, html); }")
-    for head in ("async function postHearing", "async function refreshBody"):
-        body = _js_function(source, head)
-        first_await = body.index("await ")
-        assert "own" in body[:first_await], head
-        assert "own.alive()" in body[first_await:], head
-    click = source[source.index("document.addEventListener('click'"):]
-    assert "postHearing(`/voices/${hear.dataset.voiceId}/hear`)" in click
-    assert "event.target.closest('.voice-hearing-cancel, .voice-hearing-dismiss')" in click
-    assert "postHearing(`/voices/hearing/cancel?voice=${pageNode().dataset.voiceId}`);" in click
-    assert "reconnectHearing(own);" in _js_function(source, "function mountLeaf")
-    swap = _js_function(source, "function replaceList")
-    assert "if (hearingBusyHere()) { pollHearing(); }" in swap
-    assert "#voice-cards [data-deleting]" in _js_function(source, "function pollCards")

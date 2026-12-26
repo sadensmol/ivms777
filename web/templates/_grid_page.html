@@ -3,6 +3,9 @@
   {# A near-duplicate stack is one tile that opens the whole stack (§6.3, §13.1). #}
   <a class="tile" href="/photo/{{ photo['id'] }}?ctx={% if stack %}stack:{{ stack.stack_id }}{% else %}library{% endif %}{% if query %}&{{ query }}{% endif %}">
     <img src="/thumb/{{ photo['id'] }}" alt="{{ photo['caption'] or '' }}" loading="lazy">
+    {% if photo['media_type'] == 'video' %}
+      <span class="tile-duration" aria-label="{{ t("video, {length}", length=(photo['duration_seconds'] or 0)|clock) }}">▶ {{ (photo['duration_seconds'] or 0)|clock }}</span>
+    {% endif %}
     {% if photo['dupe_count'] %}
       <span class="tile-badge" title="{{ t("{count} duplicate file(s) on disk", count=photo['dupe_count']) }}">×{{ photo['dupe_count'] + 1 }}</span>
     {% endif %}

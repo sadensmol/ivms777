@@ -35,3 +35,40 @@ serves links while the main app, the worker and the models service are all down.
 - Only the models service talks to anemica; `app` and `worker` reach it through the models service, like every model.
 - The anemica address, its API key and the R2 read token are secrets: they live only in the models service environment, never in the repo, a log, an API reply or a stored error.
 - A film job on a rented GPU costs money: every way out of a video job (Cancel, failure, an app restart) cancels the anemica job.
+
+## Uploaded media (TECH-62)
+
+- Uploaded-video indexing uses the existing models gateway and memory budget; app, worker and player never load indexing models.
+- Folder deletion removes uploaded photos, videos and their derived library data through the worker; it never changes source-disk files and retains bytes still used elsewhere.
+
+## Photo stacks
+
+- Keep near-duplicate stacks as reversible library presentation; never alter source folders or exact-copy identity.
+- Keep cover choices and removal exclusions through re-indexing; removed photos never automatically rejoin a stack.
+- Preserve viewer ancestry and grid state; long stacking jobs expose a named stage, percentage and Cancel. Follow [docs/design.md §6.3 and §13.1](docs/design.md).
+
+## Administrator and free tokens (TECH-22)
+
+- The first account (id 1) is the only administrator. Only it sees all accounts and grants tokens, on `/admin/accounts`.
+- A non-administrator spends one free token on each chat question and each film Prepare; with none left the action is refused before any model work. A new model action a user starts states in `docs/design.md` §3.2 whether it costs a token.
+
+## Map privacy and navigation
+
+- Serve map tiles, scripts, styles, fonts and icons from the app itself; never load third-party map resources while browsing.
+- Keep the map center, zoom, selected photo grid and its scroll when a photo leaf closes; follow [docs/design.md §13.1](docs/design.md).
+- Keep the Map view available on mac, jetson and cloud, with English and Russian interface text.
+
+## Private sharing
+
+- Private links give account-free, read-only access to one memory or album; preserve random tokens, optional expiry, active-link management, revoke, and metadata/name privacy in [docs/design.md §3.2](docs/design.md).
+
+## Watched-folder uploads
+
+- Watched-folder upload runs on the photo computer and uses the browser's existing hash-probe-then-send flow; the app never walks source folders.
+- Watch mode only reads source folders: never change, move, rename, delete, or add files there, including journals and caches; see [docs/sync-cli.md](docs/sync-cli.md).
+
+## Test suite
+
+- Keep tests and helpers with their feature, not in ticket-specific or QA-round files or folders; use tables for variations of one rule.
+- Assert meaningful behavior, not raw HTML strings or project source/configuration/documentation structure; enforce required static architecture rules through lint.
+- Never remove the last automated protection for access boundaries, input validation, money/state integrity, or staging/production regressions.

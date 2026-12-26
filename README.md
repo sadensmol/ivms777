@@ -76,6 +76,12 @@ its score and source; `‹`/`›` and the arrow keys page through the library.
 `/organize` groups the library by date (day/month/year), **Memories**, camera, or
 place.
 
+`/map` shows every photo with GPS as clusters on a world map; click a cluster to see
+its photos beside the map, and a photo's close returns to the same map view. The map
+is bundled with the app (`web/static/map/`, a world overview with countries and large
+cities, no street detail) and loads nothing from the internet, on mac, jetson and
+cloud alike. The page says how many photos have no location.
+
 **Captions** add a sentence, an AI-written title/description, and model-chosen tags
 per photo — filling the `/photo` AI panel and feeding search. The same gemma4-E2B
 `llama-server` that answers chat also captions (vision on the GPU); the `caption`
@@ -208,6 +214,22 @@ export CLOUDFLARED_COMMAND='tunnel --no-autoupdate --metrics 0.0.0.0:20250 run'
 docker compose -f compose.yaml -f compose.cloud.yaml up --build -d
 ```
 
+## Upload new photos automatically
+
+`ivms777-sync watch` runs on the computer that holds the photos. It uploads every
+photo the app does not have yet, then keeps uploading new ones as they appear —
+for example a phone folder that the phone vendor's app syncs to this computer.
+
+```bash
+uv sync
+uv run ivms777-sync watch ~/Pictures ~/Phone --url http://<app>:8000 --login <account>
+```
+
+It only reads the folders and never changes them. It asks for the password when the
+app has accounts, checks for new photos every 2 seconds, and stops on Ctrl-C. After a
+restart it sends only the photos that are still missing. Details:
+[`docs/sync-cli.md`](docs/sync-cli.md).
+
 ## Run on a Jetson Orin Nano (8 GB)
 
 Fully containerised — the NVIDIA container runtime hands the Orin iGPU to
@@ -254,7 +276,10 @@ Then open `http://<jetson>:8000/upload`.
 account first, right after the first deploy with accounts**: the first account created
 takes over the library already on the device. Anyone on the network can create an
 account; each account sees only its own library, and the model choices are shared by
-all accounts. `IVMS777_REQUIRE_LOGIN=false` turns login off (one owner, as before).
+all accounts. The first account is the administrator: its **Accounts** page shows every
+account's free tokens and adds more. Every other account gets `IVMS777_FREE_TOKENS`
+(default 100) free tokens; a chat question or a film Prepare costs one.
+`IVMS777_REQUIRE_LOGIN=false` turns login off (one owner, as before).
 
 **Redeploys are announced.** A later `make run-jetson` builds the images, tells every
 open page that a new version is coming, waits 20 s (`UPDATE_NOTICE_S`), and only then
@@ -295,9 +320,13 @@ containers, see above); jetson and cloud always run containerised.
 
 ```bash
 uv sync                # app/worker/CLI stay torch-free
-uv run pytest
-uv run ruff check .
+make test              # the test suite
+make lint              # ruff, then the project-file checks
 ```
+
+`make lint` is part of the loop: it runs `ruff check` and the checks of rules no test
+reads, such as the one-model-process boundary, the shader/catalogue parity, the Russian
+catalog, the app image packages and the player deployment (`docs/testing.md`).
 
 `uv sync --extra models` additionally installs torch/transformers, needed only
 to run the `models` service itself or its `slow`-marked tests

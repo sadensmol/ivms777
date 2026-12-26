@@ -4,18 +4,21 @@ The app is built against a fake `ModelsClient` that speaks the real service API
 (over `FakeBackend`), so the routes are exercised end to end without a model.
 """
 
-import re
-
 import pytest
 from fastapi.testclient import TestClient
 
 from config import Settings
+from db.connection import connect, migrate
 from db.settings import APP_SCOPE, get_setting
 from inference.models_client import ModelsClient
 from modelsvc.app import create_models_app
 from modelsvc.backends.fake import FakeBackend
 from tests.factories import add_photo
+from tests.pages import Page, visible_text
 from web.app import create_app
+
+OTHER_OWNER = 2
+SCHEMA_BEFORE_ACCOUNTS = 16
 
 
 def _service_client(profile: str) -> ModelsClient:
@@ -50,18 +53,29 @@ def cloud_client(tmp_path, monkeypatch):
 
 
 def _checked(body: str) -> set[str]:
-    return set(re.findall(r'value="([^"]+)"[^>]*checked', body)) | set(
-        re.findall(r'checked[^>]*value="([^"]+)"', body)
-    )
+    return {e.attrs["value"] for e in Page(body).find_all("input")
+            if "checked" in e.attrs and "value" in e.attrs}
 
 
-# --- rendering -------------------------------------------------------------
+def _entry_text(body: str, key: str) -> str:
+    """The visible text of the model-list entry whose choice is `key`."""
+    entry = None
+    for element in Page(body).elements:
+        if element.tag == "li":
+            entry = element
+        elif element.tag == "input" and element.attrs.get("value") == key and entry:
+            return entry.text
+    raise AssertionError(f"no entry offers {key}")
+
+
+def _switch_buttons(body: str) -> list:
+    return [b for b in Page(body).find_all("button") if b.text == "Switch"]
 
 
 def test_the_fragment_shows_every_slot(client):
-    body = client.get("/settings/models").text
+    text = visible_text(client.get("/settings/models").text)
     for label in ("Image embeddings", "Caption text", "Captions", "Planner"):
-        assert label in body
+        assert label in text
 
 
 def test_the_active_model_is_the_checked_one(client):
@@ -91,50 +105,45 @@ def test_a_partly_downloaded_entry_says_what_is_left_to_fetch(client, monkeypatc
         return payload
 
     monkeypatch.setattr(client.service, "catalog", partly)
-    body = client.get("/settings/models").text
-    assert "4.7 GB already on disk" in body
-    assert "1.1 GB still to fetch" in body
+    text = visible_text(client.get("/settings/models").text)
+    assert "4.7 GB already on disk" in text
+    assert "1.1 GB still to fetch" in text
     assert entry["size_mb"] == 5900  # weights 4795 + the F16 projector 1105
 
 
 def test_entries_show_size_cost_and_whether_the_cost_is_measured(client):
-    body = client.get("/settings/models").text
-    assert "3400 MB" in body  # the measured SigLIP cost
-    assert "estimated" in body  # at least one unverified entry says so
+    text = visible_text(client.get("/settings/models").text)
+    assert "3400 MB" in text
+    assert "estimated" in text
 
 
 def test_a_downloaded_model_says_so_and_an_absent_one_offers_download(client):
     body = client.get("/settings/models").text
-    assert "on disk" in body
-    assert "Download" in body
-
-
-# --- the consequence line --------------------------------------------------
+    assert "on disk" in visible_text(body)
+    assert "Download" in Page(body).buttons()
 
 
 def test_selecting_another_model_states_what_it_re_runs(client):
     add_photo(client.app_state.context.conn, content_hash="a" * 8)
     add_photo(client.app_state.context.conn, content_hash="b" * 8)
-    body = client.get("/settings/models?select=caption:qwen3-vl-4b").text
-    assert "caption" in body and "caption_embed" in body
-    assert "2 photos" in body
+    text = visible_text(client.get("/settings/models?select=caption:qwen3-vl-4b").text)
+    assert "caption" in text and "caption_embed" in text
+    assert "2 photos" in text
 
 
 def test_the_planner_slot_has_no_re_run_cost(client):
     add_photo(client.app_state.context.conn, content_hash="a" * 8)
-    body = client.get("/settings/models?select=planner:qwen3-4b-2507").text
-    assert "photos" not in body.split("qwen3-4b-2507", 1)[1][:400]
+    text = visible_text(client.get("/settings/models?select=planner:qwen3-4b-2507").text)
+    assert "re-runs nothing" in text
+    assert "1 photos" not in text
 
 
 def test_switch_is_disabled_until_the_model_is_on_disk(client):
-    body = client.get("/settings/models?select=caption:qwen3-vl-4b").text
-    assert re.search(r"<button[^>]*disabled[^>]*>\s*Switch", body)
+    before = _switch_buttons(client.get("/settings/models?select=caption:qwen3-vl-4b").text)
     client.post("/settings/models/download", data={"slot": "caption", "key": "qwen3-vl-4b"})
-    body = client.get("/settings/models?select=caption:qwen3-vl-4b").text
-    assert not re.search(r"<button[^>]*disabled[^>]*>\s*Switch", body)
-
-
-# --- switching -------------------------------------------------------------
+    after = _switch_buttons(client.get("/settings/models?select=caption:qwen3-vl-4b").text)
+    assert [("disabled" in b.attrs) for b in before] == [True]
+    assert [("disabled" in b.attrs) for b in after] == [False]
 
 
 def test_switching_stores_the_choice_and_pushes_it_to_the_service(client):
@@ -156,6 +165,44 @@ def test_switching_requeues_the_invalidated_stages(client):
     assert stages == {"caption", "caption_embed"}
 
 
+def test_a_model_switch_requeues_the_photos_of_every_account(client):
+    conn = client.app_state.context.conn
+    own_photo = add_photo(conn, owner_id=1, content_hash="a" * 8)
+    other_photo = add_photo(conn, owner_id=OTHER_OWNER, content_hash="b" * 8)
+
+    client.post("/settings/models", data={"slot": "caption", "key": "qwen3-vl-4b"})
+
+    for photo_id in (own_photo, other_photo):
+        stages = {r["stage"] for r in conn.execute(
+            "SELECT stage FROM jobs WHERE photo_id = ?", (photo_id,))}
+        assert stages == {"caption", "caption_embed"}, photo_id
+
+
+def test_a_model_choice_stored_before_accounts_is_kept_for_every_account(
+    tmp_path, monkeypatch
+):
+    settings = Settings(
+        data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+        models_base_url="http://models.invalid:9000", require_login=False,
+        owner_id=OTHER_OWNER,
+    )
+    service = _service_client(settings.profile)
+    monkeypatch.setattr(Settings, "build_models_client", lambda self: service)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    old = connect(settings.db_path)
+    migrate(old)
+    old.execute(
+        "INSERT INTO app_settings(owner_id, key, value, updated_at)"
+        " VALUES (1, 'model_slot.caption', 'qwen3-vl-4b', '2026-01-01T00:00:00')"
+    )
+    old.execute(f"PRAGMA user_version = {SCHEMA_BEFORE_ACCOUNTS}")
+    old.close()
+
+    body = TestClient(create_app(settings)).get("/settings/models").text
+
+    assert "qwen3-vl-4b" in _checked(body)
+
+
 def test_an_unknown_model_is_a_400_and_changes_nothing(client):
     resp = client.post("/settings/models", data={"slot": "caption", "key": "nope"})
     assert resp.status_code == 400
@@ -164,13 +211,10 @@ def test_an_unknown_model_is_a_400_and_changes_nothing(client):
 
 def test_cloud_slots_render_read_only_and_refuse_a_switch(cloud_client):
     body = cloud_client.get("/settings/models").text
-    assert "not switchable" in body.lower()
-    assert not re.search(r"<input[^>]*type=\"radio\"", body)
+    assert "not switchable" in visible_text(body).lower()
+    assert not Page(body).find_all("input", type="radio")
     resp = cloud_client.post("/settings/models", data={"slot": "caption", "key": "qwen2.5vl-7b"})
     assert resp.status_code == 400
-
-
-# --- downloads -------------------------------------------------------------
 
 
 def test_download_starts_and_the_fragment_shows_the_new_state(client):
@@ -178,9 +222,8 @@ def test_download_starts_and_the_fragment_shows_the_new_state(client):
         "/settings/models/download", data={"slot": "caption", "key": "qwen3-vl-4b"}
     )
     assert resp.status_code == 200
-    # the entry's own block, up to the next model in the list
-    section = resp.text.split("qwen3-vl-4b", 1)[1].split("</li>", 1)[0]
-    assert "on disk" in section or "%" in section
+    entry = _entry_text(resp.text, "qwen3-vl-4b")
+    assert "on disk" in entry or "%" in entry
 
 
 def test_download_of_an_unknown_model_is_a_400(client):
@@ -188,9 +231,6 @@ def test_download_of_an_unknown_model_is_a_400(client):
         client.post("/settings/models/download", data={"slot": "caption", "key": "x"}).status_code
         == 400
     )
-
-
-# --- the generation re-push ------------------------------------------------
 
 
 def test_the_resources_poll_re_pushes_slots_the_service_lost(client):
@@ -279,30 +319,24 @@ def test_the_bar_names_the_models_the_slots_actually_hold(client):
     ) == ["qwen3-4b-2507"]
 
 
-# --- the popup shell (design §13) -----------------------------------------
+def _polls(body: str) -> bool:
+    return any("every" in e.attrs.get("hx-trigger", "") for e in Page(body).elements)
 
 
-def test_the_nav_has_a_settings_button_that_is_not_a_link(client):
-    body = client.get("/library").text
-    button = re.search(r'<button[^>]*id="settings-open"[^>]*>', body)
-    assert button, "the ⚙ must be in the nav on every page"
-    # A <button>, never an <a href>: an overlay pushes no history entry and
-    # changes no URL, so §13.1's [grid, leaf] invariant is untouched.
-    assert 'href' not in button.group(0)
-    assert '<dialog id="settings"' in body
-
-
-def test_the_settings_button_does_not_inherit_the_navs_hx_select(client):
-    # The ⚙ sits inside <nav hx-select="main">, and hx-select is INHERITED by
-    # htmx. Without an explicit unset the popup fragment (which has no <main>)
-    # is filtered down to nothing and the dialog opens empty.
-    body = client.get("/library").text
-    button = re.search(r'<button[^>]*id="settings-open"[^>]*>', body).group(0)
-    assert 'hx-select="unset"' in button
+def test_the_nav_opens_settings_in_place_without_a_link(client):
+    page = Page(client.get("/library").text)
+    buttons = page.find_all("button", aria_label="Settings")
+    assert len(buttons) == 1, "the ⚙ must be in the nav on every page"
+    # An overlay pushes no history entry and changes no URL (§13.1). hx-select is
+    # inherited from the nav, so it must be unset or the popup opens empty.
+    assert "href" not in buttons[0].attrs
+    assert buttons[0].attrs.get("hx-get") == "/settings/models"
+    assert buttons[0].attrs.get("hx-select") == "unset"
+    assert page.find_all("dialog")
 
 
 def test_the_fragment_does_not_poll_when_nothing_is_downloading(client):
-    assert "every 1s" not in client.get("/settings/models").text
+    assert not _polls(client.get("/settings/models").text)
 
 
 def test_the_fragment_polls_while_a_download_is_in_flight(client, monkeypatch):
@@ -319,8 +353,8 @@ def test_the_fragment_polls_while_a_download_is_in_flight(client, monkeypatch):
 
     monkeypatch.setattr(client.service, "catalog", downloading)
     body = client.get("/settings/models").text
-    assert 'hx-trigger="every 1s"' in body
-    assert "50%" in body
+    assert _polls(body)
+    assert "50%" in visible_text(body)
 
 
 def test_a_dead_models_service_still_lists_the_catalog(client, monkeypatch):
@@ -329,5 +363,5 @@ def test_a_dead_models_service_still_lists_the_catalog(client, monkeypatch):
 
     monkeypatch.setattr(client.service, "catalog", dead)
     body = client.get("/settings/models").text
-    assert "unreachable" in body
-    assert "gemma4-E2B" in body  # the catalog is local data, so it still renders
+    assert "unreachable" in visible_text(body)
+    assert "gemma4-E2B" in {e.attrs.get("value") for e in Page(body).find_all("input")}

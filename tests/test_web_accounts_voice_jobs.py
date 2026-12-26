@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from config import Settings
 from feed.saved_voices import create_voice
 from feed.voice_preview import PreviewJob, PreviewText
+from tests.pages import Page
 from web.app import create_app
 
 PASSWORD = "pass8chr"
@@ -66,8 +67,9 @@ def test_another_account_sees_nothing_of_a_running_voice_test(app, accounts, own
     body = other.get("/voices/preview").text
 
     assert TEST_WORDS[:40] not in body
-    assert 'data-state="idle"' in body
-    assert f'data-voice-id="{owners_voice}"' not in body
+    [job] = Page(body).find_all("div", id="voice-preview-job")
+    assert job.attrs["data-state"] == "idle"
+    assert job.attrs["data-voice-id"] != str(owners_voice)
 
 
 def test_another_account_sees_nothing_of_a_failed_voice_test(app, accounts, owners_voice):

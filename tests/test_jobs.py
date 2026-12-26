@@ -1,5 +1,13 @@
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import imageio_ffmpeg
+import pytest
+from fastapi.testclient import TestClient
+
+from embedding.fakes import FakeEmbedder
+from ingest import video
 from ingest.jobs import (
     MAX_ATTEMPTS,
     claim_next,
@@ -12,7 +20,12 @@ from ingest.jobs import (
     stage_counts,
     stage_speed,
 )
-from tests.factories import add_photo
+from ingest.worker import drain
+from storage.local import LocalStorage
+from tests.factories import add_photo, receive_clip
+from tests.fixtures import make_clip, process_library
+from tests.pages import Page
+from web.app import create_app
 
 
 def test_requeue_stalled_recovers_orphaned_running_jobs(conn):
@@ -169,3 +182,177 @@ def test_enqueue_is_idempotent(conn):
 def test_stage_counts_reports_every_status_key(conn):
     counts = stage_counts(conn, "caption")
     assert counts == {"pending": 0, "running": 0, "done": 0, "failed": 0}
+
+
+@pytest.fixture
+def client(settings):
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    with TestClient(create_app(settings)) as test_client:
+        yield test_client
+
+
+def _received_clip(client, tmp_path):
+    ctx = client.app.state.context
+    clip = make_clip(tmp_path / "src" / "long.mp4", ("red", "green", "blue"), 7.0)
+    result = receive_clip(ctx.conn, ctx.originals, clip, rel_path="Trip/long.mp4")
+    assert result.created is True
+    return ctx, result.photo_id, clip.read_bytes()
+
+
+def _clip_jobs(ctx, photo_id):
+    return {row["stage"]: row["status"] for row in ctx.conn.execute(
+        "SELECT stage, status FROM jobs WHERE photo_id = ?", (photo_id,)
+    )}
+
+
+def _original(ctx, photo_id):
+    key = ctx.conn.execute(
+        "SELECT storage_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()["storage_key"]
+    return ctx.originals.read(key)
+
+
+def test_cancelling_a_clip_stops_its_unfinished_work_and_keeps_the_original(
+    client, color_models, tmp_path
+):
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+
+    response = client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/upload"
+    jobs = _clip_jobs(ctx, photo_id)
+    assert jobs
+    assert set(jobs.values()) == {"cancelled"}
+    assert _original(ctx, photo_id) == original
+
+
+def test_a_cancelled_clip_resumes_and_finishes_every_stage(client, color_models, tmp_path):
+    # rv1-b2: after a cancel only the account-wide single-stage reprocess existed, and
+    # the clip's later stages stayed cancelled with no thumbnail.
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+    client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+
+    response = client.post(f"/photo/{photo_id}/processing/resume", follow_redirects=False)
+    process_library(ctx)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/upload"
+    jobs = _clip_jobs(ctx, photo_id)
+    assert jobs
+    assert set(jobs.values()) == {"done"}
+    row = ctx.conn.execute(
+        "SELECT thumb_key, playback_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()
+    assert row["thumb_key"] is not None
+    assert row["playback_key"] is not None
+    assert _original(ctx, photo_id) == original
+
+
+def test_a_clip_whose_preparation_timed_out_stops_shows_resume_and_resumes(
+    client, color_models, monkeypatch, tmp_path
+):
+    # rv2-b6: after a failed preparation the later clip stages deferred forever, so the
+    # clip never showed Resume and every pass embedded the whole vocabulary again.
+    from tests.test_ingest_video import STALL_S, STALLING_FFMPEG
+
+    ctx = client.app.state.context
+    clip = make_clip(tmp_path / "src" / "clip.mp4", ("red",), 2.0)
+    photo_id = receive_clip(ctx.conn, ctx.originals, clip, rel_path="Trip/clip.mp4").photo_id
+    fake = tmp_path / "stalling-ffmpeg"
+    fake.write_text(f"#!{sys.executable}\n{STALLING_FFMPEG.format(stall=STALL_S)}")
+    fake.chmod(0o755)
+    monkeypatch.setenv("REAL_FFMPEG", imageio_ffmpeg.get_ffmpeg_exe())
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(fake))
+    monkeypatch.setattr(video, "TRANSCODE_MIN_TIMEOUT_S", 1)
+    monkeypatch.setattr(video, "TRANSCODE_SECONDS_PER_CLIP_SECOND", 1)
+    process_library(ctx)
+
+    statuses = ctx.conn.execute(
+        "SELECT stage, status FROM jobs WHERE photo_id = ? AND status IN ('pending', 'running')",
+        (photo_id,),
+    ).fetchall()
+    assert [tuple(row) for row in statuses] == []
+    assert _clip_jobs(ctx, photo_id)["video_prepare"] == "failed"
+    resume = f"/photo/{photo_id}/processing/resume"
+    cancel = f"/photo/{photo_id}/processing/cancel"
+    for page in ("/upload/progress", f"/photo/{photo_id}"):
+        targets = Page(client.get(page).text).targets()
+        assert resume in targets, page
+        assert cancel not in targets, page
+
+    text_calls = []
+    embed_texts = FakeEmbedder.embed_texts
+
+    def counting(self, texts):
+        text_calls.append(len(texts))
+        return embed_texts(self, texts)
+
+    monkeypatch.setattr(FakeEmbedder, "embed_texts", counting)
+    process_library(ctx)
+    assert text_calls == []
+
+    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE")
+    response = client.post(resume, follow_redirects=False)
+    process_library(ctx)
+
+    assert response.status_code == 303
+    assert set(_clip_jobs(ctx, photo_id).values()) == {"done"}
+    assert ctx.conn.execute(
+        "SELECT playback_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()["playback_key"] is not None
+
+
+def test_a_repeated_cancel_is_harmless_and_the_work_stays_cancelled(
+    client, color_models, tmp_path
+):
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+
+    first = client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+    again = client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False)
+    process_library(ctx)
+
+    assert (first.status_code, again.status_code) == (303, 303)
+    assert set(_clip_jobs(ctx, photo_id).values()) == {"cancelled"}
+    assert _original(ctx, photo_id) == original
+
+
+class _CancelOnPublish(LocalStorage):
+    def __init__(self, root: Path, key: str, cancel) -> None:
+        super().__init__(root)
+        self.key = key
+        self.cancel = cancel
+
+    def write_file(self, key: str, source: Path) -> None:
+        super().write_file(key, source)
+        if key == self.key:
+            self.cancel()
+
+
+def test_a_cancel_that_arrives_after_preparation_finished_records_nothing(
+    client, tmp_path
+):
+    ctx, photo_id, original = _received_clip(client, tmp_path)
+    content_hash = ctx.conn.execute(
+        "SELECT content_hash FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()["content_hash"]
+    derived = _CancelOnPublish(
+        ctx.derived.root, video.playback_key(content_hash),
+        lambda: client.post(f"/photo/{photo_id}/processing/cancel", follow_redirects=False),
+    )
+
+    drain(ctx.conn, {"video_prepare": video.video_prepare_handler(ctx.originals, derived, 320)},
+          ("video_prepare",))
+
+    row = ctx.conn.execute(
+        "SELECT playback_key FROM photos WHERE id = ?", (photo_id,)
+    ).fetchone()
+    assert row["playback_key"] is None
+    assert ctx.conn.execute(
+        "SELECT count(*) FROM video_frames WHERE photo_id = ?", (photo_id,)
+    ).fetchone()[0] == 0
+    assert _clip_jobs(ctx, photo_id)["video_prepare"] == "cancelled"
+    assert _original(ctx, photo_id) == original

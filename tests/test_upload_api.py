@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from tests.fixtures import jpeg_bytes, sha
+from tests.fixtures import jpeg_bytes, make_clip, sha
 from web.app import create_app
 
 
@@ -191,3 +191,18 @@ def test_uploaded_photos_appear_in_the_library_with_a_thumbnail(client, conn):
         "SELECT thumb_key FROM photos LIMIT 1"
     ).fetchone()["thumb_key"] is not None
     assert client.get("/library").status_code == 200
+
+
+def test_uploading_a_clip_stores_its_original_bytes_and_reports_the_item(client, conn, tmp_path):
+    upload_id = start(client, root_label="Trip")
+    data = make_clip(tmp_path / "clip.MOV", ("red", "blue"), 2.0).read_bytes()
+
+    response = send(client, upload_id, "Trip/clip.MOV", data)
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "stored"
+    row = conn.execute(
+        "SELECT storage_key FROM photos WHERE id = ?", (response.json()["photo_id"],)
+    ).fetchone()
+    assert row is not None
+    assert client.app.state.context.originals.read(row["storage_key"]) == data

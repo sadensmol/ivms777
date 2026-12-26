@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -137,11 +138,13 @@ from ingest.folders import (
 )
 from ingest.jobs import (
     STAGES,
+    cancel_unfinished,
     format_speed,
     owner_stage_counts,
     owner_stage_speed,
     reprocess,
     reprocess_one,
+    resume_clip,
 )
 from ingest.people import get_person, people_in_photos, person_photos
 from ingest.pipeline import drain_pass
@@ -153,6 +156,7 @@ from ingest.stacks import (
     job_status,
     list_stacks,
     stack_membership,
+    stack_of_photo,
 )
 from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
@@ -180,10 +184,22 @@ from search.planner import plan, spec_to_params
 from search.retriever import Query, candidates
 from search.semantic import similar_photos, similarity_breakdown
 from search.tags import parse_tag_filters, tag_sidebar, tag_where
-from web.accounts_api import current_owner
+from web.accounts_api import (
+    CSRF_FIELD,
+    NO_TOKENS,
+    current_account,
+    current_owner,
+    is_cross_site,
+    lacks_same_origin_marker,
+    nav_tokens,
+    spend_for,
+)
 from web.accounts_api import register as register_accounts_api
 from web.deps import AppContext, build_context
 from web.faces_api import register as register_faces_api
+from web.map_api import register as register_map_api
+from web.map_data import InvalidCell, MapCell, cell_photo_ids
+from web.map_state import MapState
 from web.notice import clear_update, planned_update
 from web.people_api import newest_shot_first
 from web.people_api import register as register_people_api
@@ -208,9 +224,11 @@ VOCAB_PATH = Path(__file__).resolve().parent.parent / "vocab.yaml"
 
 # Columns every grid row needs: identity, the caption and camera/date shown in
 # the hover popup, whether it is embedded (AI status), the redundant-copy count
-# behind the ×N badge, and the hidden near-duplicates behind the ⧉ N badge (§6.1).
+# behind the ×N badge, the hidden near-duplicates behind the ⧉ N badge (§6.1), and a
+# clip's media type and length behind its duration badge (§13).
 SELECT_COLS = (
     "SELECT p.id, p.caption, p.shot_at, p.camera, p.embedding_model,"
+    " p.media_type, p.duration_seconds,"
     " (SELECT count(*) - 1 FROM photo_sources s WHERE s.photo_id = p.id) AS dupe_count,"
     " (SELECT count(*) FROM photos d WHERE d.duplicate_of = p.id) AS near_dupe_count"
     " FROM photos p"
@@ -553,7 +571,7 @@ def create_app(settings: Settings) -> FastAPI:
         """
         if not context().settings.inline_drain:
             return
-        drain_pass(context(), vocab)
+        drain_pass(context(), vocab, prepare_videos=False)
 
     register_accounts_api(app, context, templates)
     register_upload_api(app, context, drain_now)
@@ -563,6 +581,7 @@ def create_app(settings: Settings) -> FastAPI:
     register_share_api(app, context, templates)
     register_stacks_api(app, context, templates)
     register_tributes_api(app, context, planner_model, templates)
+    register_map_api(app, context, templates)
 
     def _filter_where(ctx: AppContext, params: dict[str, str]) -> tuple[str, list]:
         # Main photos only (§6.1) AND EXIF facets AND model tags AND date range AND people
@@ -613,6 +632,8 @@ def create_app(settings: Settings) -> FastAPI:
         }
 
     KEEP_KEYS = ("sort", "q", "dupes", "date_from", "date_to", "planned", "person")
+    # The one origin a stack leaf can name besides the library: the Review stacks page.
+    STACK_ORIGIN_REVIEW = "review"
 
     def _query_string(params: dict[str, str]) -> str:
         keep = {
@@ -1833,6 +1854,10 @@ def create_app(settings: Settings) -> FastAPI:
         # form value into the default, so "" (Automatic) and an absent field (no picker
         # on the page: keep the stored choice, D18) would both arrive as None.
         form = await request.form()
+        marker = form.get(CSRF_FIELD)
+        if is_cross_site(request) or lacks_same_origin_marker(
+                request, marker if isinstance(marker, str) else None):
+            raise HTTPException(status_code=403)
         lang = form.get("lang", "")
         narrator = form.get("narrator")
         idea = form.get("idea")
@@ -1856,6 +1881,8 @@ def create_app(settings: Settings) -> FastAPI:
             _store_narrator(group_id, language, narrator)
         if idea is not None:
             set_idea(context().conn, group_id, idea)
+        if not spend_for(context(), "film"):
+            raise HTTPException(status_code=402, detail=UserMessage(NO_TOKENS))
         building = _request_job(key, language, current_owner(), "film")
         if building is None:
             return RedirectResponse(f"/feed/{key}?lang={language}", status_code=303)
@@ -2299,12 +2326,13 @@ def create_app(settings: Settings) -> FastAPI:
                             "notes": _memory_notes(ctx.conn, owner, key)}
             # The memory is gone (rebuilt) — fall back to the library.
         if ctx_param and ctx_param.startswith("stack:"):
-            # A near-duplicate stack opened from its library tile (§6.3, §13.1): the leaf
-            # pages within the stack, cover first; close returns to the library.
+            # A near-duplicate stack opened from its library tile or from the Review
+            # stacks page (§6.3, §13.1): the leaf pages within the stack, cover first;
+            # close returns to the page it was opened from (see _origin_url).
             stack = None
             try:
                 stack = get_stack(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             if stack is not None:
                 return {"ids": list(stack.photo_ids),
@@ -2319,7 +2347,7 @@ def create_app(settings: Settings) -> FastAPI:
             person = None
             try:
                 person = get_person(ctx.conn, owner, int(ctx_param.split(":", 1)[1]))
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
             if person is not None:
                 return {
@@ -2368,6 +2396,17 @@ def create_app(settings: Settings) -> FastAPI:
                     "origin_id": origin["id"],
                 }
             # The origin is gone — fall back to the library.
+        if ctx_param and ctx_param.startswith("map:"):
+            # A photo opened from a selected map cluster (§13.1): the grid is that cluster,
+            # in the order its grid shows; close returns to the map at the same place.
+            try:
+                cell = MapCell.parse(ctx_param.split(":", 1)[1])
+            except InvalidCell:
+                cell = None
+            if cell is not None:
+                return {"ids": cell_photo_ids(ctx.conn, owner, cell),
+                        "title": translate(language, "Map"), "description": None}
+            # A malformed cell — fall back to the library.
         if ctx_param == "chat":
             # A cited photo's grid IS the conversation (§13.1): page within the
             # photos this chat session actually cited, and "close" returns to /chat.
@@ -2407,9 +2446,19 @@ def create_app(settings: Settings) -> FastAPI:
             # its links, and close back to the library (§13.1).
             ctx_param = None
         if photo_id not in ids:
-            ids = _ordered_ids({})
-            collection = {"title": translate(ui_language(), "Library"), "description": None,
-                          "ids": ids}
+            # A stack member that is not its stack's tile (an old stack link) still pages
+            # from its stack's place in the filtered grid, never from the bare library.
+            library = collection if collection.get("is_library") else _photo_context(None, params)
+            stack = stack_of_photo(context().conn, current_owner(), photo_id)
+            members = set(stack.photo_ids) if stack is not None else set()
+            shown = [photo_id if tile_id in members else tile_id for tile_id in library["ids"]]
+            if photo_id in shown:
+                ids = shown
+                collection = {**library, "ids": ids}
+            else:
+                ids = _ordered_ids({})
+                collection = {"title": translate(ui_language(), "Library"),
+                              "description": None, "ids": ids}
             ctx_param = None
         return collection, ctx_param, ids
 
@@ -2433,11 +2482,24 @@ def create_app(settings: Settings) -> FastAPI:
                 " WHERE id = ? AND owner_id = ?",
                 (int(raw_id), owner_id),
             ).fetchone()
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             return None
+
+    def _map_return(ctx_param: str | None, params: dict[str, str]) -> dict[str, str]:
+        # The map place a map leaf, or its similar/duplicates detour, returns to (§13.1).
+        # Empty for every other leaf, and when the selected cluster is not a valid cell.
+        if not ctx_param or not ctx_param.startswith(("map:", "similar:", "duplicates:")):
+            return {}
+        state = MapState.parse(params)
+        if state.cell is None:
+            return {}
+        return state.as_dict()
 
     def _origin_url(ctx_param: str | None, params: dict[str, str]) -> str:
         # ONE level up from this leaf — where "close" goes (§13.1 rule 4).
+        map_return = _map_return(ctx_param, params)
+        if ctx_param and ctx_param.startswith("map:"):
+            return f"/map?{urlencode(MapState.parse(params).as_dict())}"
         if ctx_param == "chat" or (ctx_param and ctx_param.startswith("chat-memory:")):
             # A memory shown in chat pages within the memory, but "close" goes back
             # UP to the conversation it was surfaced in, not to Organize (§13.1).
@@ -2449,6 +2511,9 @@ def create_app(settings: Settings) -> FastAPI:
                 return f"/organize?by={by}" + (f"&grain={grain}" if grain else "")
         if ctx_param and ctx_param.startswith("person:"):
             return f"/people/{ctx_param.split(':', 1)[1]}"
+        if (ctx_param and ctx_param.startswith("stack:")
+                and params.get("stack_origin") == STACK_ORIGIN_REVIEW):
+            return "/stacks"
         library_query = _query_string(params)
         library_url = "/library" + (f"?{library_query}" if library_query else "")
         if ctx_param and ctx_param.startswith(("similar:", "duplicates:")):
@@ -2457,6 +2522,9 @@ def create_app(settings: Settings) -> FastAPI:
             # still lands on the filtered grid), and closing there goes up to the grid.
             origin_id = (_parse_similar_ctx(ctx_param)[0] if ctx_param.startswith("similar:")
                          else ctx_param.split(":", 1)[1])
+            if map_return:
+                origin_query = urlencode({"ctx": f"map:{map_return['map_cell']}", **map_return})
+                return f"/photo/{origin_id}?{origin_query}"
             sep = "&" if library_query else ""
             return f"/photo/{origin_id}?ctx=library{sep}{library_query}"
         return library_url
@@ -2559,11 +2627,18 @@ def create_app(settings: Settings) -> FastAPI:
                 language=ui_language(),
             )
 
-        keep = {
-            k: v for k, v in params.items()
-            if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
-            or k in KEEP_KEYS
-        }
+        map_return = _map_return(ctx_param, params)
+        if ctx_param and ctx_param.startswith("map:"):
+            keep = {"ctx": ctx_param, **MapState.parse(params).as_dict()}
+        else:
+            keep = {
+                k: v for k, v in params.items()
+                if (k == "ctx" and ctx_param) or k.startswith(("f_", "n_", "t_"))
+                or k in KEEP_KEYS
+                or (k == "stack_origin" and v == STACK_ORIGIN_REVIEW
+                    and bool(ctx_param) and ctx_param.startswith("stack:"))
+            }
+            keep.update(map_return)
         return templates.TemplateResponse(
             request,
             "photo.html",
@@ -2584,9 +2659,54 @@ def create_app(settings: Settings) -> FastAPI:
                 "position": index + 1 if index >= 0 else None,
                 "total": len(ids),
                 "close_replaces": steps_up,
+                "map_leaf": bool(ctx_param and ctx_param.startswith("map:")),
+                "map_return": urlencode(map_return),
                 "duplicates": _duplicates_view(ctx, photo_id),
+                "clip_busy": photo["media_type"] == "video" and ctx.conn.execute(
+                    "SELECT 1 FROM jobs WHERE photo_id = ? AND status IN ('pending', 'running')"
+                    " LIMIT 1", (photo_id,),
+                ).fetchone() is not None,
+                "clip_stopped": photo["media_type"] == "video" and _clip_stopped(ctx, photo_id),
             },
         )
+
+    def _owned_clip(ctx: AppContext, photo_id: int) -> sqlite3.Row:
+        row = ctx.conn.execute(
+            "SELECT id, playback_key FROM photos"
+            " WHERE id = ? AND owner_id = ? AND media_type = 'video'",
+            (photo_id, current_owner()),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404)
+        return row
+
+    @app.get("/photo/{photo_id}/file")
+    def photo_clip_file(photo_id: int) -> Response:
+        # A clip's prepared browser copy, with byte ranges for seeking (§13). Only that
+        # copy is ever served: never the original and never a key from the request.
+        ctx = context()
+        clip = _owned_clip(ctx, photo_id)
+        path = ctx.derived.local_path(clip["playback_key"]) if clip["playback_key"] else None
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404)
+        return FileResponse(path, media_type="video/mp4")
+
+    @app.post("/photo/{photo_id}/processing/cancel")
+    def cancel_clip_processing(photo_id: int) -> RedirectResponse:
+        # Cancel a clip's unfinished stages (§8). The original stays; a reprocess resumes.
+        ctx = context()
+        _owned_clip(ctx, photo_id)
+        cancel_unfinished(ctx.conn, photo_id)
+        return RedirectResponse("/upload", status_code=303)
+
+    @app.post("/photo/{photo_id}/processing/resume")
+    def resume_clip_processing(photo_id: int) -> RedirectResponse:
+        # Resume one cancelled or failed clip (§8): it is prepared again and every later
+        # stage follows. Only this clip, never the account's other clips.
+        ctx = context()
+        _owned_clip(ctx, photo_id)
+        resume_clip(ctx.conn, photo_id)
+        return RedirectResponse("/upload", status_code=303)
 
     def _duplicates_view(ctx: AppContext, photo_id: int) -> list[dict]:
         # The near-duplicate group of this photo for its Duplicates section (§6.1, §13):
@@ -2616,9 +2736,11 @@ def create_app(settings: Settings) -> FastAPI:
         ]
 
     def _duplicates_response(request: Request, photo_id: int) -> HTMLResponse:
+        state = MapState.parse(_params(request))
         return templates.TemplateResponse(
             request, "_duplicates.html",
-            {"photo_id": photo_id, "duplicates": _duplicates_view(context(), photo_id)},
+            {"photo_id": photo_id, "duplicates": _duplicates_view(context(), photo_id),
+             "map_return": urlencode(state.as_dict()) if state.cell else ""},
         )
 
     def _owned_photo_or_404(ctx: AppContext, photo_id: int) -> None:
@@ -2673,6 +2795,7 @@ def create_app(settings: Settings) -> FastAPI:
         loose = params.get("loose") == "1"
         similar = _similar_strip(ctx, photo_id, loose=loose)
         ctx_param = params.get("ctx")
+        map_return = _map_return(ctx_param, params)
         _collection, ctx_param, ids = _collection_for_photo(ctx_param, params, photo_id)
         collection_grid = ids if _has_member_collage(ctx_param) else None
         if collection_grid:
@@ -2686,8 +2809,52 @@ def create_app(settings: Settings) -> FastAPI:
              # Offer "Show more" only when the strict pass did not fill the strip —
              # a full strip already has more than anyone scrolls.
              "can_widen": not loose and len(similar) < SIMILAR_K,
-             "ctx_query": urlencode({k: v for k, v in params.items() if k != "loose"})},
+             "ctx_query": urlencode({k: v for k, v in params.items() if k != "loose"}),
+             "map_return": urlencode(map_return)},
         )
+
+    def _clip_stopped(ctx: AppContext, photo_id: int) -> bool:
+        # A clip whose work stopped (cancelled, or failed for good) and that nothing
+        # is processing now: the place to offer its resume (§8).
+        return ctx.conn.execute(
+            "SELECT 1 FROM jobs j WHERE j.photo_id = ? AND j.status IN ('cancelled', 'failed')"
+            " AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.photo_id = j.photo_id"
+            "                 AND b.status IN ('pending', 'running')) LIMIT 1",
+            (photo_id,),
+        ).fetchone() is not None
+
+    def _stopped_clips(ctx: AppContext, owner_id: int) -> list[dict]:
+        rows = ctx.conn.execute(
+            "SELECT p.id,"
+            " (SELECT s.rel_path FROM photo_sources s WHERE s.photo_id = p.id"
+            "  ORDER BY s.id LIMIT 1) AS path"
+            " FROM photos p WHERE p.owner_id = ? AND p.media_type = 'video'"
+            " AND EXISTS (SELECT 1 FROM jobs j WHERE j.photo_id = p.id"
+            "             AND j.status IN ('cancelled', 'failed'))"
+            " AND NOT EXISTS (SELECT 1 FROM jobs b WHERE b.photo_id = p.id"
+            "                 AND b.status IN ('pending', 'running'))"
+            " ORDER BY p.id LIMIT 20",
+            (owner_id,),
+        )
+        return [{"id": row["id"], "path": row["path"]} for row in rows]
+
+    def _clips_in_progress(ctx: AppContext, owner_id: int) -> list[dict]:
+        current: dict[int, dict] = {}
+        for row in ctx.conn.execute(
+            "SELECT p.id, j.stage, j.status, j.progress,"
+            " (SELECT s.rel_path FROM photo_sources s WHERE s.photo_id = p.id"
+            "  ORDER BY s.id LIMIT 1) AS path"
+            " FROM photos p JOIN jobs j ON j.photo_id = p.id"
+            " WHERE p.owner_id = ? AND p.media_type = 'video'"
+            " AND j.status IN ('pending', 'running') ORDER BY p.id",
+            (owner_id,),
+        ):
+            rank = (row["status"] != "running", STAGES.index(row["stage"]))
+            held = current.get(row["id"])
+            if held is None or rank < held["rank"]:
+                current[row["id"]] = {"id": row["id"], "stage": row["stage"], "path": row["path"],
+                                      "progress": row["progress"], "rank": rank}
+        return list(current.values())[:20]
 
     def progress_payload() -> dict:
         ctx = context()
@@ -2725,6 +2892,10 @@ def create_app(settings: Settings) -> FastAPI:
             "folders": list_folders(ctx.conn, current_owner()),
             # The near-duplicate stacking job line (§6.3), under the stage progress.
             "stack_job": job_status(ctx.conn, current_owner()),
+            # Each clip still being processed: its current stage, how far, and Cancel (§8).
+            "clips": _clips_in_progress(ctx, current_owner()),
+            # Each clip whose processing stopped (cancelled or failed), with Resume (§8).
+            "stopped_clips": _stopped_clips(ctx, current_owner()),
         }
 
     def _memory_card_html(question: str) -> str | None:
@@ -2799,14 +2970,18 @@ def create_app(settings: Settings) -> FastAPI:
         return RedirectResponse("/chat", status_code=303)
 
     @app.get("/chat/stream")
-    def chat_stream(q: str = "") -> StreamingResponse:
+    def chat_stream(request: Request, q: str = "", csrf: str = "") -> StreamingResponse:
         # Gate off-topic questions, else retrieve + ground + stream (§10).
         # Retrieval gives the model candidates to reason over, but the UI and the
         # stored turn show only the photos the answer actually CITES (§6) — never
         # the loosely-related candidate set, which used to dump 30 thumbnails for
         # a one-photo answer. The finished turn is persisted.
+        if is_cross_site(request) or lacks_same_origin_marker(request, csrf):
+            raise HTTPException(status_code=403)
         ctx = context()
         owner_id = current_owner()
+        account = current_account()
+        language = get_ui_language(ctx.conn, owner_id)
         client, _ = ctx.settings.build_inference_client()
         model = planner_model()
         session_id = current_session(ctx.conn, owner_id)
@@ -2827,9 +3002,25 @@ def create_app(settings: Settings) -> FastAPI:
             # The done event carries the model and, for a generated answer, its
             # measured decode speed (tokens/sec). The wait is reported earlier, by
             # the `thinking` event — by `done` the user has read the whole answer.
+            # It also carries the tokens left, so the nav count follows each question
+            # (§3.2): only <main> is swapped, the nav is not rendered again.
+            left = nav_tokens(ctx, account)
+            if left is not None:
+                stats |= {"tokens_left": left, "tokens_label": translate_plural(
+                    language, "{count} token", "{count} tokens", left)}
             return "event: done\ndata: " + json.dumps({"model": model, **stats}) + "\n\n"
 
         prefs = get_prefs(ctx.conn, owner_id)
+
+        if not spend_for(ctx, "chat"):
+            refusal = translate(language, NO_TOKENS)
+
+            def refused():
+                yield "event: thinking\ndata: " + json.dumps({"elapsed_ms": _turn_ms()}) + "\n\n"
+                yield f"data: {json.dumps({'delta': refusal})}\n\n"
+                yield _done(error=True, no_tokens=True)
+
+            return StreamingResponse(refused(), media_type="text/event-stream")
 
         def events():
             # Any failure below (most often the models service / llama-server being

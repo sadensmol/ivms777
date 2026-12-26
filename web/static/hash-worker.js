@@ -1,24 +1,15 @@
 // Hashes one file at a time and posts the digest back. Runs off the main thread
 // so a 5,000-file selection never freezes the tab.
 //
-// WebCrypto has no incremental digest, so each file is read whole. Files are
-// handled strictly one at a time, which bounds memory to the largest single
-// photo rather than the size of the selection.
-//
-// WebCrypto (`crypto.subtle`) exists only in a *secure context* — HTTPS or
-// http://localhost. This app is commonly reached over plain HTTP on the LAN
-// (e.g. http://<jetson-ip>:8000), where `crypto.subtle` is undefined. So when it
-// is missing we fall back to a pure-JS SHA-256. The digest is byte-identical to
-// the server's `hashlib.sha256(...)`, which is what content-addressing and the
-// server-side hash verification require.
+// Each file is read in fixed-size slices and fed to an incremental SHA-256, so
+// memory stays bounded by one slice even for a multi-gigabyte video (design §3.2b).
+// WebCrypto (`crypto.subtle`) has no incremental digest and exists only in a
+// secure context, while the app is often reached over plain HTTP on the LAN. So
+// the pure-JS digest is used everywhere. It is byte-identical to the server's
+// `hashlib.sha256(...)`, which content-addressing and server-side verification need.
 
-function toHex(buffer) {
-  return Array.from(new Uint8Array(buffer))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
+const CHUNK_BYTES = 2 * 1024 * 1024;
 
-// --- Pure-JS SHA-256 (used only when crypto.subtle is unavailable) ----------
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
   0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
@@ -37,55 +28,82 @@ function rotr(x, n) {
   return ((x >>> n) | (x << (32 - n))) >>> 0;
 }
 
-function sha256Hex(bytes) {
-  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
-  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
-
-  const len = bytes.length;
-  // Padded length: message + 0x80 byte + 8-byte length, rounded up to 64.
-  const total = (Math.floor((len + 8) / 64) + 1) * 64;
-  const buf = new Uint8Array(total);
-  buf.set(bytes);
-  buf[len] = 0x80;
-  const dv = new DataView(buf.buffer);
-  const bits = len * 8; // exact up to 2^53, well beyond any uploaded photo
-  dv.setUint32(total - 8, Math.floor(bits / 0x100000000));
-  dv.setUint32(total - 4, bits >>> 0);
-
+function createSha256() {
+  const h = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
   const w = new Uint32Array(64);
-  for (let off = 0; off < total; off += 64) {
-    for (let i = 0; i < 16; i += 1) w[i] = dv.getUint32(off + i * 4);
+  const block = new Uint8Array(64);
+  const blockView = new DataView(block.buffer);
+  let filled = 0;
+  let length = 0;
+
+  function compress(view, off) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(off + i * 4);
     for (let i = 16; i < 64; i += 1) {
       const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
       const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
-    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
     for (let i = 0; i < 64; i += 1) {
       const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
       const ch = (e & f) ^ (~e & g);
-      const t1 = (h + s1 + ch + K[i] + w[i]) >>> 0;
+      const t1 = (hh + s1 + ch + K[i] + w[i]) >>> 0;
       const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
       const maj = (a & b) ^ (a & c) ^ (b & c);
       const t2 = (s0 + maj) >>> 0;
-      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      hh = g; g = f; f = e; e = (d + t1) >>> 0;
       d = c; c = b; b = a; a = (t1 + t2) >>> 0;
     }
-    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
-    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    h[0] = (h[0] + a) >>> 0; h[1] = (h[1] + b) >>> 0; h[2] = (h[2] + c) >>> 0;
+    h[3] = (h[3] + d) >>> 0; h[4] = (h[4] + e) >>> 0; h[5] = (h[5] + f) >>> 0;
+    h[6] = (h[6] + g) >>> 0; h[7] = (h[7] + hh) >>> 0;
   }
-  return [h0, h1, h2, h3, h4, h5, h6, h7]
-    .map((x) => (x >>> 0).toString(16).padStart(8, '0'))
-    .join('');
+
+  function update(bytes) {
+    length += bytes.length;
+    let pos = 0;
+    if (filled > 0) {
+      const take = Math.min(64 - filled, bytes.length);
+      block.set(bytes.subarray(0, take), filled);
+      filled += take;
+      pos = take;
+      if (filled < 64) return;
+      compress(blockView, 0);
+      filled = 0;
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (; pos + 64 <= bytes.length; pos += 64) compress(view, pos);
+    block.set(bytes.subarray(pos), 0);
+    filled = bytes.length - pos;
+  }
+
+  function hex() {
+    const bits = length * 8; // exact up to 2^53, well beyond any uploaded file
+    block[filled] = 0x80;
+    block.fill(0, filled + 1);
+    if (filled + 1 > 56) {
+      compress(blockView, 0);
+      block.fill(0);
+    }
+    blockView.setUint32(56, Math.floor(bits / 0x100000000));
+    blockView.setUint32(60, bits >>> 0);
+    compress(blockView, 0);
+    return Array.from(h, (x) => x.toString(16).padStart(8, '0')).join('');
+  }
+
+  return { update, hex };
 }
 
-const hasSubtle = !!(self.crypto && self.crypto.subtle && self.crypto.subtle.digest);
-
-async function digestHex(buffer) {
-  if (hasSubtle) {
-    return toHex(await crypto.subtle.digest('SHA-256', buffer));
+async function hashFile(file) {
+  const digest = createSha256();
+  for (let start = 0; start < file.size; start += CHUNK_BYTES) {
+    const slice = file.slice(start, Math.min(start + CHUNK_BYTES, file.size));
+    digest.update(new Uint8Array(await slice.arrayBuffer()));
   }
-  return sha256Hex(new Uint8Array(buffer));
+  return digest.hex();
 }
 
 self.onmessage = async (event) => {
@@ -93,8 +111,7 @@ self.onmessage = async (event) => {
   for (let index = 0; index < files.length; index += 1) {
     const entry = files[index];
     try {
-      const buffer = await entry.file.arrayBuffer();
-      const hash = await digestHex(buffer);
+      const hash = await hashFile(entry.file);
       self.postMessage({ type: 'hashed', index, hash });
     } catch (error) {
       self.postMessage({ type: 'error', index, message: String(error) });

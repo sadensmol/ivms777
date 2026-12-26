@@ -437,3 +437,25 @@ def test_the_face_model_can_load_where_it_is_offered(profile):
 def test_the_match_threshold_defaults_to_the_declared_one(profile):
     settings = Settings(profile=profile, data_dir=Path("/tmp/pl"))
     assert settings.face_threshold() == 0.5
+
+
+def test_the_video_model_is_the_anemica_service_with_the_limits_of_its_api():
+    service = catalog.VIDEO_SERVICE
+
+    assert service.key == "anemica-wan2.2-i2v"
+    assert (service.max_shots, service.min_seconds, service.max_seconds) == (40, 1, 30)
+    assert service.max_photo_bytes == 2 * 1024 * 1024
+    assert service.max_prompt_chars == 2000
+    assert service.max_body_bytes == 24 * 1024 * 1024
+    assert service.frame == (832, 480)
+    assert not hasattr(catalog, "VIDEO_MODELS")
+    assert not hasattr(catalog, "video_model_for")
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_no_profile_budgets_a_local_video_model(profile):
+    local_video = [entry.key for entry in catalog.CATALOG if profile in entry.profiles
+                   and ("ltx" in entry.key.lower() or "video" in entry.display.lower())]
+
+    assert local_video == []
+    assert all(entry.key != catalog.VIDEO_SERVICE.key for entry in catalog.CATALOG)
