@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from embedding.face_model import FaceModel
 from modelsvc.app import create_models_app
 from modelsvc.backends.composite import CompositeBackend
+from modelsvc.downloads import WeightsNotReady
 
 REVISION = "d09715916a0778919a770c343533641e250b8699"
 IMAGE = b"\x89PNG-one-upright-photo"
@@ -80,3 +81,19 @@ def test_another_face_model_error_is_a_500(error):
 
     assert resp.status_code == 500
     assert resp.json()["detail"] == error
+
+
+class _DownloadingChild:
+    def call(self, method, *args):
+        raise WeightsNotReady(
+            "InsightFace buffalo_l is downloading (0.1 of 0.2 GB); it loads when the download ends"
+        )
+
+
+def test_face_weights_that_are_downloading_are_a_503_with_the_message():
+    resp = _detect(_DownloadingChild())
+
+    assert (resp.status_code, resp.json()["detail"]) == (
+        503,
+        "InsightFace buffalo_l is downloading (0.1 of 0.2 GB); it loads when the download ends",
+    )

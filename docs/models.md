@@ -1128,11 +1128,12 @@ consumed as **top-k KNN** (never a fixed cosine floor).
 
 ## Model download
 
-On `mac`/`jetson`, the default gemma GGUF (+ mmproj) is fetched once into a
-volume/dir — by the `inference` container's entrypoint on jetson, by `make
-llama-mac` on mac (design §3.1). SigLIP and the nomic text embedder are fetched
-from Hugging Face into a mounted cache the first time they are used. On `cloud`,
-vLLM fetches its model from Hugging Face. All these caches survive restarts.
+On `mac`/`jetson`, the selected gemma GGUF (+ mmproj) is fetched once into a
+volume/dir — by `make run-jetson`'s downloader on jetson, by `make llama-mac` on mac
+(design §3.1). SigLIP and the nomic text embedder are fetched from Hugging Face into a
+mounted cache by `make up` / `make run-jetson`, or by the models service before their
+first load. On `cloud`, vLLM fetches its model from Hugging Face. All these caches
+survive restarts.
 
 **`make up` downloads every model the app needs before it starts anything**
 (`make models` → `scripts/fetch_models.py`): every selected slot, plus every entry
@@ -1146,17 +1147,31 @@ swallowed, and a fetch aimed at the container path `/data` failed on every Mac
 while the app started anyway with no Russian voice. Already-present weights are
 skipped, so a rerun costs nothing.
 
-**`--only` fetches a subset.** `scripts/fetch_models.py --only voice,asr` keeps only the
-pairs whose slot or unit is named (comma-separated). **`make run-jetson` runs exactly
-that, inside the `models` container**, once the service answers `GET /models` (design
-§3.1): the jetson voice children and Whisper load pinned weights from disk only, and only
-that container holds the Hugging Face cache, so the Jetson models image ships
-`scripts/__init__.py` and `scripts/fetch_models.py`. On the jetson that is Kokoro, Silero,
-`omnivoice` and `qwen3-tts-0.6b-base` (every entry the automatic `voice` slot can route
-to), each pinned one at its commit, and Whisper at its commit: about 3.27 GB for
-OmniVoice, 2.52 GB for Qwen3-TTS and 1.62 GB for Whisper. A failed download stops
-`make run-jetson` with each failed model and its reason, as it stops `make up`. Nothing
-else is pre-fetched by `make run-jetson`.
+**`make run-jetson` runs it for the whole jetson profile, inside the `models`
+container**, once the service answers `GET /models` and before the app and the worker
+start (design §3.1). There is no subset option: every model the profile uses is
+fetched, so none is left to download inside a loader child, whose 300 s readiness limit
+once killed and restarted a SigLIP download forever. Only that container holds the
+Hugging Face cache and the `llama-models` volume, so the Jetson models image ships
+`scripts/__init__.py` and `scripts/fetch_models.py`. On the jetson that is SigLIP
+(about 4.3 GB), nomic (2.1 GB), Kokoro, Silero, `omnivoice` and `qwen3-tts-0.6b-base`
+(every entry the automatic `voice` slot can route to), `musicgen-small` (2.2 GB),
+Whisper and the face model `immich-app/buffalo_l`, each pinned one at its commit: about
+3.27 GB for OmniVoice, 2.52 GB for Qwen3-TTS and 1.62 GB for Whisper. Where the models
+service spawns llama-server itself (`llm_managed`, the jetson only), it also fetches the
+selected caption and planner GGUF and projector (by default
+`gemma-4-E2B-it-Q4_K_M.gguf` and `mmproj-gemma-4-E2B-it-Q8_0.gguf`, about 3.5 GB), each
+file once, into `DATA_DIR/models` — `/data/models`, the volume llama-server reads. An
+`IVMS777_MMPROJ_NAME` override is not fetched. On the Mac `make llama-mac` keeps owning
+the GGUF files. About 19.8 GB in all on a fresh board, once; present files are skipped. A
+failed download stops `make run-jetson` with each failed model and its reason, as it
+stops `make up`, before the app and the worker start.
+
+**A model that is not complete on disk downloads before its child starts.** A stored
+non-default choice, or a cache that lost a file, is fetched by the models service on the
+first load (design §5.1): one background download with no time limit, a 503 "is
+downloading" on embed, tag, caption-text and face requests until it ends, and the next
+request loads it.
 
 **Kokoro's espeak data must sit on a short path.** espeak-ng keeps its data path in
 a 160-byte buffer; a longer one (a worktree venv put the bundled `espeakng_loader`

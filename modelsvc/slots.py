@@ -27,6 +27,7 @@ from collections.abc import Callable
 
 from models import catalog
 from models.catalog import GgufSource, HfSource, ModelEntry, UrlSource
+from modelsvc.downloads import Downloads
 from modelsvc.registry import ModelRegistry, ModelSpec
 
 # slot -> the residency unit it occupies.
@@ -70,11 +71,13 @@ class SlotManager:
         *,
         llm_factory: Callable[[ModelEntry, ModelEntry], object],
         worker_factory: Callable[..., object] | None = None,
+        downloads: Downloads | None = None,
     ) -> None:
         self._settings = settings
         self._registry = registry
         self._llm_factory = llm_factory
         self._worker_factory = worker_factory or _default_worker_factory
+        self._downloads = downloads
         self._slots: dict[str, str] = {}
         self._workers: dict[str, object] = {}
         self._llm = None
@@ -144,7 +147,9 @@ class SlotManager:
         return self._settings.model_cost_mb.get(unit, entry.cost_mb)
 
     def _register_torch_unit(self, unit: str, entry: ModelEntry, target: str, warm=None) -> None:
-        self._register_worker(unit, target, self._child_args(entry), self._cost(unit, entry), warm)
+        self._register_worker(
+            unit, entry, target, self._child_args(entry), self._cost(unit, entry), warm
+        )
 
     def _child_args(self, entry: ModelEntry) -> tuple:
         args = (self._child_arg(entry), self._settings.embed_device)
@@ -158,13 +163,19 @@ class SlotManager:
             args = (*args, json.dumps(entry.adapter.lora, sort_keys=True))
         return args
 
-    def _register_worker(self, unit: str, target: str, args: tuple, cost_mb: int, warm=None) -> None:
+    def _register_worker(
+        self, unit: str, entry: ModelEntry, target: str, args: tuple, cost_mb: int, warm=None
+    ) -> None:
         # Drop whatever occupies the unit first: `unload` kills the child, which is
         # the only thing that returns its memory (§8.1).
         self._registry.unload(unit)
         self._workers.pop(unit, None)
 
         def load() -> None:
+            # A child only ever starts on complete files: a download inside it would
+            # meet its readiness timeout, be killed and start again from zero (§8.1).
+            if self._downloads is not None:
+                self._downloads.ensure(entry)
             worker = self._workers.get(unit)
             if worker is None:
                 worker = self._worker_factory(target, args, warm)
@@ -274,6 +285,7 @@ class SlotManager:
             return
         self._register_worker(
             TRAIN_UNIT,
+            entry,
             "audio.voxcpm_trainer:VoxCPMTrainer",
             (*self._child_args(entry), str(self._settings.data_dir / "voice-bakes")),
             self._settings.model_cost_mb.get(TRAIN_UNIT, entry.adapter.train_cost_mb),
@@ -287,7 +299,7 @@ class SlotManager:
         entry = catalog.transcriber_for(self._settings.profile)
         if entry is None:
             return
-        self._register_worker(ASR_UNIT, "audio.whisper_asr:WhisperASR",
+        self._register_worker(ASR_UNIT, entry, "audio.whisper_asr:WhisperASR",
                               self._child_args(entry), self._cost(ASR_UNIT, entry))
 
     def _register_speaker_embed(self) -> None:
@@ -297,7 +309,7 @@ class SlotManager:
         entry = catalog.speaker_embedder_for(self._settings.profile)
         if entry is None:
             return
-        self._register_worker(SPEAKER_EMBED_UNIT, "audio.speaker_embed:SpeakerEmbedder",
+        self._register_worker(SPEAKER_EMBED_UNIT, entry, "audio.speaker_embed:SpeakerEmbedder",
                               self._child_args(entry), self._cost(SPEAKER_EMBED_UNIT, entry))
 
     def _register_faces(self) -> None:
@@ -308,7 +320,7 @@ class SlotManager:
         entry = catalog.face_model_for(self._settings.profile)
         if entry is None:
             return
-        self._register_worker(FACES_UNIT, "embedding.face_model:FaceModel",
+        self._register_worker(FACES_UNIT, entry, "embedding.face_model:FaceModel",
                               self._child_args(entry), self._cost(FACES_UNIT, entry))
 
     def _register_music(self) -> None:

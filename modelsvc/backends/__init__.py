@@ -45,12 +45,15 @@ def build_backend(settings) -> ModelBackend:
 
     inf = OpenAICompatClient(settings.inference_base_url or "")
     registry = ModelRegistry()
+    # ONE download manager: the loads wait on the same downloads the popup shows (§4.1).
+    downloads = Downloads(settings.data_dir / "models")
     manager = SlotManager(
         settings,
         registry,
         llm_factory=lambda planner, caption: build_llm_process(
             settings, planner=planner, caption=caption
         ),
+        downloads=downloads,
     )
     # The service has no DB (§4.1): it starts on the profile defaults and `app`
     # pushes the stored selection on its next resources poll.
@@ -100,7 +103,7 @@ def build_backend(settings) -> ModelBackend:
         scheduler=scheduler,
         text_embed_needs=() if text_worker is None else ("text_embed",),
         slots=manager,
-        downloads=Downloads(settings.data_dir / "models"),
+        downloads=downloads,
         profile=settings.profile,
         activity=activity,
         bakes=bakes,

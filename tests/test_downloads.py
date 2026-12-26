@@ -4,6 +4,7 @@ Fetchers are injected, so nothing here touches the network. `spawn` is injected 
 the tests run the "background" work themselves, which makes progress deterministic.
 """
 
+import re
 import sys
 import threading
 import types
@@ -11,7 +12,13 @@ import types
 import pytest
 
 from models import catalog
-from modelsvc.downloads import Downloads, _blob_bytes, _hf_cache_dir, _hf_fetch
+from modelsvc.downloads import (
+    Downloads,
+    WeightsNotReady,
+    _blob_bytes,
+    _hf_cache_dir,
+    _hf_fetch,
+)
 
 GGUF = catalog.get("planner", "gemma4-E2B")  # weights only
 GGUF_VISION = catalog.get("caption", "gemma4-E2B")  # weights + projector
@@ -389,3 +396,159 @@ def test_the_real_hub_helpers_pass_the_revision_to_huggingface_hub(monkeypatch):
         ("info", "o/r", {"files_metadata": True, "revision": "rev1"}),
         ("snapshot", "o/r", {}),
     ]
+
+
+# --- ensure: the weights are complete before a loader child starts -----------
+
+PROGRESS = re.compile(r"\d+(\.\d+)? of \d+(\.\d+)? GB")
+OFFLINE = "Temporary failure in name resolution"
+
+
+def _refusal(call) -> str:
+    try:
+        call()
+    except WeightsNotReady as exc:
+        return str(exc)
+    return ""
+
+
+class _Threads:
+    def __init__(self):
+        self.started = []
+
+    def __call__(self, fn):
+        thread = threading.Thread(target=fn, daemon=True)
+        self.started.append(thread)
+        thread.start()
+
+    def join(self):
+        for thread in self.started:
+            thread.join(5)
+
+
+class _SlowHubFetch:
+    def __init__(self):
+        self.calls = []
+        self.running = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, repo, progress, **kwargs):
+        self.calls.append(repo)
+        progress(500, 1000)
+        self.running.set()
+        self.release.wait(5)
+
+
+@pytest.fixture
+def slow_hub_fetch():
+    fetch = _SlowHubFetch()
+    yield fetch
+    fetch.release.set()
+
+
+def test_ensure_of_missing_weights_starts_one_background_download_and_reports_it(tmp_path):
+    spawn = _Spawner()
+    d = _downloads(tmp_path, hf=lambda repo, progress, **kw: None, spawn=spawn)
+
+    refusal = _refusal(lambda: d.ensure(HF, wait_s=0))
+
+    assert HF.display in refusal and "downloading" in refusal
+    assert PROGRESS.search(refusal), refusal
+    assert len(spawn.pending) == 1
+    assert d.status(HF)["state"] == "downloading"
+
+
+def test_ensure_downloads_a_hub_model_that_the_cache_probe_calls_present(tmp_path):
+    # TECH-208: a half download looked present, so the loader child downloaded it again.
+    spawn = _Spawner()
+    d = _downloads(
+        tmp_path,
+        hf=lambda repo, progress, **kw: None,
+        hf_present=lambda repo, **kw: True,
+        spawn=spawn,
+    )
+
+    refusal = _refusal(lambda: d.ensure(HF, wait_s=0))
+
+    assert "downloading" in refusal
+    assert len(spawn.pending) == 1
+
+
+def test_a_slow_download_is_shared_by_later_ensures_and_never_restarted(
+    tmp_path, slow_hub_fetch
+):
+    threads = _Threads()
+    d = _downloads(tmp_path, hf=slow_hub_fetch, spawn=threads)
+
+    first = _refusal(lambda: d.ensure(HF, wait_s=0.05))
+    assert "downloading" in first
+    assert slow_hub_fetch.running.wait(5)
+    second = _refusal(lambda: d.ensure(HF, wait_s=0.05))
+    assert "downloading" in second
+    assert slow_hub_fetch.calls == [HF.source.repo]
+
+    slow_hub_fetch.release.set()
+    threads.join()
+    assert _refusal(lambda: d.ensure(HF, wait_s=0.05)) == ""
+    assert slow_hub_fetch.calls == [HF.source.repo]
+
+
+def test_a_failed_download_names_the_model_and_the_reason(tmp_path):
+    def unreachable(repo, progress, **kw):
+        raise OSError(OFFLINE)
+
+    d = _downloads(tmp_path, hf=unreachable)
+
+    refusal = _refusal(lambda: d.ensure(HF))
+
+    assert HF.display in refusal and OFFLINE in refusal
+
+
+def test_the_ensure_after_a_failed_download_downloads_again_and_loads(tmp_path):
+    attempts = []
+
+    def flaky(repo, progress, **kw):
+        attempts.append(repo)
+        if len(attempts) == 1:
+            raise OSError("connection reset")
+
+    d = _downloads(tmp_path, hf=flaky)
+    _refusal(lambda: d.ensure(HF))
+
+    assert (_refusal(lambda: d.ensure(HF)), attempts) == ("", [HF.source.repo] * 2)
+
+
+def test_ensure_of_complete_hub_files_returns_after_one_snapshot_check(tmp_path):
+    checked = []
+    d = _downloads(
+        tmp_path,
+        hf=lambda repo, progress, **kw: checked.append(repo),
+        hf_present=lambda repo, **kw: True,
+    )
+
+    assert [_refusal(lambda: d.ensure(HF)) for _ in range(2)] == ["", ""]
+    assert checked == [HF.source.repo]
+
+
+def test_an_offline_snapshot_check_with_the_files_on_disk_still_loads(tmp_path):
+    checked = []
+
+    def offline(repo, progress, **kw):
+        checked.append(repo)
+        raise OSError(OFFLINE)
+
+    d = _downloads(tmp_path, hf=offline, hf_present=lambda repo, **kw: True)
+
+    assert [_refusal(lambda: d.ensure(HF)) for _ in range(2)] == ["", ""]
+    assert checked == [HF.source.repo]
+
+
+def test_the_catalog_shows_a_download_that_ensure_started_with_its_bytes(
+    tmp_path, slow_hub_fetch
+):
+    d = _downloads(tmp_path, hf=slow_hub_fetch, spawn=_Threads())
+
+    _refusal(lambda: d.ensure(HF, wait_s=0))
+
+    assert slow_hub_fetch.running.wait(2)
+    assert d.status(HF) == {"state": "downloading", "bytes": 500, "total": 1000, "error": None}

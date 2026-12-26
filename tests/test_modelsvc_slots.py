@@ -8,6 +8,7 @@ import pytest
 
 from config import Settings
 from models import catalog
+from modelsvc.downloads import WeightsNotReady
 from modelsvc.governor import MemoryGovernor
 from modelsvc.registry import ModelRegistry
 from modelsvc.slots import SlotManager
@@ -499,3 +500,68 @@ def test_no_speaker_unit_where_no_embedder_is_offered(tmp_path, profile):
     manager.apply(catalog.DEFAULTS[profile])
     assert "speaker_embed" not in registry._specs
     assert not manager.has_unit("speaker_embed")
+
+
+class _DownloadingWeights:
+    def __init__(self):
+        self.ready = False
+
+    def ensure(self, entry, *, wait_s=10.0):
+        if not self.ready:
+            raise WeightsNotReady(
+                f"{entry.display} is downloading (1.0 of 4.3 GB); it loads when the download ends"
+            )
+
+
+def _gated_manager(tmp_path, downloads):
+    registry = ModelRegistry()
+    workers = []
+
+    def worker_factory(target, args, warm=None):
+        worker = _FakeWorker(target, args, warm)
+        workers.append(worker)
+        return worker
+
+    manager = SlotManager(
+        Settings(data_dir=tmp_path, profile="jetson"),
+        registry,
+        llm_factory=_FakeLlm,
+        worker_factory=worker_factory,
+        downloads=downloads,
+    )
+    manager.apply(catalog.DEFAULTS["jetson"])
+    return registry, workers
+
+
+def _load_refusal(registry, unit) -> str:
+    try:
+        registry.ensure(unit)
+    except WeightsNotReady as exc:
+        return str(exc)
+    return ""
+
+
+@pytest.mark.parametrize("unit", ["image_embed", "text_embed", "voice", "music", "asr", "faces"])
+def test_a_unit_whose_weights_are_downloading_starts_no_child(tmp_path, unit):
+    registry, workers = _gated_manager(tmp_path, _DownloadingWeights())
+
+    refusal = _load_refusal(registry, unit)
+
+    assert "is downloading" in refusal
+    assert [worker.target for worker in workers if worker.started] == []
+    assert not registry.is_resident(unit)
+
+
+def test_loads_during_a_download_start_no_child_and_the_first_load_after_it_does(tmp_path):
+    downloads = _DownloadingWeights()
+    registry, workers = _gated_manager(tmp_path, downloads)
+
+    refusals = [_load_refusal(registry, "image_embed") for _ in range(2)]
+    assert all("is downloading" in refusal for refusal in refusals)
+    assert [worker for worker in workers if worker.started] == []
+
+    downloads.ready = True
+    assert _load_refusal(registry, "image_embed") == ""
+    assert [worker.target for worker in workers if worker.started] == [
+        "embedding.siglip:SiglipEmbedder"
+    ]

@@ -18,6 +18,7 @@ from inference.models_client import FilmShot, FilmStatus, ModelsClient
 from modelsvc.app import create_models_app
 from modelsvc.backends.base import CloningUnavailable
 from modelsvc.backends.fake import FAKE_BAKE_ADAPTER, FAKE_CONTEXT, FakeBackend
+from modelsvc.downloads import WeightsNotReady
 from storage.wav import encode_wav
 
 _IMAGE_B64 = base64.b64encode(b"not-really-a-jpeg").decode()
@@ -1262,3 +1263,73 @@ def test_text_tokens_endpoint_answers_null_when_the_backend_cannot_count():
     assert counted.json() == {"tokens": math.ceil(len(TOKEN_TEXT) / 3)}
     assert silent.status_code == 200
     assert silent.json() == {"tokens": None}
+
+
+DOWNLOADING = (
+    "SigLIP 2 so400m · 384px is downloading (2.6 of 4.3 GB); it loads when the download ends"
+)
+DOWNLOAD_FAILED = (
+    "SigLIP 2 so400m · 384px could not download: ConnectError: [Errno -3] Temporary failure "
+    "in name resolution; the next request tries again"
+)
+
+
+class _WeightsNotReadyBackend(FakeBackend):
+    def __init__(self, message):
+        super().__init__()
+        self.message = message
+
+    def _refuse(self, *args, **kwargs):
+        raise WeightsNotReady(self.message)
+
+    embed_image = embed_text = tag = embed_spec = text_embed = _refuse
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body", "message"),
+    [
+        pytest.param("post", "/embed/image", {"images": [_IMAGE_B64]}, DOWNLOADING,
+                     id="embed-image"),
+        pytest.param("post", "/embed/text", {"texts": ["cat"]}, DOWNLOADING, id="embed-text"),
+        pytest.param("post", "/tag", {"image": _IMAGE_B64, "dimensions": ["scene"]},
+                     DOWNLOADING, id="tag"),
+        pytest.param("get", "/embed/spec", None, DOWNLOADING, id="embed-spec"),
+        pytest.param("post", "/text/embed", {"model": "m", "texts": ["a cat"]}, DOWNLOADING,
+                     id="text-embed"),
+        pytest.param("post", "/embed/image", {"images": [_IMAGE_B64]}, DOWNLOAD_FAILED,
+                     id="failed-download"),
+    ],
+)
+def test_a_model_whose_weights_are_not_ready_answers_503_with_the_message(
+    method, path, body, message
+):
+    app = create_models_app(_WeightsNotReadyBackend(message))
+    with TestClient(app, raise_server_exceptions=False) as tc:
+        resp = tc.request(method, path, json=body)
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == message
+
+
+AUDIO_DOWNLOADING = (
+    "Whisper large-v3-turbo is downloading (0.4 of 1.6 GB); it loads when the download ends"
+)
+
+
+class _AudioWeightsNotReadyBackend(_WeightsNotReadyBackend):
+    speak = music = transcribe = embed_voice = _WeightsNotReadyBackend._refuse
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        pytest.param("/speak", {"text": "Beach day."}, id="speak"),
+        pytest.param("/music", {"prompt": "warm guitar", "seconds": 3}, id="music"),
+        pytest.param("/voice/transcribe", _transcribe_body(_wav_take()), id="transcribe"),
+        pytest.param("/voice/embed", _embed_body(_wav_take()), id="voice-embed"),
+    ],
+)
+def test_an_audio_model_whose_weights_are_not_ready_keeps_its_500_with_the_message(path, body):
+    app = create_models_app(_AudioWeightsNotReadyBackend(AUDIO_DOWNLOADING))
+    with TestClient(app, raise_server_exceptions=False) as tc:
+        resp = tc.post(path, json=body)
+    assert (resp.status_code, resp.json()["detail"]) == (500, AUDIO_DOWNLOADING)
