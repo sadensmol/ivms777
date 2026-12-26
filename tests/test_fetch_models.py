@@ -1,11 +1,16 @@
 """`make models` pre-fetches the selected slots' weights (design §4.1)."""
 
+import contextlib
+import types
 from pathlib import Path
 
+import httpx
 import pytest
 
 from config import Settings
-from scripts.fetch_models import main, wanted
+from models import catalog
+from modelsvc.llm_process import build_llm_process
+from scripts.fetch_models import _fetch, main, wanted
 
 
 def test_it_wants_every_fetchable_slot():
@@ -178,25 +183,6 @@ def test_jetson_prefetches_its_voice_copy_entry_at_its_pinned_commit():
     assert ("voice", f"k2-fsa/OmniVoice@{source.revision}") in wanted(settings)
 
 
-def test_only_keeps_the_named_units():
-    fetched = []
-    assert main(["--profile", "jetson", "--only", "voice,asr"], fetch=fetched.append) == 0
-    settings = Settings(data_dir=Path("/tmp/pl"), profile="jetson")
-    assert fetched == [target for slot, target in wanted(settings) if slot in {"voice", "asr"}]
-    assert WHISPER in fetched
-    assert not any("siglip" in target or "musicgen" in target for target in fetched)
-
-
-def test_a_failed_download_under_only_fails_and_names_the_model_and_reason(capsys):
-    def fetch(target):
-        if "OmniVoice" in target:
-            raise RuntimeError("connection reset")
-
-    assert main(["--profile", "jetson", "--only", "voice,asr"], fetch=fetch) == 1
-    out = capsys.readouterr().out
-    assert "k2-fsa/OmniVoice" in out and "connection reset" in out
-
-
 ECAPA = "speechbrain/spkrec-ecapa-voxceleb@0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
 
 
@@ -210,3 +196,131 @@ def test_the_speaker_model_is_prefetched_on_mac_only():
         settings = Settings(data_dir=Path("/tmp/pl"), profile=profile)
         assert not any(slot == "speaker_embed" or "ecapa" in target
                        for slot, target in wanted(settings)), profile
+
+
+SIGLIP = "google/siglip2-so400m-patch14-384"
+FACES = "immich-app/buffalo_l@d09715916a0778919a770c343533641e250b8699"
+GEMMA_URL = (
+    "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf"
+)
+MMPROJ_URL = (
+    "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/"
+    "mmproj-gemma-4-E2B-it-Q8_0.gguf"
+)
+QWEN_VL_URL = (
+    "https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/main/"
+    "Qwen3-VL-4B-Instruct-Q4_K_M.gguf"
+)
+QWEN_VL_MMPROJ_URL = (
+    "https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/main/mmproj-F16.gguf"
+)
+
+
+def _jetson_models() -> list[str]:
+    omnivoice = catalog.get("voice", "omnivoice").source
+    qwen_tts = catalog.get("voice", "qwen3-tts-0.6b-base").source
+    return [
+        SIGLIP,
+        "nomic-ai/nomic-embed-text-v1.5",
+        "hexgrad/Kokoro-82M",
+        f"{omnivoice.repo}@{omnivoice.revision}",
+        f"{qwen_tts.repo}@{qwen_tts.revision}",
+        catalog.get("voice", "silero-v4-ru").source.url,
+        "facebook/musicgen-small",
+        WHISPER,
+        FACES,
+        GEMMA_URL,
+        MMPROJ_URL,
+    ]
+
+
+def test_jetson_fetches_every_model_it_uses_including_the_gemma_files():
+    fetched: list[str] = []
+
+    assert main(["--profile", "jetson"], fetch=fetched.append) == 0
+    assert sorted(fetched) == sorted(_jetson_models())
+
+
+@pytest.mark.parametrize(
+    "reasons",
+    [
+        pytest.param({GEMMA_URL: "503 Service Unavailable"}, id="one-failure"),
+        pytest.param(
+            {SIGLIP: "connection reset", MMPROJ_URL: "503 Service Unavailable"},
+            id="two-failures",
+        ),
+    ],
+)
+def test_a_jetson_run_with_failed_downloads_tries_the_rest_and_names_each_failure(
+    capsys, reasons
+):
+    tried: list[str] = []
+
+    def fetch(target):
+        tried.append(target)
+        if target in reasons:
+            raise RuntimeError(reasons[target])
+
+    assert main(["--profile", "jetson"], fetch=fetch) == 1
+    assert sorted(tried) == sorted(_jetson_models())
+    lines = capsys.readouterr().out.splitlines()
+    for target, reason in reasons.items():
+        assert any(target in line and reason in line for line in lines), target
+
+
+def test_the_downloader_offers_no_subset_option(capsys):
+    try:
+        code = main(["--help"])
+    except SystemExit as exc:
+        code = exc.code
+    assert (code, "--only" in capsys.readouterr().out) == (0, False)
+
+
+@pytest.mark.parametrize(
+    "subset",
+    [
+        pytest.param(["--only", "voice,asr"], id="named-units"),
+        pytest.param(["--only="], id="empty"),
+        pytest.param(["--on", "asr"], id="abbreviated"),
+    ],
+)
+def test_a_subset_request_is_a_usage_error_that_fetches_nothing(subset):
+    fetched: list[str] = []
+    try:
+        code = main(["--profile", "jetson", *subset], fetch=fetched.append)
+    except SystemExit as exc:
+        code = exc.code
+    assert (code, fetched) == (2, [])
+
+
+@pytest.mark.parametrize(
+    ("caption", "expected"),
+    [
+        pytest.param("gemma4-E2B", [GEMMA_URL, MMPROJ_URL], id="default-gemma"),
+        pytest.param(
+            "qwen3-vl-4b", [QWEN_VL_URL, QWEN_VL_MMPROJ_URL, GEMMA_URL], id="caption-override"
+        ),
+    ],
+)
+def test_jetson_lists_the_selected_gguf_files_once_each(caption, expected):
+    settings = Settings(data_dir=Path("/tmp/pl"), profile="jetson", caption_model=caption)
+    listed = [target for _, target in wanted(settings) if target.endswith(".gguf")]
+    assert sorted(listed) == sorted(expected)
+
+
+@contextlib.contextmanager
+def _gguf_stream(method, url, **kwargs):
+    yield types.SimpleNamespace(raise_for_status=lambda: None, iter_bytes=lambda: iter([b"gguf"]))
+
+
+def test_the_jetson_gguf_downloads_land_where_llama_server_reads_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(httpx, "stream", _gguf_stream)
+    settings = Settings(data_dir=tmp_path, profile="jetson", caption_model="gemma4-E2B")
+
+    for _, target in wanted(settings):
+        if target.endswith(".gguf"):
+            _fetch(target, settings)
+
+    command = build_llm_process(settings).command_for(vision=True)
+    read_by_llama_server = [command[command.index(flag) + 1] for flag in ("-m", "--mmproj")]
+    assert [Path(path).is_file() for path in read_by_llama_server] == [True, True]

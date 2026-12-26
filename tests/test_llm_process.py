@@ -1,4 +1,6 @@
+import subprocess
 import sys
+import types
 
 import pytest
 
@@ -38,12 +40,14 @@ def test_subprocess_raises_and_cleans_up_on_unhealthy():
     assert not llm.is_loaded()  # child was killed
 
 
-def test_subprocess_switching_mode_restarts_the_child():
+def test_subprocess_switching_mode_restarts_the_child(tmp_path):
     # One child, one port: text and vision are mutually exclusive, so asking for the
     # other mode must RESTART the process with the new command (design §3.1).
+    projector = tmp_path / "m.gguf"
+    projector.write_bytes(b"gguf")
     cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
     llm = SubprocessLlm(
-        cmd, health_url="http://x/health", vision_args=["--mmproj", "/m.gguf"],
+        cmd, health_url="http://x/health", vision_args=["--mmproj", str(projector)],
         ready_timeout_s=5, probe=lambda url: True, poll_interval_s=0.01,
     )
     llm.load(vision=False)
@@ -135,3 +139,46 @@ def test_remote_llm_lifecycle_is_noop():
     llm.load()
     llm.free()  # no raise, no process
     assert llm.is_loaded() is True
+
+
+GEMMA = "gemma-4-E2B-it-Q4_K_M.gguf"
+GEMMA_MMPROJ = "mmproj-gemma-4-E2B-it-Q8_0.gguf"
+
+
+@pytest.mark.parametrize(
+    ("on_disk", "vision", "missing"),
+    [
+        pytest.param([], False, GEMMA, id="weights-text"),
+        pytest.param([GEMMA], True, GEMMA_MMPROJ, id="projector-vision"),
+    ],
+)
+def test_a_missing_gguf_starts_no_llama_server_and_names_the_file(
+    tmp_path, monkeypatch, on_disk, vision, missing
+):
+    for name in on_disk:
+        (tmp_path / name).write_bytes(b"gguf")
+    spawned = []
+
+    def popen(command, **kwargs):
+        spawned.append(command)
+        return types.SimpleNamespace(poll=lambda: 1, wait=lambda timeout=None: 1)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    llm = SubprocessLlm(
+        ["llama-server", "-m", str(tmp_path / GEMMA)],
+        health_url="http://x/health",
+        vision_args=["--mmproj", str(tmp_path / GEMMA_MMPROJ)],
+        ready_timeout_s=1,
+        probe=lambda url: False,
+        poll_interval_s=0.01,
+    )
+
+    try:
+        llm.load(vision=vision)
+    except RuntimeError as exc:
+        refusal = str(exc)
+    else:
+        refusal = ""
+
+    assert missing in refusal and "make run-jetson" in refusal
+    assert spawned == []
