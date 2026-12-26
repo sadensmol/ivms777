@@ -10,14 +10,14 @@ import logging
 import re
 import threading
 from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from accounts.mail import CloudflareMailer, MailMessage
+from accounts.mail import CloudflareMailer, MailMessage, MailNotSent
 from accounts.passwords import hash_password, password_matches
 from accounts.store import start_session
 from albums.memory_store import Memory, group_id_for_album_key, replace_memories
@@ -79,19 +79,6 @@ def app(login_settings):
 
 def _client(app, cookies=None) -> TestClient:
     return TestClient(app, follow_redirects=False, cookies=cookies)
-
-
-def _sign_up(client: TestClient, login: str, password: str = PASSWORD):
-    return client.post("/signup", data={"login": login, "password": password})
-
-
-def _log_in(client: TestClient, login: str, password: str, next_target: str | None = None):
-    form = {"login": login, "password": password}
-    url = "/login"
-    if next_target is not None:
-        form["next"] = next_target
-        url = f"/login?next={quote(next_target, safe='')}"
-    return client.post(url, data=form)
 
 
 def _is_login_redirect(response) -> bool:
@@ -478,14 +465,6 @@ def test_another_account_never_sees_the_progress_of_a_running_memories_build(app
 
     assert "Building memories" not in seen_by_other.text
     assert "Building memories" in visible_text(seen_by_owner.text)
-
-
-def _admin_and_user(app) -> tuple[TestClient, TestClient]:
-    admin = _client(app)
-    assert _sign_up(admin, LOGIN_A).status_code in REDIRECTS
-    user = _client(app)
-    assert _sign_up(user, LOGIN_B).status_code in REDIRECTS
-    return admin, user
 
 
 def _counts(app, account_id: int) -> tuple[int, int]:
@@ -1639,3 +1618,215 @@ def test_the_code_email_reads_in_the_language_of_its_account(app, mailbox):
     received = mailbox.to(EMAIL_B)
     assert received
     assert has_cyrillic(f"{received[-1].subject} {received[-1].text}")
+
+
+CHALLENGE_S = 30 * 60
+STOLEN_PASSWORD = "attacker-chose-this"
+
+
+def _change_email(app, mailbox: _Mailbox, account_id: int, email: str = NEW_EMAIL) -> None:
+    here = _session_client(app, account_id)
+    asked = here.post("/account/email",
+                      data={"email": email, "password": PASSWORD, "csrf": _marker(here)})
+    assert _location_path(asked) == "/login/code"
+    _enter_code(here, _code(mailbox, email))
+    assert _email_of(app, account_id) == email
+
+
+def _change_password_on_the_account_page(app, mailbox: _Mailbox, account_id: int) -> None:
+    here = _session_client(app, account_id)
+    here.post("/account/password", data=_password_form(here))
+    assert password_matches(NEW_PASSWORD, _password_hash(app, account_id))
+
+
+def _reset_password(app, mailbox: _Mailbox, account_id: int) -> None:
+    person = _client(app)
+    _forgot(person, LOGIN_A)
+    person.post("/password/reset", data={
+        "code": _code(mailbox, EMAIL_A), "password": NEW_PASSWORD,
+        "password_repeat": NEW_PASSWORD})
+    assert password_matches(NEW_PASSWORD, _password_hash(app, account_id))
+
+
+def test_a_challenge_older_than_thirty_minutes_takes_no_code_and_sends_no_new_one(
+        app, mailbox):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    code = _start_login(mailbox, person)
+    challenge = person.cookies.get(CHALLENGE_COOKIE)
+    assert challenge
+    _age_codes(app, account_id, "created_at", CHALLENGE_S + 60)
+    _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+
+    resent = person.post("/login/code/resend")
+    entered = _enter_code(_client(app, cookies={CHALLENGE_COOKIE: challenge}), code)
+
+    assert _is_login_redirect(resent)
+    assert len(mailbox.to(EMAIL_A)) == 1
+    assert _is_login_redirect(entered)
+    assert not _has_session(person)
+
+
+def test_new_logins_a_reset_and_resends_share_the_daily_limit_of_ten_code_emails(
+        app, mailbox):
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    for _ in range(5):
+        _start_login(mailbox, _client(app))
+    _forgot(_client(app), LOGIN_A)
+    person = _client(app)
+    _start_login(mailbox, person)
+    for _ in range(3):
+        _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+        person.post("/login/code/resend")
+    assert len(mailbox.to(EMAIL_A)) == DAILY_SENDS
+
+    refused = _post_login(_client(app), LOGIN_A)
+
+    assert refused.status_code == 429
+    assert len(mailbox.to(EMAIL_A)) == DAILY_SENDS
+
+
+def test_ten_code_emails_to_one_address_refuse_an_eleventh_signup_to_it(app, mailbox):
+    for n in range(DAILY_SENDS):
+        assert _location_path(_post_signup(_client(app), f"user{n:02d}", EMAIL_A)) == "/login/code"
+    assert len(mailbox.to(EMAIL_A)) == DAILY_SENDS
+
+    refused = _post_signup(_client(app), "user99", EMAIL_A)
+
+    assert refused.status_code == 429
+    assert len(mailbox.to(EMAIL_A)) == DAILY_SENDS
+    assert _account_count(app) == DAILY_SENDS
+
+
+def test_a_login_code_sent_to_the_old_email_opens_no_session_after_an_email_change(
+        app, mailbox):
+    # sec-s1: a login challenge kept its address after the account's email changed.
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    stale = _client(app)
+    old_code = _start_login(mailbox, stale)
+    _change_email(app, mailbox, account_id)
+
+    _enter_code(stale, old_code)
+
+    assert not _has_session(stale)
+
+
+def test_the_first_email_step_refuses_an_account_that_has_an_email_by_now(app, mailbox):
+    # sec-s1: /login/email let a stale challenge give an account a second address.
+    account_id = _add_account(app, LOGIN_A)
+    stale = _client(app)
+    assert _location_path(_post_login(stale, LOGIN_A)) == "/login/email"
+    _change_email(app, mailbox, account_id, EMAIL_A)
+
+    stale.post("/login/email", data={"email": EMAIL_B})
+
+    assert mailbox.to(EMAIL_B) == []
+    assert _email_of(app, account_id) == EMAIL_A
+    assert not _has_session(stale)
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(_change_password_on_the_account_page, id="account-page"),
+    pytest.param(_reset_password, id="reset"),
+])
+def test_a_password_change_ends_the_open_login_of_the_account(app, mailbox, change):
+    # sec-s1: a login started with the old password still opened a session after it changed.
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    stale = _client(app)
+    login_code = _start_login(mailbox, stale)
+    change(app, mailbox, account_id)
+
+    _enter_code(stale, login_code)
+
+    assert not _has_session(stale)
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(_change_email, id="email-change"),
+    pytest.param(_change_password_on_the_account_page, id="password-change"),
+])
+def test_a_reset_code_sent_before_a_credential_change_sets_no_password(app, mailbox, change):
+    # sec-s2: a reset code to the old address still set a password after the change.
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    stale = _client(app)
+    _forgot(stale, LOGIN_A)
+    reset_code = _code(mailbox, EMAIL_A)
+    change(app, mailbox, account_id)
+    before = _password_hash(app, account_id)
+
+    stale.post("/password/reset", data={
+        "code": reset_code, "password": STOLEN_PASSWORD, "password_repeat": STOLEN_PASSWORD})
+
+    assert _password_hash(app, account_id) == before
+
+
+class _Unreachable:
+    def send(self, message: MailMessage) -> None:
+        raise MailNotSent("Cloudflare could not be reached")
+
+
+def _ask_for_the_reset_code_again(app, client: TestClient, wrong_code: str):
+    return client.post("/password/reset/resend")
+
+
+def _enter_five_wrong_reset_codes(app, client: TestClient, wrong_code: str):
+    form = {"code": wrong_code, "password": NEW_PASSWORD, "password_repeat": NEW_PASSWORD}
+    for _ in range(CODE_TRIES - 1):
+        client.post("/password/reset", data=form)
+    return client.post("/password/reset", data=form)
+
+
+def _ask_again_after_five_wrong_codes(app, client: TestClient, wrong_code: str):
+    _enter_five_wrong_reset_codes(app, client, wrong_code)
+    return client.post("/password/reset/resend")
+
+
+def _ask_again_when_the_email_fails(app, client: TestClient, wrong_code: str):
+    app.state.context.conn.execute("UPDATE account_codes SET sent_at = ?", ((
+        datetime.now(UTC) - timedelta(seconds=RESEND_S + 1)).isoformat(timespec="seconds"),))
+    app.state.context.mailer = _Unreachable()
+    return client.post("/password/reset/resend")
+
+
+def _ask_again_past_the_daily_limit(app, client: TestClient, wrong_code: str):
+    app.state.context.conn.execute("UPDATE account_codes SET sends = ?, sent_at = ?", (
+        DAILY_SENDS,
+        (datetime.now(UTC) - timedelta(seconds=RESEND_S + 1)).isoformat(timespec="seconds")))
+    return client.post("/password/reset/resend")
+
+
+@pytest.mark.parametrize("follow_up", [
+    pytest.param(_ask_for_the_reset_code_again, id="resend"),
+    pytest.param(_enter_five_wrong_reset_codes, id="fifth-wrong-code"),
+    pytest.param(_ask_again_after_five_wrong_codes, id="resend-after-the-challenge-ended"),
+    pytest.param(_ask_again_when_the_email_fails, id="resend-when-the-email-fails"),
+    pytest.param(_ask_again_past_the_daily_limit, id="resend-past-the-daily-limit"),
+])
+def test_forgot_password_follow_ups_answer_the_same_for_a_known_and_an_unknown_name(
+        app, mailbox, follow_up):
+    # sec-s3: the reset page's resend and its try limit told a real account from none.
+    _add_account(app, LOGIN_A, EMAIL_A)
+    known, unknown = _client(app), _client(app)
+    _forgot(known, LOGIN_A)
+    _forgot(unknown, UNKNOWN_LOGIN)
+    wrong_code = _other_code(_code(mailbox, EMAIL_A))
+
+    answers = [follow_up(app, client, wrong_code) for client in (known, unknown)]
+
+    seen = [(a.status_code, _location_path(a), visible_text(a.text)) for a in answers]
+    assert seen[0] == seen[1]
+
+
+def test_forgot_password_requests_cannot_use_up_the_login_codes_of_an_account(app, mailbox):
+    # sec-s4: anyone who knew a login name could block its logins for a day.
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    for _ in range(DAILY_SENDS):
+        _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+        _forgot(_client(app), LOGIN_A)
+    sent_before = len(mailbox.to(EMAIL_A))
+
+    asked = _post_login(_client(app), LOGIN_A)
+
+    assert _location_path(asked) == "/login/code"
+    assert len(mailbox.to(EMAIL_A)) == sent_before + 1
+    assert len(mailbox.to(EMAIL_A)) <= DAILY_SENDS

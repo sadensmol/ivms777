@@ -12,6 +12,8 @@ import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
 
+from accounts import codes
+from accounts.codes import ChallengeParams, CheckResult, CodePurpose
 from accounts.mail import CloudflareMailer, MailMessage, MailNotSent, build_mailer
 from accounts.passwords import hash_password, password_matches
 from accounts.store import (
@@ -361,3 +363,37 @@ def test_the_turnstile_check_is_built_only_from_both_of_its_keys(tmp_path):
 
     assert isinstance(build_turnstile(both), CloudflareTurnstile)
     assert build_turnstile(site_key_only) is None
+
+
+CODE_EMAIL = "anna@example.com"
+CHALLENGE_LIFETIME = timedelta(minutes=30)
+TRIES = 5
+
+
+def _login_challenge(conn) -> codes.Challenge:
+    account = create_account(conn, LOGIN, PASSWORD)
+    return codes.start(conn, ChallengeParams(
+        account_id=account.id, purpose=CodePurpose.LOGIN, email=CODE_EMAIL))
+
+
+def test_a_resent_code_never_outlives_its_challenge(conn):
+    challenge = _login_challenge(conn)
+    started = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=25)
+    conn.execute("UPDATE account_codes SET created_at = ?", (started.isoformat(),))
+
+    renewed = codes.renew(conn, challenge.token, CODE_EMAIL, "123456")
+
+    pending = codes.find(conn, challenge.token)
+    assert renewed
+    assert pending is not None
+    assert pending.expires_at <= started + CHALLENGE_LIFETIME
+
+
+def test_a_challenge_whose_tries_are_used_up_accepts_no_code(conn):
+    # sec-s5: racing wrong guesses left tries at the limit with the challenge still open.
+    challenge = _login_challenge(conn)
+    conn.execute("UPDATE account_codes SET tries = ?", (TRIES,))
+
+    checked = codes.check(conn, challenge.token, challenge.code)
+
+    assert checked.result is CheckResult.ENDED

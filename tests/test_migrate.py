@@ -226,3 +226,25 @@ def test_a_v15_database_with_no_face_tables_migrates(tmp_path):
     assert {"people", "face_groups", "faces"} <= names
     assert people[0] == len(V15_VOICES)
     assert _parents(conn, "face_groups", "person_id") == {"people"}
+
+
+def test_an_accounts_table_from_before_email_gets_a_null_email_and_the_codes_table(tmp_path):
+    conn = connect(tmp_path / "accounts.db")
+    migrate(conn)
+    conn.execute(
+        "INSERT INTO accounts(login, password_hash, created_at, tokens_spent)"
+        " VALUES ('anna', 'scrypt$kept', '2026-12-01T10:00:00+00:00', 3)")
+    conn.execute("DROP INDEX accounts_email_unique")
+    conn.execute("ALTER TABLE accounts DROP COLUMN email")
+    conn.execute("DROP TABLE account_codes")
+
+    migrate(conn)
+
+    rows = conn.execute("SELECT login, password_hash, tokens_spent, email FROM accounts").fetchall()
+    assert [tuple(r) for r in rows] == [("anna", "scrypt$kept", 3, None)]
+    conn.execute("UPDATE accounts SET email = 'Anna@Example.com' WHERE login = 'anna'")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO accounts(login, password_hash, created_at, email)"
+            " VALUES ('boris', 'scrypt$x', '2026-12-02T10:00:00+00:00', 'anna@example.com')")
+    assert conn.execute("SELECT COUNT(*) FROM account_codes").fetchone()[0] == 0
