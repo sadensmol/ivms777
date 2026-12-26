@@ -35,11 +35,14 @@ COPY pyproject.toml uv.lock* README.md ./
 
 # `models` extra minus the GPU torch, then reinstall torch+torchvision from the
 # cu132 index (same index → ABI-matched; cu132 wheels built against NumPy 2.x).
+# A pinned, board-tested pair: an unpinned reinstall took torch 2.16.0, which has no
+# `torch.jit.script`, and Kokoro's voice child failed to load. Change the pair only
+# after the `make run-jetson` smoke step passes with it on the board.
 RUN --mount=type=cache,target=/root/.cache/uv \
       uv sync --no-dev --extra models --frozen --python python3.12 \
       || uv sync --no-dev --extra models --python python3.12
 RUN --mount=type=cache,target=/root/.cache/uv \
-      uv pip install --reinstall torch torchvision \
+      uv pip install --reinstall torch==2.15.0 torchvision==0.29.2 \
       --index-url https://download.pytorch.org/whl/cu132
 
 # Flat layout: only the modules the models service imports. Two single-file
@@ -49,6 +52,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 #                        conn=None for the profile defaults (§4.1). Its `db`/
 #                        `ingest` imports are lazy and only on conn paths, so
 #                        neither package is needed here.
+#   models/snapshots.py — the offline weight lookup every pinned loader child uses
+#                        (§4.1); it imports the Hub library only inside its call.
 #   search/signals.py  — the similarity gates config.py reads for its defaults
 #                        (§9); the rest of search/ is app-side retrieval.
 COPY config.py vocab.yaml ./
@@ -56,7 +61,7 @@ COPY modelsvc ./modelsvc
 COPY embedding ./embedding
 COPY captioning ./captioning
 COPY inference ./inference
-COPY models/__init__.py models/catalog.py models/slots.py ./models/
+COPY models/__init__.py models/catalog.py models/slots.py models/snapshots.py ./models/
 COPY search/__init__.py search/signals.py ./search/
 #   audio/             — the feed's TTS + music children (§11.1), torch-owning
 #   storage/wav.py     — WAV encode/measure; numpy + stdlib, the one module `audio`
@@ -68,7 +73,9 @@ COPY storage/__init__.py storage/wav.py ./storage/
 #   scripts/fetch_models.py — the downloader `make run-jetson` runs in THIS container for
 #                        the voice models and Whisper (§3.1): only `models` holds the HF
 #                        cache, and their children load pinned weights from disk only.
-COPY scripts/__init__.py scripts/fetch_models.py ./scripts/
+#   scripts/smoke_models.py — the smoke step `make run-jetson` runs last, here: one call
+#                        to each model endpoint (§3.1).
+COPY scripts/__init__.py scripts/fetch_models.py scripts/smoke_models.py ./scripts/
 
 # Drop CUDA forward-compat libs. The nvidia/cuda base ships /usr/local/cuda/compat_orin;
 # on Jetson forward-compat is never used (container CUDA 13.2 == host driver, torch cu132

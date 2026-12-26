@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from audio.whisper_asr import RATE_ASR, RATE_IN, WhisperASR, take_samples
+from models.catalog import TRANSCRIBERS
 
 
 def _wav(seconds: float = 6.0, *, rate: int = RATE_IN, channels: int = 1, width: int = 2,
@@ -101,7 +102,7 @@ def test_the_weights_load_on_one_thread(monkeypatch):
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.delenv("HF_DEACTIVATE_ASYNC_LOAD", raising=False)
 
-    WhisperASR("repo", "mps", "rev")
+    WhisperASR("repo", "mps", TRANSCRIBERS[0].source.revision)
 
     assert seen["async_off"] == "1"
 

@@ -112,6 +112,9 @@ line-length = 100
 [tool.uv]
 override-dependencies = [
     "funasr; sys_platform == 'never'",
+    # misaki's `en` extra (Kokoro) pulls it; spaCy imports it on load, and its
+    # `torch.jit.script` call broke the Kokoro child on the Jetson. Kokoro never uses it.
+    "spacy-curated-transformers; sys_platform == 'never'",
     "transformers>=5.15.0",
     "accelerate>=1.0",
 ]

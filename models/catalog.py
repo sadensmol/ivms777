@@ -597,7 +597,10 @@ def get(slot: str, key: str) -> ModelEntry:
 
 def pinned_entry(revision: str) -> ModelEntry:
     """The entry pinned to the Hub commit `revision`, among every catalog tuple (§4.1)."""
-    return CATALOG[0]
+    for entry in (*CATALOG, *TRANSCRIBERS, *SPEAKER_EMBEDDERS, *FACE_MODELS):
+        if isinstance(entry.source, HfSource) and entry.source.revision == revision:
+            return entry
+    raise RuntimeError(f"no model of revision {revision!r} is declared in the catalog")
 
 
 def entries_for(slot: str, profile: str) -> list[ModelEntry]:

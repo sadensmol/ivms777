@@ -67,12 +67,13 @@ class WhisperASR:
         if device != "mps" and not str(device).startswith("cuda"):
             raise RuntimeError(f"Whisper runs on mps or cuda only, not {device!r}")
 
-        from huggingface_hub import snapshot_download
         from huggingface_hub.errors import LocalEntryNotFoundError
+
+        from models.snapshots import local_snapshot
 
         # The PINNED snapshot on disk only: a child never downloads inside a bake.
         try:
-            path = snapshot_download(repo, revision=revision, local_files_only=True)
+            path = str(local_snapshot(repo, revision))
         except LocalEntryNotFoundError as exc:
             raise RuntimeError(
                 f"Whisper weights for {revision} are not on disk: run `make models` "

@@ -283,6 +283,10 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	   False\ *) echo "  ⚠️  GPU UNAVAILABLE — SigLIP/chat WILL 500. Fix the nvidia container runtime (docs/design.md §3.1), then rerun 'make run-jetson'." ;; \
 	   *)        echo "  ⚠️  could not verify GPU — check: docker compose $(JETSON_COMPOSE) logs models" ;; \
 	 esac
+	@# One call to each model endpoint, so a model on disk that cannot load fails the target
+	@# here, not in the first photo job (§3.1). The stack stays up when it fails.
+	@echo "  smoke      : one call each to embed, caption, faces, speak and transcribe (a failed one stops run-jetson)"
+	@docker compose $(JETSON_COMPOSE) exec -T models uv run --no-sync python -m scripts.smoke_models
 	@ip=$$(hostname -I 2>/dev/null | awk '{print $$1}'); \
 	 echo "  ivms777 (jetson) up."; \
 	 echo "    on this Jetson : http://localhost:8000"; \
