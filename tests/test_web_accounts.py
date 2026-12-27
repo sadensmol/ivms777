@@ -1894,3 +1894,25 @@ def test_two_first_email_steps_to_one_address_at_once_stay_within_its_daily_limi
 
     assert not waiting.is_alive()
     assert len(held.to(EMAIL_B)) == DAILY_SENDS
+
+
+def test_a_failed_first_email_opens_no_code_step_and_can_be_tried_again(app, mailbox):
+    account_id = _add_account(app, LOGIN_A)
+    person = _client(app)
+    assert _location_path(_post_login(person, LOGIN_A)) == "/login/email"
+    app.state.context.mailer = _Unreachable()
+
+    failed = person.post("/login/email", data={"email": EMAIL_A})
+    challenge = person.cookies.get(CHALLENGE_COOKIE)
+    assert challenge
+    code_page = _client(app, cookies={CHALLENGE_COOKIE: challenge}).get("/login/code")
+    app.state.context.mailer = mailbox
+    _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+    again = person.post("/login/email", data={"email": EMAIL_A})
+
+    assert failed.status_code == 503
+    assert _is_login_redirect(code_page)
+    assert _location_path(again) == "/login/code"
+    assert _enter_code(person, _code(mailbox, EMAIL_A)).status_code in REDIRECTS
+    assert _has_session(person)
+    assert _email_of(app, account_id) == EMAIL_A
