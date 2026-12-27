@@ -270,3 +270,48 @@ def test_help_exits_successfully(args: list[str], capsys: pytest.CaptureFixture[
 
     assert helped.value.code == 0
     assert "watch" in capsys.readouterr().out.lower()
+
+
+class _BotCheckRefused:
+    """The app's Turnstile check as it answers a request without a browser token."""
+
+    def passes(self, token: str, remote_ip: str | None) -> bool:
+        return False
+
+
+def test_watch_login_stops_with_the_turnstile_reason_when_the_app_checks_for_bots(
+    tmp_path: Path,
+    login_server: TestClient,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review B1: with the Turnstile keys set, /login answers 400 and the command said only
+    # "the app answered 400".
+    root = tmp_path / "Pictures"
+    root.mkdir()
+    (root / "photo.jpg").write_bytes(jpeg_bytes())
+    login_server.app.state.context.turnstile = _BotCheckRefused()
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return forward_upload(login_server, request)
+
+    client = httpx.Client(base_url=APP_URL, transport=httpx.MockTransport(handle))
+    with (
+        patch("httpx.Client", autospec=True, return_value=client),
+        patch("builtins.input", autospec=True, side_effect=_answers(login_server)) as code_prompt,
+        patch("getpass.getpass", autospec=True, return_value=PASSWORD),
+        patch("time.sleep", autospec=True, side_effect=[None, KeyboardInterrupt]),
+        caplog.at_level(logging.INFO),
+    ):
+        result = main(["watch", str(root), "--url", APP_URL, "--login", LOGIN_B])
+
+    output = capsys.readouterr()
+    visible = f"{output.out}\n{output.err}\n{caplog.text}"
+    assert result == 1
+    assert [request.url.path for request in requests] == ["/login"]
+    assert code_prompt.call_count == 0
+    assert "Turnstile" in visible
+    assert "the app answered 400" not in visible
+    assert PASSWORD not in visible
