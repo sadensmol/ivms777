@@ -1011,9 +1011,10 @@ of one person (design §4.1, §5.1 `/faces/detect`, §8, §8.1). One model does 
 
 `uv.lock` holds `onnx` 1.23.2, `onnx2torch` 1.5.15 and the two packages they added:
 `ml-dtypes` 0.7.0 and `torchvision` 0.28.0, the PyPI build that matches the locked
-`torch` 2.13.0 on mac and cloud. On jetson `Dockerfile.models.jetson` reinstalls
-`torch` and `torchvision` together from the CUDA 13.2 index (design §3.1), so the pair
-stays matched there too.
+`torch` 2.13.0 on mac and cloud. On jetson `Dockerfile.models.jetson` reinstalls the
+pinned pair `torch==2.15.0` and `torchvision==0.29.2` together from the CUDA 13.2 index
+(design §3.1), so the pair stays matched there too, and a rebuild never takes a newer
+torch by chance.
 
 ### The video model — Wan 2.2 on anemica
 
@@ -1173,12 +1174,30 @@ first load (design §5.1): one background download with no time limit, a 503 "is
 downloading" on embed, tag, caption-text and face requests until it ends, and the next
 request loads it.
 
+**A loader looks up exactly what the download fetched.** Every pinned loader child gets
+its snapshot through `models/snapshots.py` `local_snapshot`, which asks the Hub cache
+offline for the entry's `files` (else the whole snapshot), the same rule as the fetch
+(design §4.1 "The offline weight lookup"). The Hub library refuses an offline lookup of
+a whole snapshot whose saved repo file list names a file that is not on disk, so the
+face model, which fetches only its two ONNX files, answered every `/faces/detect` with
+"face weights are not on disk" on a fresh board until the lookup asked for those files.
+
+**The last step of `make run-jetson` calls each model once** (design §3.1,
+`scripts/smoke_models.py`): image embedding, caption, face detection, speech and speech
+recognition. Any answer other than 200 fails the target with the endpoint, its status
+and its message.
+
 **Kokoro's espeak data must sit on a short path.** espeak-ng keeps its data path in
 a 160-byte buffer; a longer one (a worktree venv put the bundled `espeakng_loader`
 data at 166 characters) is dropped, the library falls back to its build machine's
 path and `exit(1)`s the voice child. `audio/espeak_path.py` hands espeak a short real
 copy of the data instead (a symlink is resolved back to the long path). The spaCy
 English model misaki loads is a declared `models` dependency, so `uv sync` keeps it.
+misaki's `en` extra also pulls the spaCy plug-in `spacy-curated-transformers`, which
+spaCy imports on load and which calls `torch.jit.script`; under torch 2.16.0 that failed
+the Kokoro child ("torch.jit has no attribute script"). Kokoro never uses it, so
+`pyproject.toml` excludes it from every install with a `sys_platform == 'never'`
+override, as it excludes `funasr`.
 
 **Any other catalog entry is fetched on demand by the `models` service**
 (`modelsvc/downloads.py`): `POST /models/download` starts a background thread —

@@ -21,7 +21,6 @@ Licence: Apache-2.0, code and weights.
 
 import re
 from io import BytesIO
-from pathlib import Path
 
 import numpy as np
 
@@ -152,11 +151,12 @@ class Qwen3TTSVoice:
         if not str(device).startswith("cuda"):
             raise RuntimeError(f"Qwen3-TTS runs on cuda only, not {device!r}")
 
-        from huggingface_hub import snapshot_download
         from huggingface_hub.errors import LocalEntryNotFoundError
 
+        from models.snapshots import local_snapshot
+
         try:
-            path = Path(snapshot_download(repo, revision=revision, local_files_only=True))
+            path = local_snapshot(repo, revision)
         except LocalEntryNotFoundError as exc:
             raise RuntimeError(
                 f"Qwen3-TTS weights for {revision} are not on disk: run `make run-jetson`, "

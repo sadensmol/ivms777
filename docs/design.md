@@ -210,7 +210,11 @@ dusty-nv base image, and no `autotag`**: JetPack 7 ships system Python 3.12,
 matching `pyproject.toml`'s `>=3.12` floor, so the image runs the normal `uv
 sync --extra models` from `pyproject.toml` and then reinstalls
 `torch`/`torchvision` from the cu132 index over the CPU torch that `uv sync`
-brought. `numpy` stays on `pyproject`'s `>=2.5.2` — the cu132 wheels are built
+brought. The reinstall names one board-tested pair, `torch==2.15.0` and
+`torchvision==0.29.2` (torchvision 0.29.2 needs torch 2.14 or newer): an unpinned
+reinstall once took torch 2.16.0, which has no `torch.jit.script`, and the Kokoro
+child failed to load. A new pair goes in only after the `make run-jetson` smoke step
+passes with it on the board. `numpy` stays on `pyproject`'s `>=2.5.2` — the cu132 wheels are built
 against NumPy 2.x, so no Jetson-specific numpy pin is needed.
 
 **Captioning + text both run on the `sm_87` `llama-server`; nothing captions
@@ -249,7 +253,15 @@ llama-server reads them. The downloader has no subset option. A failed download 
 the worker, the player and the tunnel then do not start (on an update the old containers
 keep running). Only after every download does the full `up -d` start the rest, so no
 photo job runs against a model that is still downloading (`docs/models.md` "Model
-download"). A caption or chat load whose GGUF or projector is not on disk starts no
+download"). **The last step is a smoke call of every model endpoint**
+(`scripts/smoke_models.py`, run inside the `models` container like the downloader):
+one generated picture to `POST /embed/image`, `/caption` and `/faces/detect`, one short
+English sentence to `POST /speak` (Kokoro), and one second of 48 kHz silence to `POST
+/voice/transcribe` (Whisper). Each call runs even after another failed, prints its
+status and time, and a 600 s limit covers a cold load. Any answer other than 200, a 503
+included, prints the endpoint, its status and its message and fails `make run-jetson`
+before its "up" lines; the stack stays up. So a model that is on disk but cannot load
+shows at deploy time, not in the first photo job. A caption or chat load whose GGUF or projector is not on disk starts no
 llama-server and fails with the file name and `make run-jetson`.
 
 **The share-link player runs on every profile** (§11.4): on `mac` as two background host
@@ -875,7 +887,8 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   commit `d097159…` (the ONNX export Immich uses for the same feature): the SCRFD-10G
   detector (`detection/model.onnx`, a box, a score and 5 landmarks per face) and the
   ArcFace R50 recogniser (`recognition/model.onnx`, a 512-value vector of a face aligned
-  to 112×112 by its 5 landmarks). `dim` 512, `profiles=("mac", "jetson", "cloud")`,
+  to 112×112 by its 5 landmarks). Only those two files are fetched and looked up
+  (`files`): the repo also holds ARM NN and RKNN builds. `dim` 512, `profiles=("mac", "jetson", "cloud")`,
   `size_mb` 182 for the two ONNX files, `cost_mb` 1000 with `cost_measured=False` — an
   **estimate** (`docs/models.md`).
 - **The weights are non-commercial.** InsightFace licenses its model zoo for
@@ -907,6 +920,19 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   popup do not list it. `catalog.face_model_for(profile)` names the entry offered on a
   profile, else `None`.
 - Only the `faces` stage asks for it, through `POST /faces/detect` (§5.1).
+
+**The offline weight lookup.** Every loader child of a pinned entry (the face model,
+Whisper, the speaker-similarity meter, OmniVoice, Qwen3-TTS, the VoxCPM2 voice and its
+trainer) finds its snapshot on disk through ONE lookup, `models/snapshots.py`
+`local_snapshot(repo, revision)`. It finds the entry of that commit in the catalog
+(`catalog.pinned_entry`; an undeclared commit is a load error that names it) and asks
+the Hub cache, offline, for the same files the download fetches: the entry's `files`,
+else the whole snapshot (`scripts/fetch_models.py`, `modelsvc/downloads.py`). The Hub
+library keeps the full repo file list of a download and refuses an offline lookup of
+the whole snapshot when any listed file is missing, so a lookup that asked for more
+than the download fetched answered "not on disk" with every catalog file present.
+Today only `buffalo-l` declares `files`; every audio entry fetches and looks up its
+whole snapshot. The module imports the Hub library only inside the call.
 
 **The video model runs outside this box.** Make video (§11.2) animates every shot with
 **Wan 2.2 image-to-video on anemica**, our own service: one job per film on a Vast.ai
@@ -2393,7 +2419,8 @@ no catalog choice. The rules:
   switch never ends a detect call. It holds ONE child with the detector and the
   recogniser, converted from ONNX to torch with `onnx2torch` and loaded on the GPU
   (`mps` or `cuda`; a CPU device is a load error, and there is no CPU fallback) from
-  the pinned snapshot on disk only. The module imports no torch, onnx or `onnx2torch`
+  the pinned snapshot on disk only, through the shared offline lookup that asks for the
+  entry's two catalog files (§4.1 "The offline weight lookup"). The module imports no torch, onnx or `onnx2torch`
   at module scope; only the child does.
 - **An ordinary governor unit.** It is not in the voice gate and holds no lease. On
   jetson it swaps against gemma like SigLIP does; the `faces` stage drains after the

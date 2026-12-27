@@ -23,10 +23,12 @@ from audio.speaker_embed import (
     clip_samples,
     voiced_seconds,
 )
+from models.catalog import SPEAKER_EMBEDDERS
 
 LOUD = 3277  # 0.1 of full scale
 QUIET = 33  # about 0.001, under VOICED_RMS
 REVISION = "rev123"
+PINNED = SPEAKER_EMBEDDERS[0].source.revision
 
 
 def _wav(seconds: float = 6.0, *, rate: int = 48000, channels: int = 1, width: int = 2,
@@ -235,11 +237,11 @@ def test_the_model_loads_from_the_pinned_snapshot_on_disk_only(monkeypatch):
 
     seen = _fake_load(monkeypatch, download)
 
-    SpeakerEmbedder("repo", "mps", "rev")
+    SpeakerEmbedder("repo", "mps", PINNED)
 
-    assert asked == [("repo", "rev", True)]
-    assert seen == {"source": "/hub/snapshots/rev",
-                    "overrides": {"pretrained_path": "/hub/snapshots/rev"},
+    assert asked == [("repo", PINNED, True)]
+    assert seen == {"source": f"/hub/snapshots/{PINNED}",
+                    "overrides": {"pretrained_path": f"/hub/snapshots/{PINNED}"},
                     "local_strategy": "no-link", "run_opts": {"device": "mps"}}
 
 
@@ -248,13 +250,14 @@ def test_weights_that_are_not_on_disk_name_make_models(monkeypatch):
         raise _Missing
 
     seen = _fake_load(monkeypatch, download)
-    with pytest.raises(RuntimeError, match=r"ECAPA weights for rev are not on disk: run `make models`"):
-        SpeakerEmbedder("repo", "mps", "rev")
+    with pytest.raises(RuntimeError,
+                       match=rf"ECAPA weights for {PINNED} are not on disk: run `make models`"):
+        SpeakerEmbedder("repo", "mps", PINNED)
     assert seen == {}
 
 
 def test_a_snapshot_of_another_revision_is_refused(monkeypatch):
     seen = _fake_load(monkeypatch, lambda repo, revision, local_files_only: "/hub/snapshots/other")
     with pytest.raises(RuntimeError, match="is not the pinned revision"):
-        SpeakerEmbedder("repo", "mps", "rev")
+        SpeakerEmbedder("repo", "mps", PINNED)
     assert seen == {}

@@ -52,12 +52,13 @@ class FaceModel:
         if device != "mps" and not str(device).startswith("cuda"):
             raise RuntimeError(f"the face model runs on mps or cuda only, not {device!r}")
 
-        from huggingface_hub import snapshot_download
         from huggingface_hub.errors import LocalEntryNotFoundError
+
+        from models.snapshots import local_snapshot
 
         # The PINNED snapshot on disk only: a child never downloads inside a test.
         try:
-            path = snapshot_download(repo, revision=revision, local_files_only=True)
+            path = local_snapshot(repo, revision)
         except LocalEntryNotFoundError as exc:
             raise RuntimeError(
                 f"{WEIGHTS_MISSING}: revision {revision}, run `make models`"
