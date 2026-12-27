@@ -47,7 +47,8 @@ class PendingCode:
     id: int
     account_id: int
     purpose: CodePurpose
-    email: str
+    email: str  # where the code went, or the address a first send is reserved for
+    has_code: bool  # False until the first code was sent (a login that needs an email)
     next_path: str | None
     tries: int
     sent_at: datetime
@@ -177,15 +178,17 @@ def find(conn: sqlite3.Connection, token: str) -> PendingCode | None:
     if not token:
         return None
     row = conn.execute(
-        "SELECT id, account_id, purpose, email, next_path, tries, sent_at, expires_at"
-        " FROM account_codes WHERE challenge_hash = ? AND ended_at IS NULL AND created_at > ?",
+        "SELECT id, account_id, purpose, email, code_hash <> '' AS has_code, next_path,"
+        " tries, sent_at, expires_at FROM account_codes"
+        " WHERE challenge_hash = ? AND ended_at IS NULL AND created_at > ?",
         (_token_hash(token), _stamp(_now() - _LIFETIME)),
     ).fetchone()
     if row is None:
         return None
     return PendingCode(
         id=row["id"], account_id=row["account_id"], purpose=CodePurpose(row["purpose"]),
-        email=row["email"], next_path=row["next_path"], tries=row["tries"],
+        email=row["email"], has_code=bool(row["has_code"]), next_path=row["next_path"],
+        tries=row["tries"],
         sent_at=datetime.fromisoformat(row["sent_at"]),
         expires_at=datetime.fromisoformat(row["expires_at"]),
     )
@@ -193,9 +196,10 @@ def find(conn: sqlite3.Connection, token: str) -> PendingCode | None:
 
 def reserve(conn: sqlite3.Connection, token: str, email: str) -> SendRefused | None:
     """Claim the challenge's next code email to `email` before it is sent: within the
-    60-second wait (after the first send) and the day's limits, the send is counted and
-    its time recorded in one write, so of requests at the same moment only one passes.
-    None when the send may go; the reason otherwise."""
+    60-second wait (after the first send) and the day's limits, the send is counted, and
+    its time and its address recorded, in one write; so of requests at the same moment
+    only one passes, and the address's own daily limit counts the send at once. None
+    when the send may go; the reason otherwise."""
     now = _now()
     with immediate(conn):
         row = conn.execute(
@@ -210,8 +214,9 @@ def reserve(conn: sqlite3.Connection, token: str, email: str) -> SendRefused | N
             return SendRefused.TOO_SOON
         if not may_send(conn, row["account_id"], email, CodePurpose(row["purpose"])):
             return SendRefused.TOO_MANY
-        conn.execute("UPDATE account_codes SET sends = sends + 1, sent_at = ? WHERE id = ?",
-                     (_stamp(now), row["id"]))
+        conn.execute(
+            "UPDATE account_codes SET sends = sends + 1, sent_at = ?, email = ? WHERE id = ?",
+            (_stamp(now), email, row["id"]))
     return None
 
 

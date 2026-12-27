@@ -245,7 +245,7 @@ def register(
     def _code_step(request: Request) -> tuple[str, PendingCode | None]:
         """The open login or email-change challenge that has a code, else None."""
         token, pending = _challenge(request)
-        if pending is None or pending.purpose is CodePurpose.RESET or not pending.email \
+        if pending is None or pending.purpose is CodePurpose.RESET or not pending.has_code \
                 or not _owns(pending):
             return token, None
         if not _still_current(pending):
@@ -391,7 +391,7 @@ def register(
         """The open login challenge of an account that still has no email, else None
         (and a challenge of an account that has one by now ends)."""
         token, pending = _challenge(request)
-        if pending is None or pending.purpose is not CodePurpose.LOGIN or pending.email:
+        if pending is None or pending.purpose is not CodePurpose.LOGIN or pending.has_code:
             return token, None
         account = account_by_id(context().conn, pending.account_id)
         if account is None or account.email is not None:

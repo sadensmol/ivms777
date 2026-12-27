@@ -578,8 +578,8 @@ account_codes (
   id             INTEGER PRIMARY KEY,
   account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   purpose        TEXT NOT NULL CHECK (purpose IN ('login', 'email', 'reset')),
-  email          TEXT NOT NULL,           -- where the code went
-  code_hash      TEXT NOT NULL,
+  email          TEXT NOT NULL,           -- where the code went; set when a send is reserved
+  code_hash      TEXT NOT NULL,           -- '' until the first code is sent
   challenge_hash TEXT NOT NULL UNIQUE,
   tries          INTEGER NOT NULL DEFAULT 0,
   sends          INTEGER NOT NULL DEFAULT 1,  -- code emails sent for this row
