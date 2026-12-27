@@ -338,6 +338,9 @@ class FakeBackend:
     def video_spec(self) -> dict:
         return {"offered": True, "model": self._catalog.VIDEO_SERVICE.key}
 
+    def video_service(self) -> dict:
+        return {"source": "none", "token_hint": None, "clip_store": False}
+
     def start_film(self, shots: list[dict]) -> str:
         """An in-memory film job that is finished at once: every shot's photograph held
         still for its seconds, as a real MP4."""

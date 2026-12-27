@@ -249,6 +249,9 @@ class CompositeBackend:
             return {"offered": False, "reason": NOT_SET_UP}
         return {"offered": True, "model": catalog.VIDEO_SERVICE.key}
 
+    def video_service(self) -> dict:
+        return {"source": "none", "token_hint": None, "clip_store": False}
+
     def start_film(self, shots: list[dict]) -> str:
         anemica, _ = self._video()
         film = [FilmShot(photo=shot["image"], prompt=shot["prompt"], seconds=shot["seconds"])

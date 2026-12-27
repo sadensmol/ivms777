@@ -348,6 +348,12 @@ class Settings(BaseSettings):
         return self
 
     @property
+    def video_service_path(self) -> Path:
+        """The anemica address and caller token saved in Settings (§5.1): written by
+        `app`, read only by the models service."""
+        return self.data_dir / "video-service.json"
+
+    @property
     def db_path(self) -> Path:
         return self.data_dir / "ivms777.db"
 

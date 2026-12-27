@@ -293,6 +293,12 @@ class ModelBackend(Protocol):
         `{offered: True, model}` or `{offered: False, reason}`."""
         ...
 
+    def video_service(self) -> dict:
+        """Where the anemica pair in use comes from (design §5.1 `/video/service`):
+        `{source: settings | environment | none, token_hint, clip_store}`. Never the
+        address or the full token."""
+        ...
+
     def start_film(self, shots: list[dict]) -> str:
         """Start one film job (`POST /video/films`): `shots` are `{image: bytes, prompt,
         seconds: int}` in shot order. Returns the job id. Raises `VideoNotOffered`,

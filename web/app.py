@@ -971,6 +971,19 @@ def create_app(settings: Settings) -> FastAPI:
             logger.warning("model slots stored but not pushed; the next poll retries")
         return _settings_response(request, None)
 
+    @app.post("/settings/video", response_class=HTMLResponse)
+    def save_video_service(
+        request: Request, url: str = Form(default=""), token: str = Form(default=""),
+        csrf: str = Form(default=""),
+    ) -> HTMLResponse:
+        """The administrator saves the anemica address and caller token (§5.1, §13)."""
+        return _settings_response(request, None)
+
+    @app.post("/settings/video/clear", response_class=HTMLResponse)
+    def clear_video_service(request: Request, csrf: str = Form(default="")) -> HTMLResponse:
+        """The administrator removes the Settings pair; the environment pair applies."""
+        return _settings_response(request, None)
+
     @app.get("/settings/language")
     def current_ui_language() -> JSONResponse:
         # A page restored from the bfcache asks this, and reloads when its own

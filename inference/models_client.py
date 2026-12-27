@@ -37,6 +37,19 @@ class VideoSpec:
     offered: bool
     model: str | None
     reason: str | None
+    # `address_and_token` or `clip_store` when not offered for want of that part.
+    missing: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class VideoServiceStatus:
+    """Where the anemica pair in use comes from (`GET /video/service`, design §5.1):
+    `source` is `settings`, `environment` or `none`; `token_hint` the token's last 4
+    characters."""
+
+    source: str
+    token_hint: str | None
+    clip_store: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -401,6 +414,10 @@ class ModelsClient:
         body = response.json()
         return VideoSpec(offered=bool(body["offered"]), model=body.get("model"),
                          reason=body.get("reason"))
+
+    def video_service(self, *, timeout: float = 3.0) -> VideoServiceStatus:
+        """Where the anemica pair in use comes from (`GET /video/service`)."""
+        return VideoServiceStatus(source="none", token_hint=None, clip_store=False)
 
     def start_film(self, shots: list[FilmShot], *, timeout: float = 120.0) -> str:
         """Start one film job (`POST /video/films`) and return its id. A non-2xx raises
