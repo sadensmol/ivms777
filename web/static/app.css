@@ -687,6 +687,66 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
 .share-url { width: 100%; min-width: 16rem; font: inherit; }
 .share-table { width: 100%; border-collapse: collapse; }
 .share-table th, .share-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #333; }
+/* ---- Tribute review page: the photo grid and the story step (§11, §13) ---- */
+.tribute-review { max-width: 960px; }
+.tribute-review h2 { font-size: 1.15rem; margin: 24px 0 8px; color: #eee; }
+.tribute-review .error { color: #ff8080; margin: 0; }
+.tribute-count { font-weight: 600; color: #eee; }
+.tribute-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px; margin: 8px 0 20px; }
+.tribute-photo { position: relative; display: block; aspect-ratio: 1; overflow: hidden;
+  border-radius: 8px; background: #222; cursor: pointer;
+  outline: 3px solid transparent; outline-offset: -3px; transition: outline-color 0.15s; }
+.tribute-photo img { display: block; width: 100%; height: 100%; object-fit: cover;
+  opacity: 0.45; transition: opacity 0.15s; }
+.tribute-photo input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0;
+  pointer-events: none; }
+.tribute-photo:hover img { opacity: 0.8; }
+.tribute-photo:has(input:checked) { outline-color: #8ab4f8; }
+.tribute-photo:has(input:checked) img { opacity: 1; }
+.tribute-photo:has(input:focus-visible) { outline-color: #fff; }
+.tribute-photo-mark { display: none; position: absolute; top: 6px; right: 6px; width: 22px;
+  height: 22px; border-radius: 50%; background: #2d5bd7; color: #fff; font-size: 13px;
+  font-weight: 700; align-items: center; justify-content: center;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+.tribute-photo:has(input:checked) .tribute-photo-mark { display: flex; }
+.tribute-step { display: flex; flex-direction: column; gap: 12px; max-width: 56rem; }
+.tribute-step h2 { margin-bottom: 0; }
+.tribute-stories { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.tribute-stories > p, .tribute-story-cards { flex-basis: 100%; margin: 0; }
+.tribute-stories progress { width: 180px; }
+.tribute-story-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 10px; }
+.tribute-story { text-align: left; white-space: normal; overflow-wrap: anywhere; font: inherit;
+  font-size: 14px; line-height: 1.45; padding: 12px 14px; background: #191919; color: #ddd;
+  border: 1px solid #333; border-radius: 10px; cursor: pointer;
+  transition: background 0.15s, border-color 0.15s; }
+.tribute-story:hover { background: #222; color: #fff; }
+.tribute-story[aria-pressed="true"] { border-color: #8ab4f8; background: rgba(138,180,248,0.12);
+  color: #fff; }
+.tribute-story:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+.tribute-stories button:not(.tribute-story) { font: inherit; font-size: 13px; background: #1e1e1e;
+  border: 1px solid #333; color: #ddd; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.tribute-stories button:not(.tribute-story):hover:not(:disabled) { background: #262626; color: #fff; }
+.tribute-stories button:disabled { opacity: 0.5; cursor: default; }
+.tribute-story-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px;
+  margin-top: 8px; }
+.tribute-story-head label { font-weight: 600; color: #ddd; }
+.tribute-story-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+.tribute-step textarea { width: 100%; box-sizing: border-box; min-height: 6rem; padding: 12px 14px;
+  resize: none; overflow: hidden; font: inherit; line-height: 1.5; background: #1a1a1a;
+  color: #eee; border: 1px solid #333; border-radius: 10px; outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s; }
+.tribute-step textarea::placeholder { color: #6f6f6f; }
+.tribute-step textarea:focus { border-color: #2d5bd7; box-shadow: 0 0 0 3px rgba(45,91,215,0.25); }
+.tribute-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.tribute-create { padding: 10px 22px; border-radius: 10px; border: 0; background: #2d5bd7;
+  color: #fff; font: inherit; font-weight: 600; font-size: 15px; cursor: pointer;
+  transition: background 0.15s; }
+.tribute-create:hover:not(:disabled) { background: #3a68e4; }
+.tribute-create:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
+.tribute-create:disabled { opacity: 0.5; cursor: default; }
+
 /* ---- /stacks review page and the stacking job line (§6.3) ---- */
 .stack-job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
 .stack-job progress { width: 180px; }

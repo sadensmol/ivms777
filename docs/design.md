@@ -2936,12 +2936,15 @@ The pick opens the person's **review page** (§13): every captioned main photo o
 person, oldest first, each with a checkbox; a near-duplicate member (§6.1) is never shown
 or picked. The 24 spread evenly from the oldest to the newest (so one prompt fits the
 smallest context) are checked first, or all of them when there are fewer; the owner
-chooses 2 to 24. When the page opens, a **suggestion job** (stage, percent, Cancel; one
+chooses 2 to 24. When the page opens, a **suggestion job** (stage, progress bar, Cancel; one
 per account, a new request cancels the old one) makes ONE model call over the checked
 photos, through the models service, and suggests three short tribute stories in the UI
-language; **Suggest again** asks again for the current choice. A suggestion is a button
-that fills the story field, and the owner edits it or writes their own (at most 1000
-characters). A failed or unusable call says that no story ideas could be written, and
+language; **Suggest again** asks again for the current choice. The model is never shown
+an ordinal label as its answer example, and a story it still starts with one ("Story
+one:", "История первая —") is kept without it. A suggestion is a card with its whole text
+that fills the story field; the card whose text is in the field is marked as chosen. The
+owner edits it or writes their own: the story is optional (empty makes a funny birthday
+tribute), the field grows with its text and counts up to 1000 characters. A failed or unusable call says that no story ideas could be written, and
 offers to try again. **Create tribute** refuses fewer than 2 (none checked included) or
 more than 24 photos, a
 photo that is not one of the person's captioned main photos, and a longer story, with the
@@ -4760,15 +4763,20 @@ that the seven top-level links swap without re-rendering the nav. The routes:
   number, also a person who already has a tribute, and **Review photos**, a GET form to
   the person's review page `/organize/tributes/new?person_id=<id>`. The review page is a
   leaf of the Tributes grid (§13.1; × and Esc go back to it, `/organize?by=tributes` as
-  the fallback): the person's captioned main photos with checkboxes and "N chosen, at most
-  24", the suggested stories (`POST /organize/tributes/suggest`, polled from
-  `/organize/tributes/suggest/progress`, **Cancel** `POST
-  /organize/tributes/suggest/cancel`), each a button that fills the story field, the
-  story field and **Create tribute** (`POST /organize/tributes` with `person_id`,
+  the fallback): the person's captioned main photos as a grid of square thumbnails, a
+  checked one with a blue frame and a check badge, an unchecked one dimmed, a click or
+  Space anywhere on it toggling its checkbox, and "N chosen, at most 24"; the suggested
+  stories (`POST /organize/tributes/suggest`, polled from
+  `/organize/tributes/suggest/progress` with its stage and a progress bar, **Cancel**
+  `POST /organize/tributes/suggest/cancel`), each a card that fills the story field and
+  marks itself chosen, with a quiet **Suggest again** below them; the labelled story field
+  with its "N / 1000" count; and **Create tribute**, the page's one primary button
+  (`POST /organize/tributes` with `person_id`,
   `photo_ids`, `prompt` and `choice`, which marks the photos as the owner's choice so no
   box checked is refused rather than read as the default 24; a refused choice answers 422
-  and the page shows its reason, Suggest included; Create and Suggest are disabled outside
-  2–24 checked). Create is sent with no history entry and, once accepted, goes up to the
+  and the page shows its reason beside Create, Suggest included; Create and Suggest are
+  disabled outside 2–24 checked, and a line beside Create then says to choose 2 to 24
+  photos). Create is sent with no history entry and, once accepted, goes up to the
   grid like × (`history.back()`, so history stays `[grid, leaf]`, §13.1); the grid
   returned from bfcache refreshes its tributes bar so the job shows. The job then
   shows on the Tributes grid its stage for the person and a percentage, polled from

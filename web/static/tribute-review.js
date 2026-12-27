@@ -7,8 +7,10 @@
 // A refused Create or Suggest shows its reason in the page's error line (htmx swaps only
 // a 2xx answer).
 //
-// Create and every Suggest button work only on 2 to 24 checked photos; a click on a
-// suggested story puts it in the story field.
+// Create and every Suggest button work only on 2 to 24 checked photos; outside that, a
+// line beside Create says why. A click on a suggested story card puts it in the story
+// field; the card whose text is in the field is the one marked. The field grows with
+// its text and counts its characters.
 (() => {
   const GRID = '/organize?by=tributes';
 
@@ -58,10 +60,22 @@
     const min = Number(form.dataset.min);
     const max = Number(form.dataset.max);
     const error = form.querySelector('.tribute-error');
+    const field = form.querySelector('textarea[name="prompt"]');
 
     function showError(text) {
       error.textContent = text;
       error.hidden = !text;
+    }
+
+    function syncStory() {
+      field.style.height = 'auto';
+      field.style.height = `${field.scrollHeight}px`;
+      for (const count of form.querySelectorAll('.tribute-story-count')) {
+        count.textContent = `${field.value.length} / ${field.maxLength}`;
+      }
+      for (const card of form.querySelectorAll('button[data-prompt]')) {
+        card.setAttribute('aria-pressed', String(card.dataset.prompt === field.value));
+      }
     }
 
     function recount() {
@@ -70,19 +84,21 @@
       const outside = chosen < min || chosen > max;
       form.querySelector('.tribute-create').disabled = outside;
       for (const button of form.querySelectorAll('.tribute-suggest')) { button.disabled = outside; }
+      for (const hint of form.querySelectorAll('.tribute-create-hint')) { hint.hidden = !outside; }
     }
 
     form.addEventListener('change', recount);
-    form.addEventListener('htmx:afterSwap', () => { showError(''); recount(); });
+    field.addEventListener('input', syncStory);
+    form.addEventListener('htmx:afterSwap', () => { showError(''); recount(); syncStory(); });
     form.addEventListener('htmx:responseError', (event) => {
       showError(detailOf(event.detail.xhr.responseText) || event.detail.xhr.statusText);
     });
     form.addEventListener('click', (event) => {
       const story = event.target.closest('button[data-prompt]');
       if (!story) { return; }
-      const field = form.querySelector('textarea[name="prompt"]');
       field.value = story.dataset.prompt;
       field.focus();
+      syncStory();
     });
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -105,6 +121,7 @@
       showError(detailOf(await response.text()) || response.statusText);
     });
     recount();
+    syncStory();
   }
 
   mount();

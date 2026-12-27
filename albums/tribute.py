@@ -7,6 +7,7 @@ and one more writes it in Russian. The tribute is stored as one more memory of k
 
 import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable, Sequence
 
@@ -89,7 +90,7 @@ _SUGGEST_PROMPT = (
     "Write {count} different stories, each one or two short sentences, each with its own "
     "angle and tone. Write them in {language}.\n"
     "Reply with ONLY one JSON object:\n"
-    '{{"action":"answer","prompts":["story one","story two","story three"]}}'
+    '{{"action":"answer","prompts":["<a story>","<another story>","<a third story>"]}}'
 )
 
 _SUGGEST_PROMPT_ME = (
@@ -102,8 +103,12 @@ _SUGGEST_PROMPT_ME = (
     "Write {count} different stories, each one or two short sentences, each with its own "
     "angle and tone. Write them in {language}.\n"
     "Reply with ONLY one JSON object:\n"
-    '{{"action":"answer","prompts":["story one","story two","story three"]}}'
+    '{{"action":"answer","prompts":["<a story>","<another story>","<a third story>"]}}'
 )
+
+
+# A model may still start a story with a list label ("Story one:", "История первая —").
+_STORY_LABEL = re.compile(r"^(?:story|история)\s+\S+?\s*[:.—–-]\s*", re.IGNORECASE)
 
 
 def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> list[int]:
@@ -161,7 +166,7 @@ def suggest_tribute_prompts(
     raw = turn.get("prompts")
     found: list[str] = []
     for value in raw if isinstance(raw, list) else []:
-        story = normalised(value) if isinstance(value, str) else ""
+        story = _STORY_LABEL.sub("", normalised(value)) if isinstance(value, str) else ""
         if story and len(story) <= MAX_IDEA_CHARS and story not in found:
             found.append(story)
         if len(found) == SUGGESTED_PROMPTS:
