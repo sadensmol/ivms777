@@ -316,3 +316,41 @@ def test_the_photo_reason_hides_at_the_2_and_24_bounds(start, bound):
 
     assert (before["createDisabled"], before["hintHidden"]) == (True, False)
     assert (after["createDisabled"], after["hintHidden"]) == (False, True)
+
+
+RESIZE_HARNESS = STEP_HARNESS.replace(
+    "require('vm').runInThisContext(",
+    "const view = element({}); globalThis.document.defaultView = view;\n"
+    "require('vm').runInThisContext(",
+).replace(
+    "  out.push(snapshot());",
+    "  if (step.lineChars !== undefined) {\n"
+    "    DATA.lineChars = step.lineChars;\n"
+    "    for (const fn of view.on.resize || []) { fn({ type: 'resize' }); }\n"
+    "  }\n"
+    "  out.push(snapshot());",
+)
+
+
+def _height_at(text: str, line_chars: int) -> str:
+    return f"{EMPTY_PX + LINE_PX * -(-len(text) // line_chars)}px"
+
+
+# Regression (review rv1): a grown story field kept its old height when the window resized.
+def test_the_story_field_resizes_to_its_text_when_the_window_resizes():
+    story = "w" * 120
+    narrow, wide = 20, 120
+    data = {"code": REVIEW_JS.read_text(encoding="utf-8"), "checked": 3, "cards": CARDS,
+            "steps": [{"type": story}, {"lineChars": narrow}, {"lineChars": wide}],
+            "maxStory": MAX_STORY, "lineChars": LINE_CHARS, "linePx": LINE_PX,
+            "emptyPx": EMPTY_PX}
+    result = subprocess.run(
+        ["node", "-e", RESIZE_HARNESS.replace("/* DATA */", json.dumps(data))],
+        capture_output=True, text=True, timeout=NODE_TIMEOUT_S, check=True,
+    )
+
+    typed, narrowed, widened = json.loads(result.stdout)["steps"]
+
+    assert typed["height"] == _height_at(story, LINE_CHARS)
+    assert narrowed["height"] == _height_at(story, narrow)
+    assert widened["height"] == _height_at(story, wide)

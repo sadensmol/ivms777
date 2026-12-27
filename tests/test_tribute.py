@@ -643,6 +643,27 @@ def test_a_suggested_story_loses_the_label_the_model_put_before_it(conn, replies
     assert suggested == expected
 
 
+# Regression (review rv1): the label strip cut real story openings that start with "Story".
+@pytest.mark.parametrize(
+    "opening",
+    [
+        pytest.param("История из-за дождя закончилась в луже.", id="russian-hyphenated-word"),
+        pytest.param("История любви. Он встретил её на танцах.", id="russian-word-and-full-stop"),
+        pytest.param("Story well-known in town: Anna rules the garden.", id="english-hyphenated"),
+        pytest.param("Story time: Anna reads to the whole street.", id="english-word-and-colon"),
+        pytest.param("Story 2-time winner Anna takes the cake.", id="number-joined-by-hyphen"),
+    ],
+)
+def test_a_suggested_story_that_opens_with_story_and_a_word_stays_whole(conn, opening):
+    anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2})
+    model = StoryModel(stories(opening, STORIES[1], STORIES[2]))
+
+    suggested = suggest_tribute_prompts(conn, model, MODEL, OWNER, get_person(conn, OWNER, anna),
+                                        [1, 2, 3], language="en")
+
+    assert suggested == [opening, STORIES[1], STORIES[2]]
+
+
 def test_a_suggestion_that_is_only_a_label_is_no_story(conn):
     anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2})
     model = StoryModel(stories("Story one:", "История вторая —", STORIES[0]))
