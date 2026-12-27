@@ -1830,3 +1830,43 @@ def test_forgot_password_requests_cannot_use_up_the_login_codes_of_an_account(ap
     assert _location_path(asked) == "/login/code"
     assert len(mailbox.to(EMAIL_A)) == sent_before + 1
     assert len(mailbox.to(EMAIL_A)) <= DAILY_SENDS
+
+
+class _HeldMailbox(_Mailbox):
+    def __init__(self) -> None:
+        super().__init__()
+        self.hold_next = False
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def send(self, message: MailMessage) -> None:
+        if self.hold_next:
+            self.hold_next = False
+            self.entered.set()
+            self.release.wait(WAIT_S)
+        super().send(message)
+
+
+def test_two_resends_at_the_same_moment_send_one_new_code(app):
+    # sec-s6: the resend wait was checked before the send and recorded after it.
+    held = _HeldMailbox()
+    app.state.context.mailer = held
+    account_id = _add_account(app, LOGIN_A, EMAIL_A)
+    person = _client(app)
+    _start_login(held, person)
+    challenge = person.cookies.get(CHALLENGE_COOKIE)
+    assert challenge
+    _age_codes(app, account_id, "sent_at", RESEND_S + 1)
+    held.hold_next = True
+    first = threading.Thread(target=lambda: _client(
+        app, cookies={CHALLENGE_COOKIE: challenge}).post("/login/code/resend"))
+    first.start()
+    try:
+        assert held.entered.wait(WAIT_S)
+        _client(app, cookies={CHALLENGE_COOKIE: challenge}).post("/login/code/resend")
+    finally:
+        held.release.set()
+        first.join(WAIT_S)
+
+    assert not first.is_alive()
+    assert len(held.to(EMAIL_A)) == 2
