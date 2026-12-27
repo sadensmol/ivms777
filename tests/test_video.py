@@ -42,7 +42,7 @@ from feed.video_store import (
     read_video,
     start_video,
 )
-from inference.models_client import FilmError, FilmShot, FilmStatus, VideoSpec
+from inference.models_client import FilmError, FilmShot, FilmStatus, VideoServiceStatus, VideoSpec
 from storage.keys import content_key
 from storage.local import LocalStorage
 from storage.wav import encode_wav
@@ -63,6 +63,7 @@ MUSIC_RATE = 44100
 JOB = "4f1d2c8e-6a3b-4c51-9d0e-2b7f8a9c1e55"
 VIDEO_MODEL = "anemica-wan2.2-i2v"
 OFFERED = VideoSpec(offered=True, model=VIDEO_MODEL, reason=None)
+ENVIRONMENT_PAIR = VideoServiceStatus(source="environment", token_hint="e4v1", clip_store=True)
 DEFAULT_SECONDS_SENT = [3, 5, 2]
 MAX_EDGE = 832
 MAX_BODY_BYTES = 24 * 1024 * 1024
@@ -284,8 +285,9 @@ def job_status(status: str = "running", stage: str = "making_clips", percent: in
 
 class FakeVideoModels:
     """The calls a video job makes: the planner (`text_complete`), the film job
-    (`video_spec`, `start_film`, `film_status`, `film_clip`, `cancel_film`) and the
-    per-clip `video_clip` the tree had before TECH-186.
+    (`video_spec`, `start_film`, `film_status`, `film_clip`, `cancel_film`), the source of
+    the anemica pair (`video_service`) and the per-clip `video_clip` the tree had before
+    TECH-186.
 
     `statuses` answer the polls in order and the last one repeats; an exception among
     them is raised. With none, the job is finished at the first poll. `hold_first` keeps
@@ -295,6 +297,7 @@ class FakeVideoModels:
     def __init__(self, *, clip_error: Exception | None = None, broken_clips: bool = False,
                  hold_first: bool = False, planner_answer: str = "not json",
                  spec: VideoSpec = OFFERED,
+                 service: VideoServiceStatus = ENVIRONMENT_PAIR,
                  statuses: Sequence[FilmStatus | Exception] = (),
                  start_error: Exception | None = None, hold_poll: int | None = None,
                  missing_shots: frozenset[int] = frozenset(),
@@ -313,6 +316,7 @@ class FakeVideoModels:
         self._hold_first = hold_first
         self._planner_answer = planner_answer
         self._spec = spec
+        self._service = service
         self._statuses = tuple(statuses)
         self._start_error = start_error
         self._hold_poll = 0 if hold_first and hold_poll is None else hold_poll
@@ -327,6 +331,9 @@ class FakeVideoModels:
 
     def video_spec(self, *, timeout: float = 3.0) -> VideoSpec:
         return self._spec
+
+    def video_service(self, *, timeout: float = 3.0) -> VideoServiceStatus:
+        return self._service
 
     def start_film(self, shots: list[FilmShot], *, timeout: float = 120.0) -> str:
         with self._lock:
