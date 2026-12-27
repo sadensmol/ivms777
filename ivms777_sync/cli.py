@@ -81,6 +81,11 @@ def _log_in(client: httpx.Client, login: str) -> None:
     response = _post(client, "/login", {"login": login, "password": password})
     if response.status_code == 401:
         raise LoginRefused(f"login refused for {login}: wrong login or password")
+    if response.status_code == 400:
+        # The only 400 of /login: the Cloudflare bot check failed (it needs a browser).
+        raise LoginRefused(
+            "the app's login asks for the Cloudflare bot check (Turnstile), which this "
+            "command cannot pass: watch an app without the Turnstile keys set")
     if response.status_code == 503:
         raise LoginRefused("the app cannot send login codes: its account email is not set up")
     if response.is_redirect and _step(response) == "/login/email":

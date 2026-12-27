@@ -147,7 +147,10 @@ bytes the app asks for.
   account. Without `--login`, the command asks for the login first, when the app first
   asks to log in. Nothing is saved. A wrong password or code, an account with no email
   yet (log in once in the browser to add it), an app whose account email is not set up,
-  an ended session or a refusal stops the command with exit 1.
+  an ended session or a refusal stops the command with exit 1. An app with the
+  Cloudflare Turnstile keys set asks every login for the browser bot check, which this
+  command cannot pass: it stops with exit 1 and says so. Watch an app without those
+  keys (a LAN address, where Turnstile cannot work anyway).
 
 Install and run it from a checkout with `uv sync`, then
 `uv run ivms777-sync watch ~/Pictures --url http://<app>:8000`.

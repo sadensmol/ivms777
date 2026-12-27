@@ -237,7 +237,8 @@ are already open keep working.
 6. **Turnstile (optional; only when the app is reached by a domain name).** Dashboard →
    Turnstile → add a widget for the app's hostname, mode *Managed*; copy the site key and
    the secret key. On a bare LAN address (`192.168.x.x:8000`) the check cannot pass, so
-   leave these two settings unset there.
+   leave these two settings unset there. With them set, `ivms777-sync watch --login`
+   cannot log in either, because the check needs a browser: it stops and says so.
 7. **Settings.** Export them in the shell that runs `make up` or `make run-jetson`;
    compose forwards them to the `app` service only. They are secrets: never commit them.
 
