@@ -304,7 +304,10 @@ costly model actions spend.
   statement, so checks sent at the same time never get more than 5. **Send the code again** sends a new
   code (the old one stops working) at most once per 60 seconds, and at most **10 code
   emails** go to one account, or to one address from any account, in 24 hours; the count
-  covers every attempt, so starting a new one resets nothing. An attempt lives at most
+  covers every attempt, so starting a new one resets nothing. Each code email is counted
+  before it goes, in one write that checks the 60-second wait and the day's limits again,
+  so of requests at the same moment only one sends; a resend whose email then fails still
+  counts, and a first code whose email fails counts nothing. An attempt lives at most
   **30 minutes** from its start whatever is resent: after that the server finds it no
   more, and a resent code never outlives it. The code page is bound to the browser by the
   challenge cookie (`ivms777_challenge`, HttpOnly, SameSite=Lax, 30 minutes); the

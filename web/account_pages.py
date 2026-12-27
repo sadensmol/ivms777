@@ -9,7 +9,6 @@ there is no password-only login.
 import logging
 import secrets
 from collections.abc import Callable
-from datetime import UTC, datetime
 from enum import Enum
 from urllib.parse import urlencode
 
@@ -18,7 +17,13 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from accounts import codes
-from accounts.codes import ChallengeParams, CheckResult, CodePurpose, PendingCode
+from accounts.codes import (
+    ChallengeParams,
+    CheckResult,
+    CodePurpose,
+    PendingCode,
+    SendRefused,
+)
 from accounts.mail import MailMessage, MailNotSent, missing_mail_settings
 from accounts.store import (
     MIN_PASSWORD_LENGTH,
@@ -85,6 +90,12 @@ class Resent(Enum):
     NOT_SENT = "the email was not sent"
     ENDED = "the challenge ended"
 
+
+_REFUSED = {
+    SendRefused.ENDED: Resent.ENDED,
+    SendRefused.TOO_SOON: Resent.TOO_SOON,
+    SendRefused.TOO_MANY: Resent.TOO_MANY,
+}
 
 _RESENT_ANSWERS = {
     Resent.SENT: (200, CODE_SENT),
@@ -252,25 +263,27 @@ def register(
                      **values)
 
     def _first_code(params: ChallengeParams, kind: CodeMail,
-                    language: str, step: str) -> Response | None:
-        """Open a challenge and send its code; the redirect to `step`, or None when the
-        email could not be sent (nothing is kept then)."""
+                    language: str, step: str) -> Response | Resent:
+        """Open a challenge (its send counted first) and send its code; the redirect to
+        `step`, or why no code went (nothing is kept when the email failed)."""
         conn = context().conn
         challenge = codes.start(conn, params)
+        if challenge is None:
+            return Resent.TOO_MANY
         if not _send(params.account_id, kind, params.email, challenge.code, language):
             codes.discard(conn, challenge.token)
-            return None
+            return Resent.NOT_SENT
         return _with_challenge(_to(step), challenge.token)
 
     def _send_again(token: str, pending: PendingCode) -> Resent:
-        """Send the challenge a new code, within the resend wait and the day's limits."""
+        """Send the challenge a new code: the send is reserved first, within the resend
+        wait and the day's limits, and only a reserved send goes."""
         conn = context().conn
-        if not pending.may_resend(datetime.now(UTC)):
-            return Resent.TOO_SOON
-        if not codes.may_send(conn, pending.account_id, pending.email, pending.purpose):
-            return Resent.TOO_MANY
         if context().mailer is None:
             return Resent.NOT_SET_UP
+        refused = codes.reserve(conn, token, pending.email)
+        if refused is not None:
+            return _REFUSED[refused]
         code = codes.new_code()
         kind = {CodePurpose.LOGIN: CodeMail.LOGIN, CodePurpose.EMAIL: CodeMail.CONFIRM,
                 CodePurpose.RESET: CodeMail.RESET}[pending.purpose]
@@ -312,16 +325,17 @@ def register(
         if account.email is None:
             challenge = codes.start(conn, ChallengeParams(
                 account_id=account.id, purpose=CodePurpose.LOGIN, email="", next_path=target))
+            if challenge is None:
+                return _public_form(request, "login.html", status=429, login=name,
+                                    next=target, error=_said(TOO_MANY))
             return _with_challenge(_to("/login/email"), challenge.token)
-        if not codes.may_send(conn, account.id, account.email, CodePurpose.LOGIN):
-            return _public_form(request, "login.html", status=429, login=name, next=target,
-                                error=_said(TOO_MANY))
         sent = _first_code(ChallengeParams(
             account_id=account.id, purpose=CodePurpose.LOGIN, email=account.email,
             next_path=target), CodeMail.LOGIN, get_ui_language(conn, account.id), "/login/code")
-        if sent is None:
-            return _public_form(request, "login.html", status=503, login=name, next=target,
-                                error=_said(NOT_SENT))
+        if isinstance(sent, Resent):
+            status, message = _RESENT_ANSWERS[sent]
+            return _public_form(request, "login.html", status=status, login=name, next=target,
+                                error=_said(message))
         return sent
 
     @app.get("/signup", response_class=HTMLResponse)
@@ -366,9 +380,11 @@ def register(
         sent = _first_code(ChallengeParams(
             account_id=account.id, purpose=CodePurpose.LOGIN, email=address, next_path="/"),
             CodeMail.CONFIRM, _language(), "/login/code")
-        if sent is None:
-            return _public_form(request, "login.html", status=503, login=account.login,
-                                error=_said(NOT_SENT))
+        if isinstance(sent, Resent):
+            # The account stays; it adds its email at its next login.
+            status, message = _RESENT_ANSWERS[sent]
+            return _public_form(request, "login.html", status=status, login=account.login,
+                                error=_said(message))
         return sent
 
     def _first_email_step(request: Request) -> tuple[str, PendingCode | None]:
@@ -407,9 +423,13 @@ def register(
         if email_taken(conn, address, other_than=pending.account_id):
             return _page(request, "login_email.html", status=400, email=address,
                          error=_said(EMAIL_TAKEN))
-        if not codes.may_send(conn, pending.account_id, address, CodePurpose.LOGIN):
-            return _page(request, "login_email.html", status=429, email=address,
-                         error=_said(TOO_MANY))
+        refused = codes.reserve(conn, token, address)
+        if refused is SendRefused.ENDED:
+            return _back_to_login()
+        if refused is not None:
+            status, message = _RESENT_ANSWERS[_REFUSED[refused]]
+            return _page(request, "login_email.html", status=status, email=address,
+                         error=_said(message))
         code = codes.new_code()
         if not _send(pending.account_id, CodeMail.CONFIRM, address, code,
                      get_ui_language(conn, pending.account_id)):
@@ -489,13 +509,13 @@ def register(
         nothing_sent = _with_challenge(_to("/password/reset"), secrets.token_urlsafe(32))
         if account is None or account.email is None:
             return nothing_sent
-        if not codes.may_send(conn, account.id, account.email, CodePurpose.RESET):
-            logger.info("account %s: no restore code was sent: too many today", account.id)
-            return nothing_sent
         sent = _first_code(ChallengeParams(
             account_id=account.id, purpose=CodePurpose.RESET, email=account.email),
             CodeMail.RESET, get_ui_language(conn, account.id), "/password/reset")
-        return sent if sent is not None else nothing_sent
+        if isinstance(sent, Resent):
+            logger.info("account %s: no restore code was sent: %s", account.id, sent.value)
+            return nothing_sent
+        return sent
 
     def _reset_step(request: Request) -> tuple[str, PendingCode | None]:
         """The open restore of the browser whose code went to the account's email as it
@@ -623,12 +643,11 @@ def register(
                                  error=_said(refused))
         if email_taken(conn, address, other_than=account.id):
             return _account_page(request, account, status=400, error=_said(EMAIL_TAKEN))
-        if not codes.may_send(conn, account.id, address, CodePurpose.EMAIL):
-            return _account_page(request, account, status=429, error=_said(TOO_MANY))
         sent = _first_code(ChallengeParams(
             account_id=account.id, purpose=CodePurpose.EMAIL, email=address,
             next_path="/account"), CodeMail.CONFIRM, get_ui_language(conn, account.id),
             "/login/code")
-        if sent is None:
-            return _account_page(request, account, status=503, error=_said(NOT_SENT))
+        if isinstance(sent, Resent):
+            status, message = _RESENT_ANSWERS[sent]
+            return _account_page(request, account, status=status, error=_said(message))
         return sent

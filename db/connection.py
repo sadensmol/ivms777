@@ -1,5 +1,7 @@
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import sqlite_vec
@@ -8,6 +10,19 @@ SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 SCHEMA_VERSION = 18
 # The first version with accounts: model choices moved from owner 1 to the app scope.
 _ACCOUNTS_VERSION = 17
+
+
+@contextmanager
+def immediate(conn: sqlite3.Connection) -> Iterator[None]:
+    """One write transaction that holds the write lock from its first statement, so what
+    it reads stays true until it commits (connections are autocommit otherwise)."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
 
 
 class SchemaTooOldError(RuntimeError):

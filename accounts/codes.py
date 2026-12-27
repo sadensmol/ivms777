@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
 
+from db.connection import immediate
+
 CODE_DIGITS = 6
 CODE_MINUTES = 10
 MAX_TRIES = 5
@@ -54,9 +56,6 @@ class PendingCode:
     def is_expired(self, now: datetime) -> bool:
         return self.expires_at <= now
 
-    def may_resend(self, now: datetime) -> bool:
-        return now - self.sent_at >= timedelta(seconds=RESEND_SECONDS)
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Challenge:
@@ -70,6 +69,14 @@ class ChallengeParams:
     purpose: CodePurpose
     email: str
     next_path: str | None = None
+
+
+class SendRefused(Enum):
+    """Why a challenge may not send a new code now."""
+
+    ENDED = "the challenge ended"
+    TOO_SOON = "asked again within a minute"
+    TOO_MANY = "too many code emails today"
 
 
 class CheckResult(Enum):
@@ -128,19 +135,31 @@ def may_send(conn: sqlite3.Connection, account_id: int | None, email: str,
         conn, account_id, email, CodePurpose.RESET) < MAX_RESET_SENDS_PER_DAY
 
 
-def start(conn: sqlite3.Connection, params: ChallengeParams) -> Challenge:
-    """Open a challenge and end the account's open one of the same purpose. With an
-    empty email (a login of an account that has none yet) no code is made: the email
-    comes first (`renew`)."""
+def start(conn: sqlite3.Connection, params: ChallengeParams) -> Challenge | None:
+    """Open a challenge, with its first send counted, and end the account's open one of
+    the same purpose; None when that send would pass the day's limits. The limits are
+    checked and the send recorded in one write, so requests at the same time cannot
+    both pass them; the caller sends the code after. With an empty email (a login of an
+    account that has none yet) no code is made: the email comes first (`reserve`)."""
     now = _now()
-    conn.execute("DELETE FROM account_codes WHERE created_at <= ?", (_stamp(now - _COUNTED),))
+    token = secrets.token_urlsafe(32)
+    code = new_code() if params.email else ""
+    with immediate(conn):
+        conn.execute("DELETE FROM account_codes WHERE created_at <= ?",
+                     (_stamp(now - _COUNTED),))
+        if code and not may_send(conn, params.account_id, params.email, params.purpose):
+            return None
+        _open(conn, params, token, code, now)
+    return Challenge(token=token, code=code)
+
+
+def _open(conn: sqlite3.Connection, params: ChallengeParams, token: str, code: str,
+          now: datetime) -> None:
     conn.execute(
         "UPDATE account_codes SET ended_at = ?"
         " WHERE account_id = ? AND purpose = ? AND ended_at IS NULL",
         (_stamp(now), params.account_id, params.purpose.value),
     )
-    token = secrets.token_urlsafe(32)
-    code = new_code() if params.email else ""
     conn.execute(
         "INSERT INTO account_codes(account_id, purpose, email, code_hash, challenge_hash,"
         " sends, next_path, created_at, sent_at, expires_at)"
@@ -150,7 +169,6 @@ def start(conn: sqlite3.Connection, params: ChallengeParams) -> Challenge:
          params.next_path, _stamp(now), _stamp(now),
          _stamp(now + timedelta(minutes=CODE_MINUTES))),
     )
-    return Challenge(token=token, code=code)
 
 
 def find(conn: sqlite3.Connection, token: str) -> PendingCode | None:
@@ -173,10 +191,34 @@ def find(conn: sqlite3.Connection, token: str) -> PendingCode | None:
     )
 
 
+def reserve(conn: sqlite3.Connection, token: str, email: str) -> SendRefused | None:
+    """Claim the challenge's next code email to `email` before it is sent: within the
+    60-second wait (after the first send) and the day's limits, the send is counted and
+    its time recorded in one write, so of requests at the same moment only one passes.
+    None when the send may go; the reason otherwise."""
+    now = _now()
+    with immediate(conn):
+        row = conn.execute(
+            "SELECT id, account_id, purpose, sends, sent_at FROM account_codes"
+            " WHERE challenge_hash = ? AND ended_at IS NULL AND created_at > ?",
+            (_token_hash(token), _stamp(now - _LIFETIME)),
+        ).fetchone()
+        if row is None:
+            return SendRefused.ENDED
+        waited = now - datetime.fromisoformat(row["sent_at"])
+        if row["sends"] and waited < timedelta(seconds=RESEND_SECONDS):
+            return SendRefused.TOO_SOON
+        if not may_send(conn, row["account_id"], email, CodePurpose(row["purpose"])):
+            return SendRefused.TOO_MANY
+        conn.execute("UPDATE account_codes SET sends = sends + 1, sent_at = ? WHERE id = ?",
+                     (_stamp(now), row["id"]))
+    return None
+
+
 def renew(conn: sqlite3.Connection, token: str, email: str, code: str) -> bool:
-    """`code`, already sent to `email`, replaces the challenge's code: the old one stops
-    working, the time limit and the tries start again, and one more send counts. The
-    code never outlives the challenge. False when the challenge is no longer open."""
+    """`code`, sent to `email` after `reserve`, replaces the challenge's code: the old one
+    stops working and the time limit and the tries start again. The code never outlives
+    the challenge. False when the challenge is no longer open."""
     now = _now()
     row = conn.execute(
         "SELECT created_at FROM account_codes"
@@ -188,11 +230,10 @@ def renew(conn: sqlite3.Connection, token: str, email: str, code: str) -> bool:
     expires = min(now + timedelta(minutes=CODE_MINUTES),
                   datetime.fromisoformat(row["created_at"]) + _LIFETIME)
     cursor = conn.execute(
-        "UPDATE account_codes SET email = ?, code_hash = ?, tries = 0, sends = sends + 1,"
-        " sent_at = ?, expires_at = ?"
+        "UPDATE account_codes SET email = ?, code_hash = ?, tries = 0, expires_at = ?"
         " WHERE challenge_hash = ? AND ended_at IS NULL AND created_at = ?",
-        (email, _code_hash(token, code), _stamp(now), _stamp(expires),
-         _token_hash(token), row["created_at"]),
+        (email, _code_hash(token, code), _stamp(expires), _token_hash(token),
+         row["created_at"]),
     )
     return cursor.rowcount == 1
 
