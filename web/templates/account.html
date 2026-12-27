@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_account_fields.html" import password_field with context %}
+{% block title %}{{ t("Account") }} — ivms777{% endblock %}
+{% block content %}
+<section class="account-settings">
+  <h1>{{ t("Account") }}</h1>
+  {% if notice %}<p class="account-notice" role="status">{{ notice }}</p>{% endif %}
+  {% if error %}<p class="account-error" role="alert">{{ error }}</p>{% endif %}
+  <p>{{ t("Login") }}: {{ account.login }}</p>
+  <p>{{ t("Email") }}: {{ account.email or t("none yet") }}</p>
+
+  <h2>{{ t("Change the password") }}</h2>
+  <form class="account-form" method="post" action="/account/password" hx-boost="false">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    {{ password_field("current_password", t("Current password"), "current-password") }}
+    {{ password_field("password", t("New password"), "new-password", min_password) }}
+    {{ password_field("password_repeat", t("Repeat the new password"), "new-password", min_password, "password") }}
+    <button type="submit">{{ t("Change the password") }}</button>
+  </form>
+  <p class="muted">{{ t("Your other sessions end; this one stays.") }}</p>
+
+  <h2>{{ t("Change the email") }}</h2>
+  <form class="account-form" method="post" action="/account/email" hx-boost="false">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>{{ t("New email") }} <input type="email" name="email" autocomplete="email" required></label>
+    {{ password_field("password", t("Password"), "current-password") }}
+    <button type="submit">{{ t("Send the code") }}</button>
+  </form>
+  <p class="muted">{{ t("We send a code to the new email. It becomes your email when you enter the code.") }}</p>
+</section>
+<script src="/static/account.js?v={{ static_v('account.js') }}" defer></script>
+{% endblock %}

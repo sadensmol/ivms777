@@ -16,6 +16,7 @@ from config import Settings
 from feed.ideas import read_idea
 from tests.factories import add_person, add_photo
 from tests.pages import Page, has_cyrillic, main, section, store_language, visible_text
+from tests.sessions import sign_up
 from tests.test_tribute import (
     ANNA,
     BEN,
@@ -354,7 +355,7 @@ def accounts(tmp_path):
     clients = []
     for login in ("review_anna", "review_ben"):
         account = TestClient(app, follow_redirects=False)
-        assert account.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+        assert sign_up(account, login, PASSWORD).status_code == 303
         clients.append(account)
     yield app, clients[0], clients[1]
     _release(app)

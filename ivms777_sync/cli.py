@@ -58,20 +58,43 @@ def _parser() -> argparse.ArgumentParser:
     )
     watch.add_argument("folders", nargs="+", type=_folder, metavar="folder")
     watch.add_argument("--url", required=True, type=_app_url, help="the app's address")
-    watch.add_argument("--login", help="the account to log in as; the password is asked for")
+    watch.add_argument(
+        "--login", help="the account to log in as; the password and the emailed code are asked for")
     return parser
 
 
-def _log_in(client: httpx.Client, login: str) -> None:
-    password = getpass.getpass(f"Password for {login}: ")
+def _post(client: httpx.Client, path: str, form: dict[str, str]) -> httpx.Response:
     try:
-        response = client.post(
-            "/login", data={"login": login, "password": password}, follow_redirects=False
-        )
+        return client.post(path, data=form, follow_redirects=False)
     except httpx.TransportError as error:
         raise LoginRefused(f"cannot reach the app to log in: {error}") from error
+
+
+def _step(response: httpx.Response) -> str:
+    return urlsplit(response.headers.get("location", "")).path
+
+
+def _log_in(client: httpx.Client, login: str) -> None:
+    """Log in as the browser does (design §3.2): the password, then the one-time code
+    the app emails to the account."""
+    password = getpass.getpass(f"Password for {login}: ")
+    response = _post(client, "/login", {"login": login, "password": password})
     if response.status_code == 401:
         raise LoginRefused(f"login refused for {login}: wrong login or password")
+    if response.status_code == 400:
+        # The only 400 of /login: the Cloudflare bot check failed (it needs a browser).
+        raise LoginRefused(
+            "the app's login asks for the Cloudflare bot check (Turnstile), which this "
+            "command cannot pass: watch an app without the Turnstile keys set")
+    if response.status_code == 503:
+        raise LoginRefused("the app cannot send login codes: its account email is not set up")
+    if response.is_redirect and _step(response) == "/login/email":
+        raise LoginRefused(f"{login} has no email yet: log in once in the browser to add it")
+    if response.is_redirect and _step(response) == "/login/code":
+        code = input(f"Code from the email of {login}: ").strip()
+        response = _post(client, "/login/code", {"code": code})
+        if response.status_code == 401 or _step(response) == "/login":
+            raise LoginRefused(f"login refused for {login}: the code is wrong or has expired")
     if not response.is_redirect or not response.cookies:
         raise LoginRefused(f"log in failed: the app answered {response.status_code}")
     logger.info("logged in as %s", login)

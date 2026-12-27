@@ -1,10 +1,16 @@
-{% set heading = t("Create account") %}
-{% set intro = (t("This is the first account on this device: it takes over the library that is already here.")
-                if first else None) %}
-{% set action = "/signup" %}
-{% set submit = t("Create account") %}
-{% set password_autocomplete = "new-password" %}
-{% set switch_text = t("Already have an account?") %}
-{% set switch_href = "/login" %}
-{% set switch_link = t("Log in") %}
-{% include "_account_form.html" %}
+{% extends "_account_page.html" %}
+{% from "_account_fields.html" import password_field, turnstile with context %}
+{% block heading %}{{ t("Create account") }}{% endblock %}
+{% block form %}
+  {% if first %}<p class="account-intro">{{ t("This is the first account on this device: it takes over the library that is already here.") }}</p>{% endif %}
+  <form class="account-form" method="post" action="/signup">
+    <label>{{ t("Login") }} <input name="login" value="{{ login }}" autocomplete="username" required></label>
+    <label>{{ t("Email") }} <input type="email" name="email" value="{{ email }}" autocomplete="email" required></label>
+    {{ password_field("password", t("Password"), "new-password", min_password) }}
+    {{ password_field("password_repeat", t("Repeat the password"), "new-password", min_password, "password") }}
+    {{ turnstile(turnstile_key) }}
+    <button type="submit">{{ t("Create account") }}</button>
+  </form>
+  <p class="account-switch">{{ t("We send a code to this email to confirm it. Every login then asks for a new code.") }}</p>
+  <p class="account-switch">{{ t("Already have an account?") }} <a href="/login">{{ t("Log in") }}</a></p>
+{% endblock %}

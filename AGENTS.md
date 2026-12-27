@@ -72,6 +72,12 @@ serves links while the main app, the worker and the models service are all down.
 - Watched-folder upload runs on the photo computer and uses the browser's existing hash-probe-then-send flow; the app never walks source folders.
 - Watch mode only reads source folders: never change, move, rename, delete, or add files there, including journals and caches; see [docs/sync-cli.md](docs/sync-cli.md).
 
+## Account security (TECH-207)
+
+- Account email (second-factor codes, email confirmation, password restore) is sent only through Cloudflare Email Service, and the bot check of the public account forms is Cloudflare Turnstile; use Cloudflare for every external capability of the account pages.
+- Every login needs the password and a one-time code sent to the account's confirmed email; never offer a password-only login. Without the Cloudflare email settings the account pages refuse with a clear error.
+- The Cloudflare API token and the Turnstile secret are secrets of the `app` environment only: never in the repo, a log, a page, an API reply or the database.
+
 ## Test suite
 
 - Keep tests and helpers with their feature, not in ticket-specific or QA-round files or folders; use tables for variations of one rule.

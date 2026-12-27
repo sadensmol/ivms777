@@ -214,6 +214,52 @@ export CLOUDFLARED_COMMAND='tunnel --no-autoupdate --metrics 0.0.0.0:20250 run'
 docker compose -f compose.yaml -f compose.cloud.yaml up --build -d
 ```
 
+## Log in: Cloudflare setup
+
+Every login needs the password and a 6-digit code that the app emails to the account
+(design §3.2). The app sends the code through Cloudflare Email Service. Without these
+settings nobody can log in or create an account: the login pages say "Account email is
+not set up", and the app logs the names of the missing settings at start. Sessions that
+are already open keep working.
+
+1. **Domain on Cloudflare DNS.** The sending domain (for example `photos.example.com`)
+   must use Cloudflare DNS.
+2. **Onboard it to Email Service.** Cloudflare dashboard → Email Service → Email Sending →
+   onboard the domain. Cloudflare adds the MX and SPF records on `cf-bounce.<domain>`, the
+   DKIM record on `cf-bounce._domainkey.<domain>`, and a DMARC record when none exists.
+   DNS can take up to 24 hours.
+3. **Plan.** On the Workers Free plan Cloudflare sends only to addresses verified in the
+   account (Email Routing → Destination addresses). To send codes to anyone, use Workers Paid.
+4. **Sender address.** Choose an address on that domain, for example
+   `login@photos.example.com`; it needs no mailbox.
+5. **API token.** My Profile → API Tokens → Create token → custom, permission *Account →
+   Email Sending → Edit*, limited to this account. Copy the account id from the dashboard.
+6. **Turnstile (optional; only when the app is reached by a domain name).** Dashboard →
+   Turnstile → add a widget for the app's hostname, mode *Managed*; copy the site key and
+   the secret key. On a bare LAN address (`192.168.x.x:8000`) the check cannot pass, so
+   leave these two settings unset there. With them set, `ivms777-sync watch --login`
+   cannot log in either, because the check needs a browser: it stops and says so.
+7. **Settings.** Export them in the shell that runs `make up` or `make run-jetson`;
+   compose forwards them to the `app` service only. They are secrets: never commit them.
+
+```bash
+export IVMS777_CLOUDFLARE_ACCOUNT_ID='<account id>'
+export IVMS777_CLOUDFLARE_EMAIL_TOKEN='<API token with Email Sending: Edit>'
+export IVMS777_MAIL_FROM='ivms777 <login@photos.example.com>'
+export IVMS777_TURNSTILE_SITE_KEY='<site key>'      # optional
+export IVMS777_TURNSTILE_SECRET='<secret key>'      # optional
+```
+
+An account made before emails existed asks for an email after its password, once.
+**A lost mailbox** locks its account, because every login and every password restore
+needs a code. An operator on the box sets a new address (replace `<login>` and
+`<new address>`; on a Mac run the same `python -c …` with `uv run` and the database
+`~/.ivms777/ivms777.db`):
+
+```bash
+docker compose exec app python -c "import sqlite3, sys; c = sqlite3.connect('/data/ivms777.db'); c.execute('UPDATE accounts SET email = ? WHERE login = ?', sys.argv[1:]); c.commit()" '<new address>' '<login>'
+```
+
 ## Upload new photos automatically
 
 `ivms777-sync watch` runs on the computer that holds the photos. It uploads every
@@ -225,8 +271,8 @@ uv sync
 uv run ivms777-sync watch ~/Pictures ~/Phone --url http://<app>:8000 --login <account>
 ```
 
-It only reads the folders and never changes them. It asks for the password when the
-app has accounts, checks for new photos every 2 seconds, and stops on Ctrl-C. After a
+It only reads the folders and never changes them. It asks for the password and the
+emailed login code when the app has accounts, checks for new photos every 2 seconds, and stops on Ctrl-C. After a
 restart it sends only the photos that are still missing. Details:
 [`docs/sync-cli.md`](docs/sync-cli.md).
 

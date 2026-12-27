@@ -2,6 +2,8 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from accounts.mail import Mailer, build_mailer
+from accounts.turnstile import Turnstile, build_turnstile
 from config import Settings
 from storage.local import LocalStorage
 
@@ -39,6 +41,11 @@ class AppContext:
         self.voices = voices
         # Generated videos and their posters (§11.2) — library items the app made.
         self.videos = videos
+        # Account email and the bot check (§3.2): None when not configured (the account
+        # pages then refuse), and always in the player, which has no account pages. Tests
+        # swap fakes in.
+        self.mailer: Mailer | None = None
+        self.turnstile: Turnstile | None = None
         self._local = threading.local()
 
     @property
@@ -61,7 +68,7 @@ def build_context(settings: Settings) -> AppContext:
     migrate(boot)
     _heal_vector_width(boot, settings)
     boot.close()
-    return AppContext(
+    ctx = AppContext(
         settings=settings,
         db_path=settings.db_path,
         derived=LocalStorage(settings.thumb_dir),
@@ -70,6 +77,9 @@ def build_context(settings: Settings) -> AppContext:
         voices=LocalStorage(settings.voices_dir),
         videos=LocalStorage(settings.videos_dir),
     )
+    ctx.mailer = build_mailer(settings)
+    ctx.turnstile = build_turnstile(settings)
+    return ctx
 
 
 def _heal_vector_width(conn: sqlite3.Connection, settings: Settings) -> None:

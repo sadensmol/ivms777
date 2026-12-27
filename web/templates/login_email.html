@@ -1,0 +1,10 @@
+{% extends "_account_page.html" %}
+{% block heading %}{{ t("Add your email") }}{% endblock %}
+{% block form %}
+  <p class="account-intro">{{ t("Your account has no email yet. We send a code to it; from then on every login asks for a code from this email.") }}</p>
+  <form class="account-form" method="post" action="/login/email">
+    <label>{{ t("Email") }} <input type="email" name="email" value="{{ email }}" autocomplete="email" required></label>
+    <button type="submit">{{ t("Send the code") }}</button>
+  </form>
+  <p class="account-switch"><a href="/login">{{ t("Log in again") }}</a></p>
+{% endblock %}

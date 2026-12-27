@@ -10,6 +10,7 @@ from albums.tribute import tribute_people
 from config import Settings
 from tests.factories import add_face, add_face_group, add_person, add_photo
 from tests.pages import Page
+from tests.sessions import sign_up
 from tests.test_tribute import (
     ANNA,
     BEN,
@@ -44,7 +45,7 @@ def accounts(app) -> tuple[TestClient, TestClient]:
     clients = []
     for login in ("trib_anna", "trib_ben"):
         client = TestClient(app, follow_redirects=False)
-        assert client.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+        assert sign_up(client, login, PASSWORD).status_code == 303
         clients.append(client)
     return clients[0], clients[1]
 
