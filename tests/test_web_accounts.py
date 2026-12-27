@@ -1870,3 +1870,27 @@ def test_two_resends_at_the_same_moment_send_one_new_code(app):
 
     assert not first.is_alive()
     assert len(held.to(EMAIL_A)) == 2
+
+
+def test_two_first_email_steps_to_one_address_at_once_stay_within_its_daily_limit(app):
+    # sec-s7: a reserved first email was not counted for its address until after the send.
+    held = _HeldMailbox()
+    app.state.context.mailer = held
+    for n in range(DAILY_SENDS - 1):
+        assert _location_path(_post_signup(_client(app), f"user{n:02d}", EMAIL_B)) == "/login/code"
+    first, second = _client(app), _client(app)
+    for login, client in (("pavel", first), ("quinn", second)):
+        _add_account(app, login)
+        assert _location_path(_post_login(client, login)) == "/login/email"
+    held.hold_next = True
+    waiting = threading.Thread(target=lambda: first.post("/login/email", data={"email": EMAIL_B}))
+    waiting.start()
+    try:
+        assert held.entered.wait(WAIT_S)
+        second.post("/login/email", data={"email": EMAIL_B})
+    finally:
+        held.release.set()
+        waiting.join(WAIT_S)
+
+    assert not waiting.is_alive()
+    assert len(held.to(EMAIL_B)) == DAILY_SENDS
