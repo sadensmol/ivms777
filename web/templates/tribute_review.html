@@ -45,9 +45,10 @@
         <div class="tribute-story-head">
           <label for="tribute-prompt">{{ t("Your story") }}</label>
           <span class="muted">{{ t("Optional: leave it empty for a funny birthday tribute.") }}</span>
-          <span class="muted tribute-story-count" aria-live="polite">0 / {{ max_story }}</span>
+          <span id="tribute-story-count" class="muted tribute-story-count">0 / {{ max_story }}</span>
         </div>
         <textarea id="tribute-prompt" name="prompt" rows="4" maxlength="{{ max_story }}"
+                  aria-describedby="tribute-story-count"
                   placeholder="{{ t("What should the tribute tell? Pick a story above or write your own.") }}"></textarea>
         <div class="tribute-actions">
           <button type="submit" class="tribute-create">{{ t("Create tribute") }}</button>

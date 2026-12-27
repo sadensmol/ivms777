@@ -108,7 +108,13 @@ _SUGGEST_PROMPT_ME = (
 
 
 # A model may still start a story with a list label ("Story one:", "История первая —").
-_STORY_LABEL = re.compile(r"^(?:story|история)\s+\S+?\s*[:.—–-]\s*", re.IGNORECASE)
+# Only an ordinal or a number counts as the label, so "История любви. Он…" stays whole.
+_STORY_LABEL = re.compile(
+    r"^(?:story|история)\s+"
+    r"(?:\d+|one|two|three|first|second|third|перв(?:ая|ый|ое)|втор(?:ая|ой|ое)|трет(?:ья|ий|ье))"
+    r"\s*[:.—–-](?:\s+|$)",
+    re.IGNORECASE,
+)
 
 
 def tribute_photos(conn: sqlite3.Connection, owner_id: int, person_id: int) -> list[int]:

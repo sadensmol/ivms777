@@ -23,7 +23,7 @@ characters, and Create is the one primary button with its reason beside it.
 |---|---|---|
 | D1 | The whole review page is reworked: the photo grid and the story step. | The owner called the whole page unusable. |
 | D2 | Suggestions are wrapped cards; the card whose text is in the field is marked. | A story of two sentences must be readable in full; the mark shows which idea is used. |
-| D3 | The prompt shows the model placeholders, not "story one", and a leading "Story <n>:" / "История <n>:" label is removed from each answer. | The example taught the label; the strip covers answers that still carry it. |
+| D3 | The prompt shows the model placeholders, not "story one", and a leading "Story <n>:" / "История <n>:" label, where <n> is a number or an ordinal word, is removed from each answer. | The example taught the label; the strip covers answers that still carry it. |
 | D4 | The field is labelled optional, grows with its text and counts "N / 1000". | The 1000-character cap and the empty-story default were invisible. |
 | D5 | Create is the primary button; outside 2–24 photos a line beside it says why, and a refusal shows in the same place. | A disabled Create gave no reason, and a refusal showed at the top of a long page. |
 | D6 | The styles live in one block of `web/static/app.css`; the checkboxes stay real, visually hidden form controls. | The page loads only `app.css`; the posted choice and keyboard use stay as they were. |

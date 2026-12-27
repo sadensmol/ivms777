@@ -734,7 +734,7 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
 .tribute-story-head label { font-weight: 600; color: #ddd; }
 .tribute-story-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 .tribute-step textarea { width: 100%; box-sizing: border-box; min-height: 6rem; padding: 12px 14px;
-  resize: none; overflow: hidden; font: inherit; line-height: 1.5; background: #1a1a1a;
+  resize: none; overflow-y: auto; font: inherit; line-height: 1.5; background: #1a1a1a;
   color: #eee; border: 1px solid #333; border-radius: 10px; outline: none;
   transition: border-color 0.15s, box-shadow 0.15s; }
 .tribute-step textarea::placeholder { color: #6f6f6f; }

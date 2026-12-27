@@ -10,7 +10,8 @@
 // Create and every Suggest button work only on 2 to 24 checked photos; outside that, a
 // line beside Create says why. A click on a suggested story card puts it in the story
 // field; the card whose text is in the field is the one marked. The field grows with
-// its text and counts its characters.
+// its text, also when the window resizes, and counts its characters; without this
+// script it scrolls.
 (() => {
   const GRID = '/organize?by=tributes';
 
@@ -89,6 +90,7 @@
 
     form.addEventListener('change', recount);
     field.addEventListener('input', syncStory);
+    document.defaultView?.addEventListener('resize', syncStory);
     form.addEventListener('htmx:afterSwap', () => { showError(''); recount(); syncStory(); });
     form.addEventListener('htmx:responseError', (event) => {
       showError(detailOf(event.detail.xhr.responseText) || event.detail.xhr.statusText);
@@ -120,6 +122,7 @@
       }
       showError(detailOf(await response.text()) || response.statusText);
     });
+    field.style.overflowY = 'hidden';
     recount();
     syncStory();
   }
