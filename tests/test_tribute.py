@@ -643,7 +643,6 @@ def test_a_suggested_story_loses_the_label_the_model_put_before_it(conn, replies
     assert suggested == expected
 
 
-# Regression (review rv1): the label strip cut real story openings that start with "Story".
 @pytest.mark.parametrize(
     "opening",
     [
@@ -655,6 +654,7 @@ def test_a_suggested_story_loses_the_label_the_model_put_before_it(conn, replies
     ],
 )
 def test_a_suggested_story_that_opens_with_story_and_a_word_stays_whole(conn, opening):
+    # Regression (review rv1): the label strip cut real story openings that start with "Story".
     anna = add_person_photos(conn, ANNA, {1: 0, 2: 1, 3: 2})
     model = StoryModel(stories(opening, STORIES[1], STORIES[2]))
 
