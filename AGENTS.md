@@ -44,6 +44,10 @@ serves links while the main app, the worker and the models service are all down.
 
 - `make run-jetson` pre-fetches every model the jetson profile uses, including the gemma GGUF and projector and the face model, before it reports "up"; a failed download fails the target.
 - A model download never runs inside a loader's readiness timeout: a load whose weights are not on disk waits for the download or fails with a clear message, and it never restarts the download from zero in a loop.
+- A model's offline weight lookup asks for the same files as its download (the catalog `files`, else the whole snapshot), so a cache that holds only those files loads.
+- `make run-jetson` ends with one call each to image embedding, caption, face detection, speech and speech recognition; any answer other than 200 fails the target.
+- The Jetson models image installs a pinned, board-tested torch and torchvision pair from the cu132 index, never the newest by chance; change the pair only after the smoke step passes with it on the board.
+- `spacy-curated-transformers` stays excluded from the lock: spaCy imports it on load, and it broke Kokoro on a newer torch.
 
 ## Uploaded media (TECH-62)
 
@@ -76,8 +80,15 @@ serves links while the main app, the worker and the models service are all down.
 - Watched-folder upload runs on the photo computer and uses the browser's existing hash-probe-then-send flow; the app never walks source folders.
 - Watch mode only reads source folders: never change, move, rename, delete, or add files there, including journals and caches; see [docs/sync-cli.md](docs/sync-cli.md).
 
+## Account security (TECH-207)
+
+- Account email (second-factor codes, email confirmation, password restore) is sent only through Cloudflare Email Service, and the bot check of the public account forms is Cloudflare Turnstile; use Cloudflare for every external capability of the account pages.
+- Every login needs the password and a one-time code sent to the account's confirmed email; never offer a password-only login. Without the Cloudflare email settings the account pages refuse with a clear error.
+- The Cloudflare API token and the Turnstile secret are secrets of the `app` environment only: never in the repo, a log, a page, an API reply or the database.
+
 ## Test suite
 
 - Keep tests and helpers with their feature, not in ticket-specific or QA-round files or folders; use tables for variations of one rule.
 - Assert meaningful behavior, not raw HTML strings or project source/configuration/documentation structure; enforce required static architecture rules through lint.
 - Never remove the last automated protection for access boundaries, input validation, money/state integrity, or staging/production regressions.
+- The offline weight lookup of every pinned model is tested with the real `huggingface_hub` over a local cache with no network; a faked Hub library alone never proves that a model loads.

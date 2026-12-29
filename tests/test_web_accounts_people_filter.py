@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from config import Settings
 from tests.factories import add_face, add_face_group, add_person, add_photo
 from tests.pages import Page, thumb_ids
+from tests.sessions import sign_up
 from web.app import create_app
 
 PASSWORD = "pass8chr"
@@ -29,8 +30,7 @@ def app(tmp_path):
 
 def _account(app, login: str) -> TestClient:
     client = TestClient(app)
-    assert client.post("/signup", data={"login": login, "password": PASSWORD},
-                       follow_redirects=False).status_code == 303
+    assert sign_up(client, login, PASSWORD).status_code == 303
     return client
 
 

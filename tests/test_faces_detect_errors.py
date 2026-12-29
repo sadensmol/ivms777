@@ -48,7 +48,7 @@ class _NotInCache(Exception):
 
 
 def _weights_missing_error(monkeypatch) -> str:
-    def download(repo, revision, local_files_only):
+    def download(repo, revision, local_files_only, allow_patterns):
         raise _NotInCache
 
     hub = types.ModuleType("huggingface_hub")

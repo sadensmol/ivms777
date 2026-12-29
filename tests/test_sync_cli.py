@@ -1,6 +1,6 @@
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from config import Settings
 from ivms777_sync.cli import main
 from tests.fixtures import jpeg_bytes, sha
+from tests.sessions import email_of, mailer_of, sign_up
 from tests.test_sync_watch import APP_URL, forward_upload, source_snapshot
 from web.app import create_app
 
@@ -28,12 +29,23 @@ def login_server(settings: Settings) -> Iterator[TestClient]:
     settings.require_login = True
     with TestClient(create_app(settings), follow_redirects=False) as client:
         assert (
-            client.post("/signup", data={"login": LOGIN_A, "password": PASSWORD}).status_code == 303
+            sign_up(client, LOGIN_A, PASSWORD).status_code == 303
         )
         assert (
-            client.post("/signup", data={"login": LOGIN_B, "password": PASSWORD}).status_code == 303
+            sign_up(client, LOGIN_B, PASSWORD).status_code == 303
         )
         yield client
+
+
+def _answers(server: TestClient) -> Callable[[str], str]:
+    """What the person types at a prompt: the login, or the code the app just emailed."""
+
+    def answer(prompt: str) -> str:
+        if prompt.startswith("Login"):
+            return LOGIN_B
+        return mailer_of(server).last_code(email_of(LOGIN_B))
+
+    return answer
 
 
 @pytest.mark.parametrize(
@@ -68,7 +80,7 @@ def test_watch_logs_in_uploads_for_its_account_and_stops_cleanly(
         args.extend(["--login", LOGIN_B])
     with (
         patch("httpx.Client", autospec=True, return_value=client),
-        patch("builtins.input", autospec=True, return_value=LOGIN_B),
+        patch("builtins.input", autospec=True, side_effect=_answers(login_server)),
         patch("getpass.getpass", autospec=True, return_value=PASSWORD),
         patch("time.sleep", autospec=True, side_effect=[None, KeyboardInterrupt]),
         caplog.at_level(logging.INFO),
@@ -125,7 +137,7 @@ def test_watch_stops_on_auth_refusal_without_uploading_or_reprompting(
     password = WRONG_PASSWORD if refusal == "wrong-password" else PASSWORD
     with (
         patch("httpx.Client", autospec=True, return_value=client),
-        patch("builtins.input", autospec=True, return_value=LOGIN_B),
+        patch("builtins.input", autospec=True, side_effect=_answers(login_server)),
         patch("getpass.getpass", autospec=True, return_value=password) as password_prompt,
         patch("time.sleep", autospec=True, side_effect=[None, KeyboardInterrupt]),
         caplog.at_level(logging.INFO),
@@ -258,3 +270,48 @@ def test_help_exits_successfully(args: list[str], capsys: pytest.CaptureFixture[
 
     assert helped.value.code == 0
     assert "watch" in capsys.readouterr().out.lower()
+
+
+class _BotCheckRefused:
+    """The app's Turnstile check as it answers a request without a browser token."""
+
+    def passes(self, token: str, remote_ip: str | None) -> bool:
+        return False
+
+
+def test_watch_login_stops_with_the_turnstile_reason_when_the_app_checks_for_bots(
+    tmp_path: Path,
+    login_server: TestClient,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review B1: with the Turnstile keys set, /login answers 400 and the command said only
+    # "the app answered 400".
+    root = tmp_path / "Pictures"
+    root.mkdir()
+    (root / "photo.jpg").write_bytes(jpeg_bytes())
+    login_server.app.state.context.turnstile = _BotCheckRefused()
+    requests = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return forward_upload(login_server, request)
+
+    client = httpx.Client(base_url=APP_URL, transport=httpx.MockTransport(handle))
+    with (
+        patch("httpx.Client", autospec=True, return_value=client),
+        patch("builtins.input", autospec=True, side_effect=_answers(login_server)) as code_prompt,
+        patch("getpass.getpass", autospec=True, return_value=PASSWORD),
+        patch("time.sleep", autospec=True, side_effect=[None, KeyboardInterrupt]),
+        caplog.at_level(logging.INFO),
+    ):
+        result = main(["watch", str(root), "--url", APP_URL, "--login", LOGIN_B])
+
+    output = capsys.readouterr()
+    visible = f"{output.out}\n{output.err}\n{caplog.text}"
+    assert result == 1
+    assert [request.url.path for request in requests] == ["/login"]
+    assert code_prompt.call_count == 0
+    assert "Turnstile" in visible
+    assert "the app answered 400" not in visible
+    assert PASSWORD not in visible

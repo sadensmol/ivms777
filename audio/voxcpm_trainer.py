@@ -160,11 +160,12 @@ class VoxCPMTrainer:
         os.environ["HF_DATASETS_CACHE"] = f"{bake_root}/hf-cache"
         os.environ["HF_DATASETS_OFFLINE"] = "1"
 
-        from huggingface_hub import snapshot_download
         from huggingface_hub.errors import LocalEntryNotFoundError
 
+        from models.snapshots import local_snapshot
+
         try:
-            path = snapshot_download(repo, revision=revision, local_files_only=True)
+            path = str(local_snapshot(repo, revision))
         except LocalEntryNotFoundError as exc:
             raise RuntimeError(
                 f"VoxCPM2 weights for {revision} are not on disk: run `make models`, "

@@ -770,6 +770,14 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
 .account-form button { padding: 0.55rem; font: inherit; cursor: pointer; }
 .account-intro, .account-switch { color: #999; }
 .account-error { color: #e07a6a; }
+.account-notice { color: #8fc98f; }
+.password-field { display: flex; gap: 0.4rem; }
+.password-field input { flex: 1; min-width: 0; }
+.password-toggle { padding: 0.3rem 0.6rem; font: inherit; font-size: 0.85em; cursor: pointer; }
+.account-resend button { background: none; border: none; color: #9ab; padding: 0; font: inherit;
+  cursor: pointer; text-decoration: underline; }
+.account-settings { max-width: 26rem; }
+.account-settings .account-form { margin-bottom: 0.6rem; }
 .settings-scope { color: #999; font-size: 13px; margin-top: -0.25rem; }
 
 /* The update notice (§13): one bar over every page, never a reload. */

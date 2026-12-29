@@ -198,13 +198,14 @@ class VoxCPMVoice:
         if device != "mps" and not str(device).startswith("cuda"):
             raise RuntimeError(f"VoxCPM2 runs on mps or cuda only, not {device!r}")
 
-        from huggingface_hub import snapshot_download
         from huggingface_hub.errors import LocalEntryNotFoundError
+
+        from models.snapshots import local_snapshot
 
         # A Hub id would make voxcpm download `main` (`core.py:157-161`), so the child
         # resolves the PINNED snapshot itself, and never downloads inside a film.
         try:
-            path = snapshot_download(repo, revision=revision, local_files_only=True)
+            path = str(local_snapshot(repo, revision))
         except LocalEntryNotFoundError as exc:
             raise RuntimeError(
                 f"VoxCPM2 weights for {revision} are not on disk: run `make models`, "

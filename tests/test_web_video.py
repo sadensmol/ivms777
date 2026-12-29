@@ -18,6 +18,7 @@ from inference.models_client import FilmError, VideoSpec
 from storage.local import LocalStorage
 from tests.factories import add_photo
 from tests.pages import Page, has_cyrillic, main, store_language, visible_text
+from tests.sessions import sign_up
 from tests.test_video import (
     JOB,
     FakeVideoModels,
@@ -426,7 +427,7 @@ def accounts_app(tmp_path, monkeypatch):
 
 def _signed_up(app, login: str) -> TestClient:
     browser = TestClient(app, follow_redirects=False)
-    assert browser.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    assert sign_up(browser, login, PASSWORD).status_code == 303
     browser.headers[CSRF_HEADER] = csrf_token(browser.cookies[SESSION_COOKIE])
     return browser
 

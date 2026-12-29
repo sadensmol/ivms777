@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from config import Profile, Settings
 from tests.factories import NOW, add_photo
+from tests.sessions import sign_up
 from web.app import create_app
 
 CELL = "0:4:3"
@@ -235,9 +236,7 @@ def test_map_uses_the_session_owner_even_when_another_owner_is_requested(
     with TestClient(app) as alice, TestClient(app) as bob:
         for client, login in ((alice, "map_alice"), (bob, "map_bob")):
             assert (
-                client.post(
-                    "/signup", data={"login": login, "password": PASSWORD}, follow_redirects=False
-                ).status_code
+                sign_up(client, login, PASSWORD).status_code
                 == 303
             )
         conn = app.state.context.conn

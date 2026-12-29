@@ -96,6 +96,10 @@ models: ## Download every model the app needs (idempotent); a failed download st
 # IVMS777_ANEMICA_R2_ACCESS_KEY_ID, IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY (and optionally
 # IVMS777_ANEMICA_R2_BUCKET). The host processes inherit them; only the models service
 # reads them. Unset, the film page says no video service is set up.
+# Login needs the account email settings in the same shell (design §3.2, README →
+# Cloudflare setup): IVMS777_CLOUDFLARE_ACCOUNT_ID, IVMS777_CLOUDFLARE_EMAIL_TOKEN and
+# IVMS777_MAIL_FROM (optionally IVMS777_TURNSTILE_SITE_KEY and IVMS777_TURNSTILE_SECRET).
+# Only the app reads them. Unset, the login pages say account email is not set up.
 up: llama-mac models ## Ensure host llama-server + weights, then run models + worker + app NATIVELY → http://localhost:8000
 	@mkdir -p "$$HOME/.ivms777"
 	@echo "  data $$HOME/.ivms777 · inference localhost:$(LLAMA_PORT) · models localhost:$(MODELS_PORT) · app http://localhost:8000 (Ctrl-C stops all)"
@@ -283,6 +287,10 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	   False\ *) echo "  ⚠️  GPU UNAVAILABLE — SigLIP/chat WILL 500. Fix the nvidia container runtime (docs/design.md §3.1), then rerun 'make run-jetson'." ;; \
 	   *)        echo "  ⚠️  could not verify GPU — check: docker compose $(JETSON_COMPOSE) logs models" ;; \
 	 esac
+	@# One call to each model endpoint, so a model on disk that cannot load fails the target
+	@# here, not in the first photo job (§3.1). The stack stays up when it fails.
+	@echo "  smoke      : one call each to embed, caption, faces, speak and transcribe (a failed one stops run-jetson)"
+	@docker compose $(JETSON_COMPOSE) exec -T models uv run --no-sync python -m scripts.smoke_models
 	@ip=$$(hostname -I 2>/dev/null | awk '{print $$1}'); \
 	 echo "  ivms777 (jetson) up."; \
 	 echo "    on this Jetson : http://localhost:8000"; \

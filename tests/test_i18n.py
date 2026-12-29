@@ -40,6 +40,7 @@ from tests.pages import (
     store_language,
     visible_text,
 )
+from tests.sessions import sign_up
 from tests.test_voice_hearing import FakeASR, a_take
 from tests.test_voice_preview import HookedStorage
 from tests.test_web_feed import FakeModels
@@ -515,7 +516,7 @@ def _accounts(tmp_path) -> tuple[TestClient, TestClient]:
     clients = []
     for login in (ADMIN_LOGIN, USER_LOGIN):
         client = TestClient(app, follow_redirects=False)
-        signed_up = client.post("/signup", data={"login": login, "password": SIGNUP_PASS})
+        signed_up = sign_up(client, login, SIGNUP_PASS)
         assert signed_up.status_code == 303
         clients.append(client)
     return clients[0], clients[1]

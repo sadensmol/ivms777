@@ -33,7 +33,7 @@ photographs and the clips in its R2 bucket for 7 days. The owner accepted this
 
 ## 2. Non-goals (v1)
 
-- Password change or reset, account deletion, promoting a second administrator,
+- Account deletion, promoting a second administrator,
   paid tokens and login rate limits (§3.2), and a rate limit on a share link's password
   form (§11.4). HTTPS for the app (it stays on plain HTTP on the LAN, §3.2b); only the
   player of share links is reached over HTTPS, through the Cloudflare tunnel (§11.4).
@@ -210,7 +210,11 @@ dusty-nv base image, and no `autotag`**: JetPack 7 ships system Python 3.12,
 matching `pyproject.toml`'s `>=3.12` floor, so the image runs the normal `uv
 sync --extra models` from `pyproject.toml` and then reinstalls
 `torch`/`torchvision` from the cu132 index over the CPU torch that `uv sync`
-brought. `numpy` stays on `pyproject`'s `>=2.5.2` — the cu132 wheels are built
+brought. The reinstall names one board-tested pair, `torch==2.15.0` and
+`torchvision==0.29.2` (torchvision 0.29.2 needs torch 2.14 or newer): an unpinned
+reinstall once took torch 2.16.0, which has no `torch.jit.script`, and the Kokoro
+child failed to load. A new pair goes in only after the `make run-jetson` smoke step
+passes with it on the board. `numpy` stays on `pyproject`'s `>=2.5.2` — the cu132 wheels are built
 against NumPy 2.x, so no Jetson-specific numpy pin is needed.
 
 **Captioning + text both run on the `sm_87` `llama-server`; nothing captions
@@ -249,7 +253,15 @@ llama-server reads them. The downloader has no subset option. A failed download 
 the worker, the player and the tunnel then do not start (on an update the old containers
 keep running). Only after every download does the full `up -d` start the rest, so no
 photo job runs against a model that is still downloading (`docs/models.md` "Model
-download"). A caption or chat load whose GGUF or projector is not on disk starts no
+download"). **The last step is a smoke call of every model endpoint**
+(`scripts/smoke_models.py`, run inside the `models` container like the downloader):
+one generated picture to `POST /embed/image`, `/caption` and `/faces/detect`, one short
+English sentence to `POST /speak` (Kokoro), and one second of 48 kHz silence to `POST
+/voice/transcribe` (Whisper). Each call runs even after another failed, prints its
+status and time, and a 600 s limit covers a cold load. Any answer other than 200, a 503
+included, prints the endpoint, its status and its message and fails `make run-jetson`
+before its "up" lines; the stack stays up. So a model that is on disk but cannot load
+shows at deploy time, not in the first photo job. A caption or chat load whose GGUF or projector is not on disk starts no
 llama-server and fails with the file name and `make run-jetson`.
 
 **The share-link player runs on every profile** (§11.4): on `mac` as two background host
@@ -275,15 +287,84 @@ costly model actions spend.
   created gets id 1, so that library — photos, folders, people, faces, voices,
   memories, films, chat and per-account settings — becomes its library and nothing
   moves. The create-account page says so while no account exists.
-- **Login.** `/login`, `/signup`, `/static/*`, `/api/status` and the shared pages
-  `/s/*` (below) open without a session; every other route goes through a login
-  gate (`web/accounts_api.py`). A page request without a session is sent to `/login?next=<the asked path and
+- **Login.** `/login`, `/signup`, the code and restore pages below (`/login/email`,
+  `/login/code`, `/password/forgot`, `/password/reset` and their `resend`), `/static/*`,
+  `/api/status` and the shared pages `/s/*` (below) open without a session; every other
+  route goes through a login gate (`web/accounts_api.py`; the pages are
+  `web/account_pages.py`). A page request without a session is sent to `/login?next=<the asked path and
   query>`, and a login returns there, so nobody loses their place (§13.1); `next` is
   only ever a path on this site. An HTMX call gets **401** with `HX-Redirect`, an
   `/api/*` call **401** JSON. A wrong login and a wrong password get one and the
   same refusal. A login is 3–32 letters, digits, `.`, `_` or `-`, unique
   case-blind; a password has at least 8 characters and is stored as an scrypt hash
-  with its own random salt.
+  with its own random salt. The login field takes the login or the confirmed email.
+  Every password field has a **Show** button that shows and hides what is typed, and a
+  new password is typed twice: a different repeat is refused ("The two passwords
+  differ.") and the page marks it before it is sent.
+- **The email is the second factor.** Every account has one confirmed email (`accounts.email`,
+  unique case-blind; at most 254 characters, one `@`, no space, a dot in the domain). A
+  right password opens nothing yet: the app emails a **6-digit code** and shows a code
+  page with the address masked (`a•••@example.com`); only the right code opens the
+  session, at `next`. Create account asks for a login, an email, a password and its
+  repeat; the account is made at once and its first session opens after the code, which
+  also confirms the email ("This email is used by another account." when another account
+  has it). An account from before emails gets "Add your email" after its password: a
+  code goes to the address it gives, and the right code saves it and opens the session.
+  A code works for **10 minutes** and **5 tries**: a wrong or an expired code gets one and
+  the same "The code is wrong or has expired." (401), and the 5th wrong try ends the
+  attempt and sends the person back to `/login`. Each check takes its try in one
+  statement, so checks sent at the same time never get more than 5. **Send the code again** sends a new
+  code (the old one stops working) at most once per 60 seconds, and at most **10 code
+  emails** go to one account, or to one address from any account, in 24 hours; the count
+  covers every attempt, so starting a new one resets nothing. Each code email is counted
+  before it goes, in one write that checks the 60-second wait and the day's limits again
+  and records its address, so of requests at the same moment only one sends and the
+  address's own limit counts it at once; a resend whose email then fails still
+  counts, and a first code whose email fails counts nothing. An attempt lives at most
+  **30 minutes** from its start whatever is resent: after that the server finds it no
+  more, and a resent code never outlives it. The code page is bound to the browser by the
+  challenge cookie (`ivms777_challenge`, HttpOnly, SameSite=Lax, 30 minutes); the
+  database keeps only the cookie token's SHA-256 and the code as an HMAC keyed by that
+  token (`account_codes`, §6), so a copy of the database checks no code. A code opens
+  one session. Sessions opened before the email existed stay valid until they end.
+  **A changed password or email ends every open attempt of the account** (login, email
+  change, restore) in the same write, and a code counts only while it went to the
+  account's email as it is now; "Add your email" refuses an account that has an email
+  by then.
+- **Forgot password?** on the login page takes a login or an email and always answers
+  the same ("If an account matches, we sent a code to its email."), so it tells nobody
+  which accounts exist. An account with a confirmed email gets a code; the code with a
+  new password and its repeat sets the password, ends **every** session of the account
+  and shows the login page with "Your password is changed. Log in with it.", where the
+  password and a new code are needed. The reset page answers alike for an account and
+  for none: a wrong, ended or unknown code is the same 401, and **Send the code again**
+  always says "If an account matches, we sent it a new code. A new code goes at most once
+  a minute."; a wait, the daily limit or a failed send is only logged. A restore needs no
+  password, so at most **3** of an account's 10 daily code emails are restores: nobody can
+  use up its login codes by asking for restores.
+- **The Account page** (`/account`, the login name in the nav) changes the password —
+  the current one, the new one and its repeat; the account's other sessions end, this one
+  stays — and the email: the current password and the new address, which becomes the
+  account's email only after the code sent to it. Both forms need the same-origin
+  marker `csrf` (below) and refuse a cross-site request with 403.
+- **Account email goes through Cloudflare.** The app posts each code email to the
+  Cloudflare Email Service REST API (`accounts/mail.py`), with
+  `IVMS777_CLOUDFLARE_ACCOUNT_ID`, `IVMS777_CLOUDFLARE_EMAIL_TOKEN` (Email Sending: Edit)
+  and the sender `IVMS777_MAIL_FROM`, secrets of `app` only (README → *Cloudflare setup*).
+  An email reads in the language of its account (a new account: the page's). A refused or
+  unreachable send shows "We could not send the email. Try again later." and opens
+  nothing; the log names Cloudflare's error code, never the token or the address. **There
+  is no password-only login:** with login on and any of the three settings missing, the
+  app logs the missing names at start, and login, create account, forgot password and
+  the email forms answer **503** "Account email is not set up. The administrator must set
+  the Cloudflare email settings." and open nothing.
+- **The Cloudflare bot check.** With `IVMS777_TURNSTILE_SITE_KEY` and
+  `IVMS777_TURNSTILE_SECRET` set, login, create account and forgot password carry the
+  Turnstile widget (the only script these pages load from another site), and the server
+  confirms it with Cloudflare's `siteverify` before any other work; a failed or
+  unconfirmed check is 400 "Confirm that you are not a robot and try again." and sends,
+  makes and opens nothing. Turnstile works only for a full domain name, not for a bare
+  LAN address; without the keys there is no check.
 - **Sessions survive a restart.** The session cookie (`ivms777_session`, HttpOnly,
   SameSite=Lax, 30 days; not Secure, because the app runs on plain HTTP on the LAN)
   holds a random token; the database keeps only its SHA-256. A redeploy logs nobody
@@ -806,7 +887,8 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   commit `d097159…` (the ONNX export Immich uses for the same feature): the SCRFD-10G
   detector (`detection/model.onnx`, a box, a score and 5 landmarks per face) and the
   ArcFace R50 recogniser (`recognition/model.onnx`, a 512-value vector of a face aligned
-  to 112×112 by its 5 landmarks). `dim` 512, `profiles=("mac", "jetson", "cloud")`,
+  to 112×112 by its 5 landmarks). Only those two files are fetched and looked up
+  (`files`): the repo also holds ARM NN and RKNN builds. `dim` 512, `profiles=("mac", "jetson", "cloud")`,
   `size_mb` 182 for the two ONNX files, `cost_mb` 1000 with `cost_measured=False` — an
   **estimate** (`docs/models.md`).
 - **The weights are non-commercial.** InsightFace licenses its model zoo for
@@ -838,6 +920,19 @@ the slots, in a tuple of its own, `catalog.FACE_MODELS`:
   popup do not list it. `catalog.face_model_for(profile)` names the entry offered on a
   profile, else `None`.
 - Only the `faces` stage asks for it, through `POST /faces/detect` (§5.1).
+
+**The offline weight lookup.** Every loader child of a pinned entry (the face model,
+Whisper, the speaker-similarity meter, OmniVoice, Qwen3-TTS, the VoxCPM2 voice and its
+trainer) finds its snapshot on disk through ONE lookup, `models/snapshots.py`
+`local_snapshot(repo, revision)`. It finds the entry of that commit in the catalog
+(`catalog.pinned_entry`; an undeclared commit is a load error that names it) and asks
+the Hub cache, offline, for the same files the download fetches: the entry's `files`,
+else the whole snapshot (`scripts/fetch_models.py`, `modelsvc/downloads.py`). The Hub
+library keeps the full repo file list of a download and refuses an offline lookup of
+the whole snapshot when any listed file is missing, so a lookup that asked for more
+than the download fetched answered "not on disk" with every catalog file present.
+Today only `buffalo-l` declares `files`; every audio entry fetches and looks up its
+whole snapshot. The module imports the Hub library only inside the call.
 
 **The video model runs outside this box.** Make video (§11.2) animates every shot with
 **Wan 2.2 image-to-video on anemica**, our own service: one job per film on a Vast.ai
@@ -966,7 +1061,7 @@ source of truth").
 flowchart TB
     subgraph machine["Your machine"]
         disk[("Photos on disk<br/>sources — the app never writes here")]
-        browser["Browser<br/>/login · /signup · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>/map: GPS photos as clusters on the bundled world map (MapLibre + PMTiles, all files from /static/map)<br/>status.js: update notice banner"]
+        browser["Browser<br/>/login · /signup · /account · /upload · /library · /photo · /organize · /voices · /feed · /chat<br/>/map: GPS photos as clusters on the bundled world map (MapLibre + PMTiles, all files from /static/map)<br/>status.js: update notice banner"]
         sync["ivms777-sync CLI<br/>watch: uploads new photos (reads folders only)<br/>apply · undo · verify: reads the downloaded plan document"]
     end
 
@@ -989,7 +1084,10 @@ flowchart TB
     browser -->|"play an uploaded clip: GET /photo/{id}/file, byte ranges"| app
     browser -->|"read UI · SSE chat"| app
     browser -->|"Map: GET /api/map/clusters · /api/map/photos (owner-scoped, no-store) · map files and world.pmtiles byte ranges from /static/map — never another host"| app
-    browser -->|"login · session cookie"| app
+    browser -->|"login: password, then the emailed code · create account · forgot password · Account page · session and challenge cookies (§3.2)"| app
+    browser -->|"only with the Turnstile keys set: the bot-check widget on login, create account, forgot password"| cfturnstile
+    app -->|"send a code email: POST /accounts/{id}/email/sending/send, Bearer token (HTTPS)"| cfmail["Cloudflare Email Service<br/>account email: second-factor codes, email confirmation, password restore (§3.2)"]
+    app -->|"confirm the bot check: POST /turnstile/v0/siteverify (HTTPS)"| cfturnstile["Cloudflare Turnstile<br/>bot check of the public account forms, only with its keys set (§3.2)"]
     browser -->|"every 3 s: GET /api/status → update notice (§13)"| app
     notice["python -m web.notice · run by make run-jetson<br/>posts the planned update before the restart"] -->|"app scope row"| db
     browser -->|"fullscreen memory film: Edit JSON + generated audio · WebGL (NO model)"| app
@@ -1003,7 +1101,7 @@ flowchart TB
     player -->|"read WAVs + detail thumbnails"| store
     disk -.->|"you save the plan into the folder"| sync
     disk -.->|"watch: scan + read new photos"| sync
-    sync -->|"watch: login · probe hashes + send new bytes"| app
+    sync -->|"watch: login with password and the emailed code · probe hashes + send new bytes"| app
     sync -->|"apply / undo — the ONLY writer to disk"| disk
 
     app <-->|"reads · small short writes"| db
@@ -1556,9 +1654,13 @@ The library is one SQLite file. **The full DDL — every table and index, the
   long stage's `progress` (0–1) and `cancel_requested`; a cancelled stage has the
   status `cancelled`.
 - **`accounts` / `account_sessions`** — the logins (login unique case-blind, scrypt
-  hash, `tokens_granted` and `tokens_spent` of the free tokens) and their sessions
-  (SHA-256 of the cookie token, expiry); an account's id is the `owner_id` of what it
-  owns (§3.2).
+  hash, `tokens_granted` and `tokens_spent` of the free tokens, the confirmed `email`,
+  unique case-blind) and their sessions (SHA-256 of the cookie token, expiry); an
+  account's id is the `owner_id` of what it owns (§3.2).
+- **`account_codes`** — the one-time email codes of logins, email changes and password
+  restores (§3.2): SHA-256 of the challenge cookie token, the code as an HMAC keyed by
+  it, tries, sends and expiry; a challenge opens for 30 minutes at most, and its row stays
+  a day and 30 minutes for the daily limit of code emails.
 - **`app_settings`** — one key/value row per setting the UI can change. Rows of an
   account hold its own settings; rows of the app scope (`owner_id = 0`) hold the
   app-wide ones: the model-slot choices (§4.1) and the planned-update notice (§13).
@@ -2317,7 +2419,8 @@ no catalog choice. The rules:
   switch never ends a detect call. It holds ONE child with the detector and the
   recogniser, converted from ONNX to torch with `onnx2torch` and loaded on the GPU
   (`mps` or `cuda`; a CPU device is a load error, and there is no CPU fallback) from
-  the pinned snapshot on disk only. The module imports no torch, onnx or `onnx2torch`
+  the pinned snapshot on disk only, through the shared offline lookup that asks for the
+  entry's two catalog files (§4.1 "The offline weight lookup"). The module imports no torch, onnx or `onnx2torch`
   at module scope; only the child does.
 - **An ordinary governor unit.** It is not in the voice gate and holds no lease. On
   jetson it swaps against gemma like SigLIP does; the `faces` stage drains after the

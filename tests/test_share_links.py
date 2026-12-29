@@ -32,6 +32,7 @@ from tests.factories import add_face, add_face_group, add_person, add_photo, add
 from tests.fixtures import jpeg_bytes, sha
 from tests.pages import Page, forms, has_cyrillic, html_lang, main, store_language, visible_text
 from tests.player.support import link_tokens
+from tests.sessions import sign_up
 from web.app import create_app
 
 OWNER = 1
@@ -895,7 +896,7 @@ def login_app(tmp_path):
 
 def _signed_up(app, login: str) -> TestClient:
     client = TestClient(app, follow_redirects=False)
-    response = client.post("/signup", data={"login": login, "password": ACCOUNT_PASSWORD})
+    response = sign_up(client, login, ACCOUNT_PASSWORD)
     assert response.status_code == 303, response.text
     return client
 

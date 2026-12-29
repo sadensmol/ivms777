@@ -52,14 +52,33 @@ model; this file is the per-route detail. Section references point into
 
 ## Accounts and the update notice
 
-- **`/login`, `/signup`** — a login and a password, on a page with no app nav (design
-  §3.2). A refusal shows the form again with one message and keeps the typed login; a
-  wrong login and a wrong password get the same message. After a login the person lands
-  on the page they asked for, with its query (`next`). While no account exists,
-  `/signup` says the first account takes over the library already on the device.
-- **Nav** — the logged-in login name and a **Log out** button, right of the resource
-  bar. Log out ends the session and shows `/login`. A non-administrator also sees its
-  tokens left ("100 tokens"); the administrator sees an **Accounts** link instead.
+- **`/login`, `/signup`** — on a page with no app nav (design §3.2). Login takes the
+  login or the email and the password, with **Forgot password?** and **Create one**
+  links. Create account takes a login, an email, a password and **Repeat the password**.
+  Each password field has a **Show** button beside it that shows and hides what is typed;
+  a repeat that differs is marked before the form is sent. A refusal shows the form
+  again with one message and keeps the typed login and email; a wrong login and a
+  wrong password get the same message. While no account exists, `/signup` says the
+  first account takes over the library already on the device. With the Turnstile keys
+  set, login, create account and forgot password carry the Cloudflare check box.
+- **`/login/code`** — **Enter the code**: "We sent a 6-digit code to a•••@example.com",
+  one code field (numbers, filled by the phone's one-time-code keyboard), **Confirm**,
+  **Send the code again** and **Log in again**. The right code lands the person on the
+  page they asked for, with its query (`next`). **`/login/email`** — **Add your email**,
+  shown once after the password of an account that has no email yet.
+- **`/password/forgot`, `/password/reset`** — **Forgot password** takes a login or an
+  email and always says "If an account matches, we sent a code to its email."; **Choose
+  a new password** takes the code, the new password and its repeat, then shows the login
+  page with "Your password is changed. Log in with it." Its **Send the code again** always
+  answers "If an account matches, we sent it a new code. A new code goes at most once a
+  minute."
+- **Nav** — the logged-in login name, an **Account** link and a **Log out** button,
+  right of the resource bar. Log out ends the session and shows `/login`. A
+  non-administrator also sees its tokens left ("100 tokens"); the administrator sees an
+  **Accounts** link instead.
+- **`/account`** — the login and the email, **Change the password** (current, new,
+  repeat; the other sessions end) and **Change the email** (new address and the
+  password; the code page follows, then the account page says "Your email is changed.").
 - **`/admin/accounts`** — the administrator's page (design §3.2): a table of every
   account (login, creation date, tokens left, "unlimited" for the administrator) and,
   per other account, a number field (1 to 10 000) and **Add**. Another account gets 403.

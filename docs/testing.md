@@ -47,6 +47,15 @@ how that design is verified.
   `huggingface_hub` module, `pickle` in place of `torch.save`. No test imports
   `audio/kokoro_voice.py` or `audio/musicgen.py`; those two children run only on a
   machine with the `models` extra.
+- The offline weight lookup (design §4.1, `tests/test_snapshots.py`, and the face load
+  in `tests/test_face_model.py`) runs the REAL `huggingface_hub`, a `dev` dependency at
+  the locked version, with sockets refused: each test writes a cache in the library's
+  own layout (the snapshot files and the saved repo file list) holding only what the
+  download fetches, for every pinned entry. A faked Hub library alone never proves that
+  a model loads: it let the face lookup that refused a partial snapshot pass.
+- The board smoke step (`tests/test_smoke_models.py`) runs against the real models HTTP
+  surface (`create_models_app`) over the jetson `FakeBackend`, so each of its five
+  requests meets the endpoint's own checks; the step itself runs only on the board.
 - The share-link player (design §11.4) tests offline in `tests/player/`: the player
   on its own over `share_links` rows (JWT links that do not work, the stored token
   refused, the password form and unlock, the people-name rule, the headers), the

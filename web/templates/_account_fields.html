@@ -1,0 +1,23 @@
+{# Fields shared by the account forms (design §3.2). A password field has a button that
+   shows and hides what is typed; a repeat field names the field it must equal. #}
+{% macro password_field(name, label, autocomplete, minlength=None, repeat_of=None) %}
+  <label>{{ label }}
+    <span class="password-field">
+      <input type="password" name="{{ name }}" autocomplete="{{ autocomplete }}" required
+             {% if minlength %}minlength="{{ minlength }}"{% endif %}
+             {% if repeat_of %}data-repeat-of="{{ repeat_of }}" data-mismatch="{{ t("The two passwords differ.") }}"{% endif %}>
+      <button type="button" class="password-toggle" aria-pressed="false"
+              data-show="{{ t("Show password") }}" data-hide="{{ t("Hide password") }}"
+              data-show-text="{{ t("Show") }}" data-hide-text="{{ t("Hide") }}"
+              aria-label="{{ t("Show password") }}">{{ t("Show") }}</button>
+    </span>
+  </label>
+{% endmacro %}
+
+{% macro turnstile_script(site_key) %}
+  {% if site_key %}<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>{% endif %}
+{% endmacro %}
+
+{% macro turnstile(site_key) %}
+  {% if site_key %}<div class="cf-turnstile" data-sitekey="{{ site_key }}"></div>{% endif %}
+{% endmacro %}

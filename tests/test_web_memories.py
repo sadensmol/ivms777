@@ -16,6 +16,7 @@ from inference.fakes import FakeInferenceClient
 from organize.plan import build_plan
 from tests.factories import add_photo
 from tests.pages import Element, Page, has_cyrillic, store_language
+from tests.sessions import sign_up
 from tests.test_tribute import (
     ANNA,
     CAKE_TEXT,
@@ -94,8 +95,7 @@ SECOND_BUILDING = ("memory-0", "en")
 
 def _account(app, login: str) -> TestClient:
     client = TestClient(app)
-    assert client.post("/signup", data={"login": login, "password": PASSWORD},
-                       follow_redirects=False).status_code == 303
+    assert sign_up(client, login, PASSWORD).status_code == 303
     return client
 
 
@@ -552,7 +552,7 @@ def app(tmp_path):
 
 def _sign_up(app, login: str) -> TestClient:
     client = TestClient(app, follow_redirects=False)
-    assert client.post("/signup", data={"login": login, "password": PASSWORD}).status_code == 303
+    assert sign_up(client, login, PASSWORD).status_code == 303
     return client
 
 
