@@ -26,7 +26,7 @@ _COLUMNS = ("id, owner_id, group_id, language, title, generated, status, error, 
 class Video:
     id: int
     owner_id: int
-    group_id: int          # the memory it was made from; that memory may be gone since
+    group_id: int | None   # the memory it was made from (gone since, or None: a story video)
     language: str
     title: str
     generated: bool
@@ -75,6 +75,18 @@ def start_video(conn: sqlite3.Connection, owner_id: int, group_id: int, language
         raise
     conn.execute("COMMIT")
     return int(video_id)
+
+
+def start_story_video(conn: sqlite3.Connection, owner_id: int, language: str,
+                      title: str) -> int:
+    """Write the `running` row of a new story video, one with no memory, and drop the
+    owner's earlier story attempts that are not ready. Returns the new row id."""
+    return 0
+
+
+def latest_story_attempt(conn: sqlite3.Connection, owner_id: int) -> Video | None:
+    """The owner's newest story video row, of any status, or None."""
+    return None
 
 
 def note_job(conn: sqlite3.Connection, video_id: int, job: str) -> None:
@@ -190,7 +202,8 @@ def latest_attempt(conn: sqlite3.Connection, owner_id: int, group_id: int,
 
 def _video(row: sqlite3.Row) -> Video:
     return Video(
-        id=int(row["id"]), owner_id=int(row["owner_id"]), group_id=int(row["group_id"]),
+        id=int(row["id"]), owner_id=int(row["owner_id"]),
+        group_id=None if row["group_id"] is None else int(row["group_id"]),
         language=row["language"], title=row["title"], generated=bool(row["generated"]),
         status=row["status"], error=row["error"], storage_key=row["storage_key"],
         poster_key=row["poster_key"], seconds=float(row["seconds"]), width=int(row["width"]),

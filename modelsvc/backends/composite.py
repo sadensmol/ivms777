@@ -16,7 +16,9 @@ import logging
 from collections.abc import Iterator
 from contextlib import nullcontext
 
-from animation.anemica import AnemicaClient, AnemicaFailed, FilmShot, JobId, R2Reader, clip_key_of
+import httpx
+
+from animation.anemica import AnemicaClient, AnemicaFailed, FilmShot, JobId, clip_key_of
 from models import catalog
 from modelsvc.activity import Activity
 from modelsvc.backends.base import (
@@ -41,6 +43,7 @@ from modelsvc.slots import (
     TRAIN_UNIT,
     catalog_payload,
 )
+from modelsvc.video_token import VideoTokenFile
 from modelsvc.voice_bakes import BakeNotOffered, BakeOnly, VoiceBakes, VoiceGate
 
 log = logging.getLogger(__name__)
@@ -66,8 +69,8 @@ class CompositeBackend:
         profile: str = "mac",
         activity: Activity | None = None,
         bakes: VoiceBakes | None = None,
-        anemica: AnemicaClient | None = None,
-        r2: R2Reader | None = None,
+        video_token: VideoTokenFile | None = None,
+        anemica_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._embed = embed
         self._caption = caption
@@ -88,10 +91,9 @@ class CompositeBackend:
         self._activity = activity if activity is not None else Activity()
         self._bakes = bakes
         self._gate = bakes.gate if bakes is not None else VoiceGate()
-        # Make video's job API and the bucket its clips are read from (§5.1, §11.2).
-        # None when the models service has no anemica secrets.
-        self._anemica = anemica
-        self._r2 = r2
+        # Make video's anemica caller token (§5.1, §11.2); None: no video service here.
+        self._video_token = video_token
+        self._anemica_transport = anemica_transport
 
     # --- conveyor plumbing ---
     def _run(self, needed, priority, label, fn):
@@ -239,18 +241,25 @@ class CompositeBackend:
                 "seconds": result["seconds"], "elapsed_s": result["elapsed_s"],
                 "pipeline": result["pipeline"]}
 
-    def _video(self) -> tuple[AnemicaClient, R2Reader]:
-        if self._anemica is None or self._r2 is None:
+    def _video(self) -> AnemicaClient:
+        token = None if self._video_token is None else self._video_token.read()
+        if not token:
             raise VideoNotOffered(NOT_SET_UP)
-        return self._anemica, self._r2
+        return AnemicaClient(token, transport=self._anemica_transport)
 
     def video_spec(self) -> dict:
-        if self._anemica is None or self._r2 is None:
+        if self._video_token is None or not self._video_token.read():
             return {"offered": False, "reason": NOT_SET_UP}
         return {"offered": True, "model": catalog.VIDEO_SERVICE.key}
 
+    def set_video_token(self, token: str) -> dict:
+        return {"offered": False, "reason": ""}
+
+    def clear_video_token(self) -> dict:
+        return {"offered": False, "reason": ""}
+
     def start_film(self, shots: list[dict]) -> str:
-        anemica, _ = self._video()
+        anemica = self._video()
         film = [FilmShot(photo=shot["image"], prompt=shot["prompt"], seconds=shot["seconds"])
                 for shot in shots]
         try:
@@ -259,7 +268,7 @@ class CompositeBackend:
             raise VideoServiceFailed(str(exc)) from exc
 
     def film_status(self, job: str) -> dict:
-        anemica, _ = self._video()
+        anemica = self._video()
         try:
             status = anemica.status(JobId(job))
         except AnemicaFailed as exc:
@@ -271,7 +280,7 @@ class CompositeBackend:
                 "shots_ready": [clip.shot - 1 for clip in status.clips]}
 
     def cancel_film(self, job: str) -> dict:
-        anemica, _ = self._video()
+        anemica = self._video()
         try:
             anemica.cancel(JobId(job))
         except AnemicaFailed as exc:
@@ -279,7 +288,7 @@ class CompositeBackend:
         return {"status": "cancelled"}
 
     def film_clip(self, job: str, shot: int) -> bytes:
-        anemica, r2 = self._video()
+        anemica = self._video()
         try:
             status = anemica.status(JobId(job))
         except AnemicaFailed as exc:
@@ -291,7 +300,7 @@ class CompositeBackend:
             raise VideoServiceFailed(
                 f"the video service named a clip outside this job for shot {shot + 1}")
         try:
-            return r2.read(key)
+            return anemica.file(JobId(job), key.rsplit("/", 1)[1])
         except AnemicaFailed as exc:
             raise VideoServiceFailed(str(exc)) from exc
 

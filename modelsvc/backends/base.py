@@ -308,6 +308,18 @@ class ModelBackend(Protocol):
         """Cancel the job (`POST /video/films/{job}/cancel`): `{status}`."""
         ...
 
+    def set_video_token(self, token: str) -> dict:
+        """Keep the anemica caller token once anemica accepts it (`PUT /video/token`) and
+        answer as `video_spec`. Raises `VideoInputRefused` for a malformed token and
+        `VideoServiceFailed` when anemica refuses it or cannot be reached; the kept token
+        then stays."""
+        ...
+
+    def clear_video_token(self) -> dict:
+        """Forget the anemica caller token (`DELETE /video/token`) and answer as
+        `video_spec`."""
+        ...
+
     def film_clip(self, job: str, shot: int) -> bytes:
         """The MP4 of one shot (0-based) of a job, read from the R2 bucket
         (`GET /video/films/{job}/clips/{shot}`). Raises `VideoClipMissing` when anemica

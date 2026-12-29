@@ -164,6 +164,9 @@ class Settings(BaseSettings):
     anemica_r2_bucket: str = "anemica-films"
     anemica_r2_access_key_id: SecretStr | None = None
     anemica_r2_secret_access_key: SecretStr | None = None
+    # The file the models service keeps the anemica caller token in (§5.1, TECH-276);
+    # unset, `data_dir/secrets/anemica-token`.
+    video_token_file: Path | None = None
     # Account email and the bot check of the public account forms (§3.2), through
     # Cloudflare. Secrets of `app` only. Without all three email keys and with login on,
     # the account pages refuse with an error; the Turnstile check runs only when both of
@@ -331,6 +334,11 @@ class Settings(BaseSettings):
     @property
     def llm_health_url(self) -> str:
         return f"http://localhost:{self.llm_port}/health"
+
+    @property
+    def video_token_path(self) -> Path:
+        """Where the models service keeps the anemica caller token."""
+        return self.video_token_file or self.data_dir / "secrets" / "anemica-token"
 
     @property
     def anemica_ready(self) -> bool:

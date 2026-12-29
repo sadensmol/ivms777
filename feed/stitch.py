@@ -41,7 +41,7 @@ class PlacedClip:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StitchJob:
     clips: Sequence[PlacedClip]
-    narration: Path
+    narration: Path | None   # None: a silent sound track (a story video, §11.2)
     music: Path | None
     # Where the voice speaks, `(start, end)` in seconds — the music is lowered there.
     voice_spans: Sequence[tuple[float, float]]

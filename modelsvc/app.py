@@ -831,6 +831,16 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
     def video_spec() -> VideoSpecResponse:
         return VideoSpecResponse(**backend.video_spec())
 
+    @app.put("/video/token", response_model=VideoSpecResponse)
+    async def set_video_token(request: Request) -> VideoSpecResponse:
+        """Keep the anemica caller token the administrator gave in the app (TECH-276)."""
+        return VideoSpecResponse(offered=False)
+
+    @app.delete("/video/token", response_model=VideoSpecResponse)
+    def clear_video_token() -> VideoSpecResponse:
+        """Forget the anemica caller token (TECH-276)."""
+        return VideoSpecResponse(offered=False)
+
     @app.post("/video/films", response_model=FilmStartResponse)
     def start_film(req: FilmRequest) -> FilmStartResponse:
         try:

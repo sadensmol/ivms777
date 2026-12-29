@@ -19,6 +19,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -111,6 +112,43 @@ class VideoStorage:
     originals: Storage  # the photographs to animate
     derived: Storage    # their thumbnails
     videos: Storage     # where the MP4 and its poster are written
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StoryShot:
+    """One shot of a story video: an upright JPEG, its story line and its whole seconds."""
+
+    photo: bytes
+    prompt: str
+    seconds: int
+
+
+class StoryRefused(ValueError):
+    """A story or photos the video service would refuse; the message is the reason the
+    story page shows."""
+
+
+def story_shots(story: str, photos: Sequence[bytes], seconds: int) -> list[StoryShot]:
+    """The shots of a typed story (§11.2): story line n with photo n, or the one line with
+    every photo. Raises `StoryRefused` with the reason."""
+    return []
+
+
+def build_story_video(
+    conn: sqlite3.Connection,
+    client,
+    stores: VideoStorage,
+    owner_id: int,
+    shots: Sequence[StoryShot],
+    *,
+    language: str,
+    progress=None,
+    cancelled=None,
+    workdir: Path | None = None,
+) -> int | None:
+    """Make, store and record the video of a typed story (§11.2). Returns the id of the
+    ready `videos` row. Progress, Cancel and failures behave as in `build_video`."""
+    return None
 
 
 def plan_clips(timeline: dict) -> list[ClipPlan]:

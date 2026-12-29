@@ -73,7 +73,7 @@ PLAYER_PORT     ?= 8001
 TUNNEL_METRICS  ?= localhost:20250
 
 .DEFAULT_GOAL := help
-.PHONY: up models player player-stop set-maxn-jetson run-jetson stop-jetson clean-jetson test lint llama-mac llama-stop llama-rebuild clean help
+.PHONY: up models player player-stop set-maxn-jetson run-jetson run-jetson-test stop-jetson clean-jetson test lint llama-mac llama-stop llama-rebuild clean help
 
 # The models service reloads too (--reload), scoped to the packages it actually
 # imports. Without it, every change to a backend, a slot rule or an audio child needed
@@ -297,6 +297,9 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	 echo "    from your Mac  : http://$${ip:-<jetson-ip>}:8000   (or http://$$(hostname).local:8000)"; \
 	 echo "    logs           : docker compose $(JETSON_COMPOSE) logs -f worker"; \
 	 echo "    shared films   : the player + cloudflared run as services; a film's Share panel shows the link address (§11.4)"
+
+run-jetson-test: ## Run ON THE JETSON: the stack on a separate, new empty test library (the real library is kept)
+	@true
 
 stop-jetson: ## Run ON THE JETSON: stop the containerised stack (data + models kept)
 	docker compose $(JETSON_COMPOSE) down

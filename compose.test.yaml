@@ -1,0 +1,3 @@
+# Test mode (`make run-jetson-test`, design §3.1, TECH-276): the Jetson stack on a separate
+# test library.
+services: {}

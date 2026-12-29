@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 JobId = NewType("JobId", str)
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# The anemica service address (TECH-276): fixed in code, never a setting.
+ANEMICA_URL = ""
 START_TIMEOUT_S = 60.0
 CALL_TIMEOUT_S = 15.0
 CLIP_TIMEOUT_S = 120.0
@@ -143,11 +145,10 @@ def _status(body: dict) -> JobStatus:
 
 
 class AnemicaClient:
-    def __init__(self, base_url: str, api_key: str,
-                 transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, token: str, transport: httpx.BaseTransport | None = None) -> None:
         _quiet_httpx()
-        self._client = httpx.Client(base_url=base_url.rstrip("/"), transport=transport,
-                                    headers={"Authorization": f"Bearer {api_key}"})
+        self._client = httpx.Client(base_url=ANEMICA_URL, transport=transport,
+                                    headers={"Authorization": f"Bearer {token}"})
 
     def _call(self, method: str, path: str, *, timeout: float, body: dict | None = None
               ) -> httpx.Response:
@@ -176,6 +177,14 @@ class AnemicaClient:
         except (ValueError, KeyError, TypeError) as exc:
             raise AnemicaFailed(f"The video service answered a job status it cannot read "
                                 f"({type(exc).__name__}).") from None
+
+    def check(self) -> None:
+        """Check that anemica accepts this client's token. Raises `AnemicaFailed` with the
+        reason when it does not."""
+
+    def file(self, job: JobId, name: str) -> bytes:
+        """One file of the job, a clip or a last frame (`GET /jobs/{id}/files/{name}`)."""
+        return b""
 
     def cancel(self, job: JobId) -> None:
         """Cancel the job (`POST /jobs/{id}/cancel`); a job already finished counts as

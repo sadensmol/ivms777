@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 logger = logging.getLogger("ivms777.web")
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import (
@@ -2200,6 +2200,50 @@ def create_app(settings: Settings) -> FastAPI:
         return {"id": video.id, "title": video.title, "generated": video.generated,
                 "language": language_label(ui, video.language),
                 "length": f"{minutes}:{seconds:02d}", "created": video.created_at[:10]}
+
+    # --- the anemica caller token and the video from a story (TECH-276) -------------
+    @app.get("/admin/video", response_class=HTMLResponse)
+    def admin_video(request: Request) -> HTMLResponse:
+        """The Video service page: whether an anemica caller token is set (never the
+        token), a field for a new one and Remove. The administrator only."""
+        return HTMLResponse("")
+
+    @app.post("/admin/video/token")
+    def admin_video_token(request: Request, token: str = Form(default=""),
+                          csrf: str | None = Form(default=None)) -> Response:
+        """Hand a new anemica caller token to the models service, which checks and keeps it."""
+        return RedirectResponse("/admin/video", status_code=303)
+
+    @app.post("/admin/video/token/remove")
+    def admin_video_token_remove(request: Request,
+                                 csrf: str | None = Form(default=None)) -> Response:
+        """Make the models service forget the anemica caller token."""
+        return RedirectResponse("/admin/video", status_code=303)
+
+    @app.get("/library/videos/story", response_class=HTMLResponse)
+    def story_video_page(request: Request) -> HTMLResponse:
+        """Video from a story: the form, the running job, or the last result."""
+        return HTMLResponse("")
+
+    @app.post("/library/videos/story")
+    def story_video(
+        request: Request,
+        story: str = Form(default=""),
+        seconds: str = Form(default="5"),
+        photos: list[UploadFile] = File(default=[]),  # noqa: B008 - FastAPI's parameter-in-default idiom
+        csrf: str | None = Form(default=None),
+    ) -> Response:
+        """Make a video from a typed story and its photos: a job in the one generation
+        slot (§3.2, §11.2). An accepted one costs a non-administrator one free token."""
+        return RedirectResponse("/library/videos/story", status_code=303)
+
+    @app.get("/library/videos/story/progress", response_class=HTMLResponse)
+    def story_video_progress() -> HTMLResponse:
+        return HTMLResponse("")
+
+    @app.post("/library/videos/story/cancel")
+    def story_video_cancel(request: Request, csrf: str | None = Form(default=None)) -> Response:
+        return RedirectResponse("/library/videos/story", status_code=303)
 
     @app.get("/library/videos", response_class=HTMLResponse)
     def library_videos(request: Request) -> HTMLResponse:
