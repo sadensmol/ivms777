@@ -34,7 +34,7 @@ serves links while the main app, the worker and the models service are all down.
 - Make video is the ONLY feature whose photographs leave the box: they go to anemica, our own service (a rented Vast.ai GPU and R2, deleted after 7 days). Every other inference stays on hardware you control (design §1, §11.2).
 - Only the models service talks to anemica; `app` and `worker` reach it through the models service, like every model.
 - The anemica address, its caller token and the R2 read token are secrets held only by the models service: never in the repo, the database, a log, a page, an API reply or a stored error. The address and token come from Settings, else from the models service environment; the R2 token only from that environment (TECH-216).
-- The administrator alone sets or clears the anemica address and token in Settings. `app` writes them to one private file of the data folder that only the models service reads; Settings shows only their source and the token's last 4 characters (TECH-216).
+- The administrator alone sets or clears the anemica address and token in Settings. `app` writes them to one private file of the data folder, and only the models service code reads the pair file; Settings shows only their source and the token's last 4 characters (TECH-216).
 - The anemica address and token are one pair: a Settings pair overrides the environment pair as a whole, and a token is never sent to an address from the other source (TECH-216).
 - The anemica address and token cannot change while a video runs or waits, so every video job can still be cancelled (TECH-216).
 - A film job on a rented GPU costs money: every way out of a video job (Cancel, failure, an app restart) cancels the anemica job.

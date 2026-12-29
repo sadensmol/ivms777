@@ -38,11 +38,13 @@ def _is_https_address(url: str) -> bool:
 
 def parse_pair(url: str, token: str) -> SettingsPair | PairRefusal:
     """The pair as typed, or what is wrong with it: the address must be an absolute
-    `https://` URL with a host, the token non-empty with no space inside."""
+    `https://` URL with a host, the token non-empty printable ASCII with no space, the
+    only characters an HTTP header carries."""
     url, token = url.strip(), token.strip()
     if not _is_https_address(url):
         return PairRefusal.ADDRESS
-    if not token or len(token) > MAX_TOKEN_LENGTH or any(char.isspace() for char in token):
+    if (not token or len(token) > MAX_TOKEN_LENGTH or not token.isascii()
+            or not token.isprintable() or " " in token):
         return PairRefusal.TOKEN
     return SettingsPair(url=url, token=token)
 

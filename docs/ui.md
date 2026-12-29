@@ -112,9 +112,12 @@ and Esc/backdrop/× just closes it.
   — with the token's last 4 characters, a note when the clip store is not set up, an
   **Address** and a **Caller token** field (always empty: a saved value is never shown
   back), **Save** (`POST /settings/video`) and **Clear** (`POST /settings/video/clear`).
-  Save refuses a non-`https://` address or a token that is empty or holds a space
-  (400, with the reason). While a video is made or waits, both answer 409 with a link to
-  that film's page. Another account gets 403. A change is live at the next video call.
+  Save refuses a non-`https://` address or a token that is empty, holds a space or
+  holds a character outside printable ASCII (400, with the reason). While a video is
+  made or waits, both answer 409 with a link to that film's page. While a cancelled
+  video still stops its job, while an app start cancels interrupted videos, or for
+  another account's video, the 409 has no film link. Another account gets 403. A change
+  is live at the next video call.
 - **One section per slot** (design §4.1) — Image embeddings, Caption text
   embeddings, Captions, Planner & chat — each naming what the slot does in one line
   and listing its catalog entries as radios, with the **currently active one

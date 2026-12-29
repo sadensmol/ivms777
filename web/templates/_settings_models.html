@@ -27,7 +27,7 @@
       {% if video.refused == "address" %}
         <p class="settings-error">{{ t("Not saved: the address must be an https:// URL with a host.") }}</p>
       {% elif video.refused == "token" %}
-        <p class="settings-error">{{ t("Not saved: the caller token must not be empty or hold a space.") }}</p>
+        <p class="settings-error">{{ t("Not saved: the caller token must not be empty and may hold only printable ASCII characters with no space.") }}</p>
       {% elif video.being_made %}
         <p class="settings-error">{{ t("A video is being made. Cancel it on its film page, or wait until it ends.") }}
           {% if video.being_made.key %}<a href="/feed/{{ video.being_made.key }}?lang={{ video.being_made.language }}">{{ t("Open the film") }}</a>{% endif %}</p>

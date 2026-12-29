@@ -185,6 +185,9 @@ class AnemicaClient:
             raise _refusal(response)
         logger.info("video service job %s cancelled", job)
 
+    def close(self) -> None:
+        self._client.close()
+
 
 class R2Reader:
     def __init__(self, endpoint: str, bucket: str, access_key_id: str,

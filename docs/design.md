@@ -5118,9 +5118,12 @@ that the seven top-level links swap without re-rendering the nav. The routes:
   §5.1). Any other account sees no section and gets **403**; a cross-site post or one
   without the session marker is **403**. Save refuses, with the reason and nothing
   stored, an address that is not an absolute `https://` URL with a host, or a token that
-  is empty or holds a space. Both refuse with **409** while a video is made or waits in
-  line, with a link to that film's page, where Cancel is: a job must be cancelled with
-  the token that started it (§11.2). It is an **overlay, not a layer** — it
+  is empty, holds a space or holds a character outside printable ASCII. Both refuse with
+  **409** while a video is made or waits in line, with a link to that film's page, where
+  Cancel is: a job must be cancelled with the token that started it (§11.2). They also
+  refuse with **409**, with no film link, while a cancelled video still stops its
+  anemica job, while an app start still cancels the jobs of interrupted videos, and for
+  a video of another account. It is an **overlay, not a layer** — it
   pushes no history entry and changes no URL, so §13.1's `[grid, leaf]` invariant is
   untouched, and Esc/close simply closes it.
 

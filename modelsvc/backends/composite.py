@@ -256,7 +256,10 @@ class CompositeBackend:
             return None
         with self._anemica_lock:
             if self._anemica is None or self._anemica_of != (pair.url, pair.token):
+                replaced = self._anemica
                 self._anemica = AnemicaClient(pair.url, pair.token)
+                if replaced is not None:
+                    replaced.close()
                 self._anemica_of = (pair.url, pair.token)
                 log.info("video service client built from the %s pair", pair.source)
             return self._anemica

@@ -521,6 +521,18 @@ def test_a_bad_address_or_token_is_refused_with_the_reason_and_the_pair_in_use_s
     assert _saved_pair(settings) == PAIR
 
 
+@pytest.mark.parametrize("token", [
+    pytest.param("ak_live_tökén_7Qf2", id="non-ascii"),
+    pytest.param("ak_live_\x7f_7Qf2", id="control-character"),
+])
+def test_a_token_an_http_header_cannot_carry_is_refused(pair_client, settings, token):
+    # A non-ASCII token was saved, then every video call of the models service was a 500.
+    refused = pair_client.post(SAVE_PAIR, data={"url": PAIR_URL, "token": token})
+
+    assert refused.status_code == 400, refused.status_code
+    assert _saved_pair(settings) is None
+
+
 def test_an_https_address_with_a_port_and_a_path_is_saved(pair_client, settings):
     pair = {"url": f"{PAIR_URL}:8443/v1", "token": CALLER_TOKEN}
 

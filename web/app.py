@@ -406,14 +406,15 @@ def _video_missing(ctx: AppContext) -> str | None:
     return spec.missing if spec.missing in _MISSING_VIDEO_PART else "service"
 
 
-def _cancel_interrupted_videos(ctx: AppContext) -> None:
+def _cancel_interrupted_videos(ctx: AppContext) -> threading.Thread | None:
     """Cancel the film job of every video attempt an app restart left `running` (§11.2):
     a rented GPU must not run on for a job nobody polls. The attempts stay `running`, so
     the film page says they were interrupted. The calls run on a daemon thread, so a
-    models service that is down never holds up the start."""
+    models service that is down never holds up the start; Settings keeps the pair while
+    the returned thread runs."""
     jobs = running_jobs(ctx.conn)
     if not jobs:
-        return
+        return None
 
     def cancel() -> None:
         client = ctx.settings.build_models_client()
@@ -425,13 +426,15 @@ def _cancel_interrupted_videos(ctx: AppContext) -> None:
                 logger.warning("film job %s of an interrupted video could not be cancelled: %s",
                                job, type(exc).__name__)
 
-    threading.Thread(target=cancel, name="cancel-interrupted-videos", daemon=True).start()
+    thread = threading.Thread(target=cancel, name="cancel-interrupted-videos", daemon=True)
+    thread.start()
+    return thread
 
 
 def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="ivms777")
     app.state.context = build_context(settings)
-    _cancel_interrupted_videos(app.state.context)
+    app.state.interrupted_videos_cancel = _cancel_interrupted_videos(app.state.context)
     templates = Jinja2Templates(directory=str(TEMPLATE_DIR),
                                 context_processors=[template_context])
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -979,19 +982,28 @@ def create_app(settings: Settings) -> FastAPI:
 
     def _video_being_made() -> dict | None:
         """The video job that runs or waits in line, if any, as `{key, language}`; `key`
-        is None for a cancelled video still stopping its anemica job (call under
-        `jobs_lock`)."""
+        is None when the film page is not the current account's: another account's
+        video, a cancelled video still stopping its anemica job, or the start-up cancel of
+        interrupted videos (call under `jobs_lock`)."""
         state = app.state
+        account = current_owner()
+
+        def film(owner_id: int, key: str, language: str) -> dict:
+            if owner_id != account:
+                return {"key": None, "language": None}
+            return {"key": key, "language": language}
+
         if state.feed_building is not None and state.feed_kind == "video":
-            key, language = state.feed_building
-            return {"key": key, "language": language}
+            return film(state.feed_owner, *state.feed_building)
         if state.feed_queued is not None and state.feed_queued_kind == "video":
-            key, language = state.feed_queued
-            return {"key": key, "language": language}
+            return film(state.feed_queued_owner, *state.feed_queued)
         for owner_id, key, language in state.feed_waiting:
             if state.feed_waiting_kinds.get(owner_id, "film") == "video":
-                return {"key": key, "language": language}
+                return film(owner_id, key, language)
         if state.feed_slot_busy and state.feed_kind == "video":
+            return {"key": None, "language": None}
+        cancel = state.interrupted_videos_cancel
+        if cancel is not None and cancel.is_alive():
             return {"key": None, "language": None}
         return None
 

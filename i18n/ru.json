@@ -1147,7 +1147,7 @@
  "Make video needs the clip store settings in the models service environment.": "Для видео нужны настройки хранилища клипов в окружении сервиса моделей.",
  "Video service (anemica)": "Сервис видео (anemica)",
  "Not saved: the address must be an https:// URL with a host.": "Не сохранено: адрес должен быть https://-адресом с именем хоста.",
- "Not saved: the caller token must not be empty or hold a space.": "Не сохранено: токен доступа не должен быть пустым или содержать пробел.",
+ "Not saved: the caller token must not be empty and may hold only printable ASCII characters with no space.": "Не сохранено: токен доступа не должен быть пустым и может содержать только печатные символы ASCII без пробелов.",
  "A video is being made. Cancel it on its film page, or wait until it ends.": "Сейчас делается видео. Отмените его на странице фильма или дождитесь конца.",
  "Open the film": "Открыть фильм",
  "Saved. The next video uses this address and caller token.": "Сохранено. Следующее видео будет сделано с этим адресом и токеном доступа.",
