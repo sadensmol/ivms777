@@ -31,7 +31,17 @@ from feed.director import Edit, Move, Shot
 from feed.motion import ShotFacts, motion_prompts, template_prompt
 from feed.stitch import PlacedClip, StitchFailed, StitchJob, stitch
 from feed.store import Presentation, save_presentation
-from feed.video import VideoFailed, VideoStorage, build_video, plan_clips
+from feed.video import (
+    IMAGE_EDGE,
+    StoryRefused,
+    StoryShot,
+    VideoFailed,
+    VideoStorage,
+    build_story_video,
+    build_video,
+    plan_clips,
+    story_shots,
+)
 from feed.video_store import (
     FinishedVideo,
     fail_video,
@@ -63,6 +73,7 @@ MUSIC_RATE = 44100
 JOB = "4f1d2c8e-6a3b-4c51-9d0e-2b7f8a9c1e55"
 VIDEO_MODEL = "anemica-wan2.2-i2v"
 OFFERED = VideoSpec(offered=True, model=VIDEO_MODEL, reason=None)
+NO_TOKEN = VideoSpec(offered=False, model=None, reason="no anemica token is set on this device")
 DEFAULT_SECONDS_SENT = [3, 5, 2]
 MAX_EDGE = 832
 MAX_BODY_BYTES = 24 * 1024 * 1024
@@ -290,7 +301,9 @@ class FakeVideoModels:
     `statuses` answer the polls in order and the last one repeats; an exception among
     them is raised. With none, the job is finished at the first poll. `hold_first` keeps
     the first clip call or the first poll open until `release` is set, `hold_poll` the
-    poll of that index. `missing_shots` answer 404 for those clips."""
+    poll of that index. `missing_shots` answer 404 for those clips. `set_video_token`
+    records the token and offers video (or raises `token_error`); `clear_video_token`
+    turns video off."""
 
     def __init__(self, *, clip_error: Exception | None = None, broken_clips: bool = False,
                  hold_first: bool = False, planner_answer: str = "not json",
@@ -298,7 +311,8 @@ class FakeVideoModels:
                  statuses: Sequence[FilmStatus | Exception] = (),
                  start_error: Exception | None = None, hold_poll: int | None = None,
                  missing_shots: frozenset[int] = frozenset(),
-                 on_poll: Callable[[], None] | None = None) -> None:
+                 on_poll: Callable[[], None] | None = None,
+                 token_error: Exception | None = None) -> None:
         self.clips: list[ClipCall] = []
         self.pictures: list[bytes] = []
         self.films: list[tuple[FilmShot, ...]] = []
@@ -306,6 +320,8 @@ class FakeVideoModels:
         self.fetched: list[tuple[str, int]] = []
         self.cancelled: list[str] = []
         self.planner_calls: list[list[dict]] = []
+        self.tokens: list[str] = []
+        self.token_clears = 0
         self.entered = threading.Event()
         self.release = threading.Event()
         self._clip_error = clip_error
@@ -318,6 +334,7 @@ class FakeVideoModels:
         self._hold_poll = 0 if hold_first and hold_poll is None else hold_poll
         self._missing_shots = missing_shots
         self._on_poll = on_poll
+        self._token_error = token_error
         self._lock = threading.Lock()
 
     def text_complete(self, model, messages, *, json_schema=None, **kw) -> str:
@@ -326,6 +343,20 @@ class FakeVideoModels:
         return self._planner_answer
 
     def video_spec(self, *, timeout: float = 3.0) -> VideoSpec:
+        return self._spec
+
+    def set_video_token(self, token: str, *, timeout: float = 30.0) -> VideoSpec:
+        with self._lock:
+            self.tokens.append(token)
+        if self._token_error is not None:
+            raise self._token_error
+        self._spec = OFFERED
+        return self._spec
+
+    def clear_video_token(self, *, timeout: float = 30.0) -> VideoSpec:
+        with self._lock:
+            self.token_clears += 1
+        self._spec = NO_TOKEN
         return self._spec
 
     def start_film(self, shots: list[FilmShot], *, timeout: float = 120.0) -> str:
@@ -1121,3 +1152,108 @@ def test_obsolete_file_cleanup_failure_keeps_the_committed_replacement_ready(
     assert current.poster_key and stores.videos.read(current.poster_key)[:2] == b"\xff\xd8"
     assert all(not stores.videos.exists(key) for key in obsolete - set(refused))
     assert refused[0] in caplog.text
+
+
+# --- TECH-276 AC11, AC12: a typed story and its photos become the shots of one film job --
+
+STORY = "The girl waves at the sea\nThe dog runs to the waves"
+STORY_LINES = ["The girl waves at the sea", "The dog runs to the waves"]
+LONGEST_LINE = "a" * 2000
+
+
+def _story_outcome(story: str, photos: Sequence[bytes], seconds: int) -> object:
+    try:
+        return story_shots(story, photos, seconds)
+    except StoryRefused as error:
+        return error
+
+
+def test_story_line_n_is_the_prompt_of_photo_n_sent_as_an_upright_jpeg():
+    shots = _story_outcome(STORY, [_jpeg(RED), _png(BLUE)], 5)
+
+    assert isinstance(shots, list), shots
+    assert [(shot.prompt, shot.seconds) for shot in shots] == [(line, 5) for line in STORY_LINES]
+    assert [close_color(mean_color(shot.photo), color)
+            for shot, color in zip(shots, (RED, BLUE), strict=True)] == [True, True]
+    for shot in shots:
+        with Image.open(io.BytesIO(shot.photo)) as picture:
+            assert picture.format == "JPEG"
+
+
+@pytest.mark.parametrize(("story", "photos", "seconds", "prompts"), [
+    pytest.param("Waves at the sea", 3, 5, ["Waves at the sea"] * 3, id="one-line-for-every-photo"),
+    pytest.param("  first  \n\n   \n second \n", 2, 5, ["first", "second"],
+                 id="blank-lines-and-spaces-dropped"),
+    pytest.param("Waves", 40, 30, ["Waves"] * 40, id="40-photos-30-seconds"),
+    pytest.param(LONGEST_LINE, 1, 1, [LONGEST_LINE], id="2000-characters-1-second"),
+])
+def test_a_story_at_its_limits_becomes_one_shot_per_photo(story, photos, seconds, prompts):
+    shots = _story_outcome(story, [_jpeg(GREEN)] * photos, seconds)
+
+    assert isinstance(shots, list), shots
+    assert [shot.prompt for shot in shots] == prompts
+    assert {shot.seconds for shot in shots} == {seconds}
+
+
+def test_a_large_story_photo_goes_out_within_the_video_frame():
+    shots = _story_outcome("Waves", [_jpeg(BLUE, (2400, 1800))], 5)
+
+    assert isinstance(shots, list) and len(shots) == 1, shots
+    assert _long_edge(shots[0].photo) <= IMAGE_EDGE
+
+
+@pytest.mark.parametrize(("story", "photos", "seconds"), [
+    pytest.param("", 1, 5, id="empty-story"),
+    pytest.param(" \n \n", 1, 5, id="blank-story"),
+    pytest.param("a" * 2001, 1, 5, id="2001-character-line"),
+    pytest.param(STORY, 3, 5, id="two-lines-three-photos"),
+    pytest.param("Waves", 0, 5, id="no-photo"),
+    pytest.param("Waves", 41, 5, id="41-photos"),
+    pytest.param("Waves", 1, 0, id="0-seconds"),
+    pytest.param("Waves", 1, 31, id="31-seconds"),
+])
+def test_a_story_anemica_would_refuse_is_refused_with_a_reason(story, photos, seconds):
+    refused = _story_outcome(story, [_jpeg(GREEN)] * photos, seconds)
+
+    assert isinstance(refused, StoryRefused), refused
+    assert str(refused).strip()
+
+
+def test_an_unreadable_story_photo_is_refused_by_its_position():
+    refused = _story_outcome(STORY, [_jpeg(RED), b"this is not a photo"], 5)
+
+    assert isinstance(refused, StoryRefused), refused
+    assert "photo 2" in str(refused).lower(), refused
+
+
+# --- TECH-276 AC14: the story video is the clips back to back with a silent track --------
+
+
+def test_a_story_video_joins_its_clips_in_story_order_with_a_silent_track(
+        conn, stores, tmp_path):
+    models = FakeVideoModels()
+    shots = [StoryShot(photo=_jpeg(RED), prompt=STORY_LINES[0], seconds=1),
+             StoryShot(photo=_jpeg(BLUE), prompt=STORY_LINES[1], seconds=1)]
+
+    video_id = _outcome(lambda: build_story_video(conn, models, stores, OWNER, shots,
+                                                  language=LANGUAGE, workdir=tmp_path / "work"))
+
+    assert isinstance(video_id, int), video_id
+    (sent,) = models.films
+    assert [(shot.prompt, shot.seconds) for shot in sent] == [(line, 1) for line in STORY_LINES]
+    video = read_video(conn, OWNER, video_id)
+    assert video is not None
+    assert (video.status, video.group_id, video.title) == ("ready", None, STORY_LINES[0])
+    assert video.decisions.get("job") == JOB
+    assert video.decisions.get("story") == STORY_LINES
+    assert abs(video.seconds - 2.0) <= 0.5, video.seconds
+    path = tmp_path / "story.mp4"
+    path.write_bytes(stores.videos.read(video.storage_key))
+    frames = _frames(path)
+    assert _is(_color_at(frames, 0.5), RED), _color_at(frames, 0.5)
+    assert _is(_color_at(frames, 1.5), BLUE), _color_at(frames, 1.5)
+    probe = _probe(path)
+    assert re.search(r"Audio: aac\b", probe), probe
+    sound = _audio(path)
+    assert sound.size > 0
+    assert float(np.max(np.abs(sound))) < 1e-3

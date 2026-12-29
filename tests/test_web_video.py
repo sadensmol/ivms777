@@ -2,12 +2,16 @@
 §13, §13.1, §13.2). The models client is `FakeVideoModels` (tests/test_video.py), a fake at
 the real `ModelsClient` contract, so the film job, the stitch and the store all run for real."""
 
+import io
+import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from accounts.store import csrf_token, tokens_left
 from albums.memory_store import Memory, replace_memories
@@ -21,6 +25,7 @@ from tests.pages import Page, has_cyrillic, main, store_language, visible_text
 from tests.sessions import sign_up
 from tests.test_video import (
     JOB,
+    NO_TOKEN,
     FakeVideoModels,
     close_color,
     insert_attempt,
@@ -650,3 +655,350 @@ def test_a_video_is_in_the_generated_videos_grid_and_not_in_the_photo_grid(
     assert photo_grid.status_code == 200
     assert not any(f"/video/{video_id}" in target for target in Page(photo_grid.text).targets())
     assert "Only in the video grid" not in visible_text(photo_grid.text)
+
+
+# --- TECH-276 AC2-AC8: the administrator gives the anemica caller token in the app -------
+
+ADMIN_VIDEO = "/admin/video"
+SAVE_TOKEN = "/admin/video/token"
+REMOVE_TOKEN = "/admin/video/token/remove"
+TOKEN = "anm-qa-caller-web-0c3a4f6e8a1d5e4f3c2b1a097b2e7d41"
+TOKEN_SET_LINE = "a token is set"
+REFUSED_REASON = "The video service refused this token (401)."
+BUSY_LINE = "a video is being made on this device"
+
+
+def _refused(status: int, detail: str) -> httpx.HTTPStatusError:
+    request = httpx.Request("PUT", "http://models.invalid:9000/video/token")
+    response = httpx.Response(status, json={"detail": detail}, request=request)
+    return httpx.HTTPStatusError(detail, request=request, response=response)
+
+
+def test_the_administrator_saves_the_token_and_make_video_is_offered_at_once(
+        settings, monkeypatch):
+    unset = FakeVideoModels(spec=NO_TOKEN)
+    app = _app(settings, monkeypatch, unset)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        before = browser.get(FILM_PAGE).text
+        saved = browser.post(SAVE_TOKEN, data={"token": TOKEN}, follow_redirects=False)
+        page = browser.get(ADMIN_VIDEO).text
+        film = browser.get(FILM_PAGE).text
+
+    assert MAKE_VIDEO not in Page(before).targets()
+    assert saved.status_code == 303, saved.text
+    assert unset.tokens == [TOKEN]
+    assert TOKEN_SET_LINE in _text(page).lower(), _text(page)
+    assert TOKEN not in page
+    assert MAKE_VIDEO in Page(film).targets()
+
+
+def test_a_token_the_video_service_refuses_shows_the_reason_and_offers_no_video(
+        settings, monkeypatch):
+    refusing = FakeVideoModels(spec=NO_TOKEN, token_error=_refused(502, REFUSED_REASON))
+    app = _app(settings, monkeypatch, refusing)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        answer = browser.post(SAVE_TOKEN, data={"token": TOKEN})
+        film = browser.get(FILM_PAGE).text
+
+    assert refusing.tokens == [TOKEN]
+    assert REFUSED_REASON in _text(answer.text), _text(answer.text)
+    assert TOKEN not in answer.text
+    assert MAKE_VIDEO not in Page(film).targets()
+
+
+@pytest.fixture
+def admin_app(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+                        models_base_url="http://models.invalid:9000", require_login=True)
+    fake = FakeVideoModels(spec=NO_TOKEN)
+    return _app(settings, monkeypatch, fake), fake
+
+
+def test_the_administrator_opens_the_video_service_page_and_saves_the_token(admin_app):
+    app, fake = admin_app
+    admin = _signed_up(app, "video_admin")
+
+    page = admin.get(ADMIN_VIDEO)
+    saved = admin.post(SAVE_TOKEN, data={"token": TOKEN})
+
+    assert page.status_code == 200, page.status_code
+    assert saved.status_code == 303, saved.text
+    assert fake.tokens == [TOKEN]
+
+
+@pytest.mark.parametrize("attempt", [
+    pytest.param(lambda admin, ben: ben.get(ADMIN_VIDEO), id="other-account-opens-the-page"),
+    pytest.param(lambda admin, ben: ben.post(SAVE_TOKEN, data={"token": TOKEN}),
+                 id="other-account-saves"),
+    pytest.param(lambda admin, ben: ben.post(REMOVE_TOKEN), id="other-account-removes"),
+    pytest.param(lambda admin, ben: admin.post(SAVE_TOKEN, data={"token": TOKEN},
+                                               headers={"sec-fetch-site": "cross-site"}),
+                 id="cross-site-save"),
+    pytest.param(lambda admin, ben: admin.post(SAVE_TOKEN, data={"token": TOKEN},
+                                               headers={CSRF_HEADER: ""}),
+                 id="save-without-the-same-origin-marker"),
+])
+def test_only_the_administrator_on_its_own_site_reaches_the_token(admin_app, attempt):
+    app, fake = admin_app
+    admin, ben = _signed_up(app, "video_admin"), _signed_up(app, "video_ben")
+
+    refused = attempt(admin, ben)
+
+    assert refused.status_code == 403, refused.status_code
+    assert fake.tokens == []
+    assert fake.token_clears == 0
+
+
+@pytest.mark.parametrize("error", [
+    pytest.param(None, id="accepted"),
+    pytest.param(_refused(502, REFUSED_REASON), id="refused"),
+])
+def test_the_token_is_in_no_page_log_line_or_database_row_of_the_app(
+        settings, monkeypatch, caplog, error):
+    caplog.set_level(logging.DEBUG)
+    fake = FakeVideoModels(spec=NO_TOKEN, token_error=error)
+    app = _app(settings, monkeypatch, fake)
+    with TestClient(app) as browser:
+        saved = browser.post(SAVE_TOKEN, data={"token": TOKEN})
+        page = browser.get(ADMIN_VIDEO)
+
+    dump = "\n".join(app.state.context.conn.iterdump())
+    assert fake.tokens == [TOKEN]
+    assert TOKEN not in saved.text
+    assert TOKEN not in page.text
+    assert TOKEN not in caplog.text
+    assert TOKEN not in dump
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda browser: browser.post(SAVE_TOKEN, data={"token": TOKEN},
+                                              follow_redirects=False), id="save"),
+    pytest.param(lambda browser: browser.post(REMOVE_TOKEN, follow_redirects=False),
+                 id="remove"),
+])
+def test_a_token_change_while_a_video_job_runs_is_refused_and_changes_nothing(
+        settings, monkeypatch, change):
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            assert held.entered.wait(EVENT_WAIT_S), "the video job never polled"
+            refused = change(browser)
+        finally:
+            browser.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"}, follow_redirects=False)
+            _settle(app, held)
+
+    assert refused.status_code == 409, refused.status_code
+    assert BUSY_LINE in _text(refused.text).lower(), _text(refused.text)
+    assert held.tokens == []
+    assert held.token_clears == 0
+
+
+def test_removing_the_token_turns_make_video_off_on_the_film_and_story_pages(
+        settings, monkeypatch):
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        before = browser.get(FILM_PAGE).text
+        removed = browser.post(REMOVE_TOKEN, follow_redirects=False)
+        film = browser.get(FILM_PAGE).text
+        story = browser.get(STORY_PAGE).text
+
+    assert MAKE_VIDEO in Page(before).targets()
+    assert removed.status_code == 303, removed.text
+    assert fake.token_clears == 1, fake.token_clears
+    assert NOT_SET_UP_LINE in _text(film).lower(), _text(film)
+    assert MAKE_VIDEO not in Page(film).targets()
+    assert "no video service" in _text(story).lower(), _text(story)
+
+
+# --- TECH-276 AC11-AC16: Video from a story --------------------------------------------
+
+STORY_PAGE = "/library/videos/story"
+STORY_PROGRESS = f"{STORY_PAGE}/progress"
+STORY_CANCEL = f"{STORY_PAGE}/cancel"
+STORY = "The girl waves at the sea\nThe dog runs to the waves"
+STORY_LINES = ["The girl waves at the sea", "The dog runs to the waves"]
+
+
+def _photo(color: tuple[int, int, int]) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (160, 120), color).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _post_story(browser: TestClient, story: str, photos: Sequence[bytes], seconds: int = 1):
+    return browser.post(STORY_PAGE, data={"story": story, "seconds": str(seconds)},
+                        files=[("photos", (f"photo-{n}.jpg", photo, "image/jpeg"))
+                               for n, photo in enumerate(photos, 1)],
+                        follow_redirects=False)
+
+
+def test_a_posted_story_is_one_film_job_with_line_n_for_photo_n(settings, monkeypatch):
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    with TestClient(app) as browser:
+        try:
+            accepted = _post_story(browser, STORY, [_photo(RED), _photo(BLUE)], seconds=2)
+            started = _wait_until(lambda: bool(fake.films), timeout=EVENT_WAIT_S)
+        finally:
+            _settle(app, fake)
+
+    assert accepted.status_code == 303, accepted.text
+    assert started, "no film job was started"
+    (sent,) = fake.films
+    assert [(shot.prompt, shot.seconds) for shot in sent] == [(line, 2) for line in STORY_LINES]
+    assert [close_color(mean_color(shot.image), color)
+            for shot, color in zip(sent, (RED, BLUE), strict=True)] == [True, True]
+
+
+@pytest.mark.parametrize(("story", "photos"), [
+    pytest.param(STORY, 3, id="two-lines-three-photos"),
+    pytest.param("", 1, id="empty-story"),
+    pytest.param("Waves", 0, id="no-photo"),
+])
+def test_a_refused_story_is_a_400_spends_no_token_and_sends_nothing(
+        tmp_path, monkeypatch, story, photos):
+    settings, app, fake = _charged_app(tmp_path, monkeypatch, free_tokens=1)
+    _signed_up(app, "video_admin")
+    ben = _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    try:
+        refused = _post_story(ben, story, [_photo(RED)] * photos)
+        time.sleep(SETTLE_S)
+    finally:
+        _settle(app, fake)
+
+    assert refused.status_code == 400, refused.status_code
+    assert _text(refused.text), refused.text
+    assert fake.films == [] and fake.pictures == []
+    assert tokens_left(conn, 2, settings.free_tokens) == 1
+    assert conn.execute("SELECT count(*) FROM videos WHERE owner_id = 2").fetchone()[0] == 0
+
+
+def test_a_story_video_lands_in_generated_videos_to_play_and_download(settings, monkeypatch):
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    conn = app.state.context.conn
+    with TestClient(app) as browser:
+        try:
+            _post_story(browser, STORY, [_photo(RED), _photo(BLUE)], seconds=1)
+            started = _wait_until(lambda: bool(fake.films), timeout=EVENT_WAIT_S)
+            made = started and _wait_until(lambda: bool(_ready_video_ids(conn, 1)))
+            story = browser.get(STORY_PAGE).text
+            grid = browser.get("/library/videos").text
+            ids = _ready_video_ids(conn, 1)
+            download = browser.get(f"/video/{ids[0]}/file?download=1") if ids else None
+        finally:
+            _settle(app, fake)
+
+    assert made, "no ready story video was saved"
+    (video_id,) = ids
+    assert _video_links(grid) == [video_id]
+    assert f"/video/{video_id}/file?download=1" in Page(story).links()
+    assert download is not None and download.status_code == 200
+    assert download.headers.get("content-disposition", "").startswith("attachment")
+    assert download.content[4:8] == b"ftyp"
+
+
+def test_an_accepted_story_video_spends_one_token_of_a_non_administrator(
+        tmp_path, monkeypatch):
+    settings, app, fake = _charged_app(tmp_path, monkeypatch, free_tokens=1)
+    _signed_up(app, "video_admin")
+    ben = _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    try:
+        accepted = _post_story(ben, STORY, [_photo(RED), _photo(BLUE)])
+        started = _wait_until(lambda: bool(fake.films), timeout=EVENT_WAIT_S)
+    finally:
+        _settle(app, fake)
+
+    assert accepted.status_code == 303, accepted.text
+    assert started, "ben's story video never started"
+    assert len(fake.films) == 1
+    assert tokens_left(conn, 2, settings.free_tokens) == 0
+
+
+def test_a_story_video_with_no_token_left_is_a_402_and_sends_nothing(tmp_path, monkeypatch):
+    settings, app, fake = _charged_app(tmp_path, monkeypatch, free_tokens=0)
+    _signed_up(app, "video_admin")
+    ben = _signed_up(app, "video_ben")
+    conn = app.state.context.conn
+    try:
+        refused = _post_story(ben, STORY, [_photo(RED), _photo(BLUE)])
+        time.sleep(SETTLE_S)
+    finally:
+        _settle(app, fake)
+
+    assert refused.status_code == 402, refused.status_code
+    assert NO_TOKENS in _text(refused.text), _text(refused.text)
+    assert fake.films == [] and fake.pictures == []
+    assert conn.execute("SELECT count(*) FROM videos WHERE owner_id = 2").fetchone()[0] == 0
+    assert tokens_left(conn, 2, settings.free_tokens) == 0
+
+
+def test_cancel_of_a_story_job_cancels_the_anemica_job_and_adds_no_video(
+        settings, monkeypatch):
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    conn = app.state.context.conn
+    with TestClient(app) as browser:
+        try:
+            _post_story(browser, STORY, [_photo(RED), _photo(BLUE)])
+            polled = held.entered.wait(EVENT_WAIT_S)
+            progress = browser.get(STORY_PROGRESS).text
+            browser.post(STORY_CANCEL, follow_redirects=False)
+            held.release.set()
+            cancelled = _wait_until(lambda: JOB in held.cancelled, timeout=EVENT_WAIT_S)
+        finally:
+            _settle(app, held)
+
+    assert polled, "the story job never polled"
+    assert STAGE_NAMES.search(visible_text(progress)), progress
+    assert re.search(r"\b\d{1,3}%", visible_text(progress)), progress
+    assert STORY_CANCEL in Page(progress).targets()
+    assert cancelled, held.cancelled
+    assert _ready_video_ids(conn, 1) == []
+
+
+def test_an_app_restart_cancels_the_job_of_a_running_story_video_and_says_interrupted(
+        settings, monkeypatch):
+    first = _app(settings, monkeypatch, FakeVideoModels())
+    insert_attempt(first.state.context.conn, owner_id=1, group_id=None, status="running",
+                   decisions={"job": JOB})
+    after = FakeVideoModels()
+
+    restarted = _app(settings, monkeypatch, after)
+    with TestClient(restarted) as again:
+        cancelled = _wait_until(lambda: JOB in after.cancelled, timeout=EVENT_WAIT_S)
+        story = again.get(STORY_PAGE).text
+
+    assert cancelled, after.cancelled
+    assert "interrupted" in _text(story).lower(), _text(story)
+
+
+def test_a_failed_story_video_shows_the_video_service_reason_and_adds_no_video(
+        settings, monkeypatch):
+    failing = FakeVideoModels(statuses=(job_status("failed", "finished", 0, error=FilmError(
+        code="time_cap_reached", message="QA-STORY-CAP")),))
+    app = _app(settings, monkeypatch, failing)
+    conn = app.state.context.conn
+    with TestClient(app) as browser:
+        try:
+            _post_story(browser, STORY, [_photo(RED), _photo(BLUE)])
+            failed = _wait_until(lambda: conn.execute(
+                "SELECT count(*) FROM videos WHERE status = 'failed'").fetchone()[0] == 1,
+                timeout=EVENT_WAIT_S)
+            page = _text(browser.get(STORY_PAGE).text)
+        finally:
+            _settle(app, failing)
+
+    assert failed, "the story job was not stored as failed"
+    assert "time_cap_reached" in page, page
+    assert "QA-STORY-CAP" in page, page
+    assert _ready_video_ids(conn, 1) == []
