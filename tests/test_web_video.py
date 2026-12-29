@@ -4,7 +4,6 @@ the real `ModelsClient` contract, so the film job, the stitch and the store all 
 
 import json
 import re
-import threading
 import time
 from collections.abc import Callable
 
@@ -430,19 +429,6 @@ def test_settings_refuse_to_change_the_pair_while_a_video_is_made(
     assert _saved_pair(settings) == before
 
 
-def test_settings_save_the_pair_once_the_video_has_ended(client, settings):
-    conn = client.app.state.context.conn
-    client.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
-    ended = _wait_until(lambda: bool(_ready_video_ids(conn, 1))
-                        and not getattr(client.app.state, "feed_slot_busy", False))
-
-    saved = client.post(SAVE_PAIR, data=PAIR)
-
-    assert ended, "the video never ended"
-    assert saved.status_code == 200, saved.status_code
-    assert _saved_pair(settings) == PAIR
-
-
 def test_settings_refuse_to_change_the_pair_while_a_cancelled_video_still_stops_its_job(
         settings, monkeypatch):
     # A new pair would send the cancel of the old anemica job to another caller: its GPU stays rented.
@@ -469,6 +455,8 @@ def test_settings_refuse_to_change_the_pair_while_a_cancelled_video_still_stops_
 ])
 def test_a_film_prepare_lets_settings_change_the_pair_but_a_video_waiting_behind_it_does_not(
         settings, monkeypatch, video_waits, status, saved):
+    import threading
+
     entered, release = threading.Event(), threading.Event()
 
     def held_prepare(*args, **kwargs) -> None:
@@ -494,6 +482,19 @@ def test_a_film_prepare_lets_settings_change_the_pair_but_a_video_waiting_behind
     assert _saved_pair(settings) == saved
     assert (f"/feed/{MEMORY}" in {
         target.partition("?")[0] for target in Page(answer.text).targets()}) == video_waits
+
+
+def test_settings_save_the_pair_once_the_video_has_ended(client, settings):
+    conn = client.app.state.context.conn
+    client.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+    ended = _wait_until(lambda: bool(_ready_video_ids(conn, 1))
+                        and not getattr(client.app.state, "feed_slot_busy", False))
+
+    saved = client.post(SAVE_PAIR, data=PAIR)
+
+    assert ended, "the video never ended"
+    assert saved.status_code == 200, saved.status_code
+    assert _saved_pair(settings) == PAIR
 
 
 # --- TECH-186 AC2: the stages of the film job in Russian -----------------------------
