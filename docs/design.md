@@ -1068,7 +1068,7 @@ flowchart TB
     subgraph gpu["The GPU box · docker compose (jetson/cloud) · host processes (mac)"]
         app["app · FastAPI + Jinja + HTMX<br/>login gate · accounts + sessions (§3.2) · /api/status (version + planned update) · UI · read queries · upload receipt · saved-voice receipt · people pages (/people grid · /people/{id} leaf) · naming face groups · face crops from thumbnails · hearing the words of a take · voice tests · /api/plan (stage-2 plan document)<br/>NO models, NO torch — a thin client of the models service"]
         worker["worker · ingest pipeline (primary writer)<br/>clip preparation: sampled frames + browser copy (bundled ffmpeg, no model) · facets · thumbs · taxonomy · caption · faces + face groups · near-duplicate stacks (§6.3) · memories · feed audio · deletions (folders · saved voices)<br/>NO models, NO torch — a thin client of the models service"]
-        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>the only client of anemica: passes a film's video job through and reads its clips from anemica's R2 bucket (§11.2)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect · /video/spec · /video/films"]
+        models["models · THE ONE INFERENCE GATEWAY (§5.1)<br/>the only process that imports torch/transformers AND the only client of the inference server<br/>hosts the image/text embedder in KILLABLE TorchWorker children (parent imports no torch) on the GPU — mps (mac) / cuda (jetson, cloud), NEVER cpu (§3.1) · memory governor swaps embedder↔LLM under budget (§8.1)<br/>owns the model slots + downloads (§4.1)<br/>trains a saved voice's LoRA adapter in a killable voice_train child (§8.1)<br/>hears the words of a saved voice's takes in a killable asr child (§8.1)<br/>measures speaker embeddings of takes and tests in a killable speaker_embed child (§8.1)<br/>finds faces and their vectors in a killable faces child (§8.1)<br/>the only client of anemica: passes a film's video job through and reads its clips from anemica's R2 bucket (§11.2)<br/>HTTP: /embed/image · /embed/text · /embed/spec · /tag · /caption · /speak · /music · /plan · /chat · /resources · /models/* · /voice/bakes · /voice/transcribe · /voice/embed · /faces/detect · /video/spec · /video/service · /video/films"]
         infer["inference · llama.cpp llama-server (mac/jetson) | vLLM (cloud)<br/>ONE gemma4-E2B GGUF — text (planner/chat) AND vision (caption), on the GPU<br/>reached ONLY by the models service · (host on mac, container on jetson/cloud)"]
         db[("SQLite WAL<br/>sqlite-vec + FTS5 · named volume")]
         store[("Storage<br/>originals (photos and clips) + thumbnails + clip frames and browser copies + feed audio<br/>saved-voice examples + voice models + voice tests (data_dir/voices)<br/>generated videos + their posters (data_dir/videos)")]
@@ -1109,7 +1109,7 @@ flowchart TB
     app -->|"read originals / thumbnails / clip browser copies · write saved-voice examples, their heard words and voice tests · the voice model of a reattached bake · write generated videos (ffmpeg joins the clips, §11.2)"| store
     worker -->|"write originals / thumbnails / clip frames and browser copies · remove deleted saved-voice files"| store
 
-    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed · /video/spec + /video/films for a film's video (HTTP)"| models
+    app -->|"ALL inference: query embed · planner · chat · /speak with saved voices' newest heard takes: films and voice tests · /voice/transcribe after a take is saved · /voice/embed · /video/spec + /video/service + /video/films for a film's video (HTTP)"| models
     app -->|"slot switch + downloads: PUT /models/slots · POST /models/download (§4.1)"| models
     app -->|"start-up reattach only, no new bake: /voice/bakes (find · follow · cancel · store · delete this app's own bake)"| models
     bakecheck -->|"/voice/bakes · /speak · /voice/embed (HTTP)"| models
@@ -1121,9 +1121,11 @@ flowchart TB
     models -->|"Make video: POST /jobs · GET /jobs/{id} · POST /jobs/{id}/cancel, Bearer key (HTTPS)"| anemica["anemica · our own photo-to-video service (§11.2)<br/>Cloudflare Worker + Workflow · one rented Vast.ai GPU per film job · ComfyUI + Wan 2.2"]
     anemica -->|"the film's photographs, one clip + last frame per shot · deleted after 7 days"| r2[("anemica's R2 bucket")]
     models -->|"read each clip: S3 GET, SigV4, read-only token"| r2
+    app -->|"Settings → Video service: write or remove the anemica address + caller token (administrator only)"| videopair[("video-service.json · data folder, mode 0600 (§5.1)<br/>the anemica pair saved in Settings · NOT in the database")]
+    models -->|"read on every video call: the Settings pair, else the environment pair"| videopair
 
     classDef store fill:#eef2ff,stroke:#8899cc,color:#111;
-    class db,store,disk,hf,r2 store;
+    class db,store,disk,hf,r2,videopair store;
 ```
 
 `app` serves the UI, read queries, upload receipt, and the stage-2 plan endpoint.
@@ -1495,14 +1497,21 @@ HTTP.
   service keeps no job state: the job id is anemica's, and `app` owns the job and polls it.
   The calls are plain HTTPS, so they take no governor unit and no scheduler priority.
   - **`GET /video/spec`** → `{offered: true, model: "anemica-wan2.2-i2v"}`, or `{offered:
-    false, reason: "the video service is not set up on this device"}` when one of the
-    anemica secrets is missing. The film page asks it (§13).
+    false, missing, reason}` with the part that is missing: `missing:
+    "address_and_token"` (reason "the anemica address and caller token are not set up")
+    when neither source holds a whole pair, or `missing: "clip_store"` (reason "the clip
+    store is not set up in the models service environment") when an R2 value is missing.
+    The film page asks it and shows its own translated sentence for `missing` (§11.2, §13).
+  - **`GET /video/service`** → `{source: "settings" | "environment" | "none", token_hint,
+    clip_store}`: where the anemica pair in use comes from, the last 4 characters of its
+    token (null with no pair) and whether the R2 values are set. Never the address or the
+    full token. The Settings dialog asks it (§13).
   - **`POST /video/films`** `{shots: [{image (base64 JPEG/PNG), prompt, seconds}]}` →
     `{job}`. It forwards the film to anemica's `POST /jobs` with this device's Bearer key.
     **422** with the reason, and no call to anemica, for what anemica would refuse (the
     `catalog.VIDEO_SERVICE` limits of §4.1: 1-40 shots, whole seconds 1-30, a prompt of
     1-2000 characters, a JPEG or PNG of at most 2 MiB, a request over 24 MiB). **503**
-    "the video service is not set up on this device". **502** when anemica refuses the
+    with the reason of `/video/spec` when a part is missing. **502** when anemica refuses the
     job, fails it or cannot be reached.
   - **`GET /video/films/{job}`** → `{status, stage, percent, error: {code, message} |
     null, shots_ready: [0-based shot index]}`: anemica's job status as it is (`status`
@@ -1519,11 +1528,21 @@ HTTP.
     holds the anemica address, its key, the R2 endpoint or the token: reasons come from
     the HTTP status and anemica's `error.code`/`error.message` only, and the `httpx`
     request log is kept at WARNING.
-  - **The secrets** are the models service's environment only: `IVMS777_ANEMICA_URL`,
-    `IVMS777_ANEMICA_API_KEY`, `IVMS777_ANEMICA_R2_ENDPOINT`,
-    `IVMS777_ANEMICA_R2_ACCESS_KEY_ID`, `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY`, plus
-    `IVMS777_ANEMICA_R2_BUCKET` (default `anemica-films`, not a secret). An empty value
-    counts as unset. They are never in the repo.
+  - **The anemica address and caller token are one pair from one of two sources.** The
+    pair the administrator saved in Settings (§13) wins: `app` writes it to
+    `<data_dir>/video-service.json` (`{url, token}`, mode 0600, replaced atomically,
+    removed by Clear), and the models service reads that file on every video call, so a
+    save or a Clear is live at once with no restart. Without a whole Settings pair, the
+    environment pair `IVMS777_ANEMICA_URL` + `IVMS777_ANEMICA_API_KEY` applies. The pair
+    is taken whole: a token from one source is never sent to an address from the other,
+    and one value alone in a source counts as unset. A file that cannot be read counts as
+    absent (a WARNING names only the error type). The anemica client is rebuilt only when
+    the pair changes.
+  - **The clip store** is the models service's environment only:
+    `IVMS777_ANEMICA_R2_ENDPOINT`, `IVMS777_ANEMICA_R2_ACCESS_KEY_ID`,
+    `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY`, plus `IVMS777_ANEMICA_R2_BUCKET` (default
+    `anemica-films`, not a secret), read once at start. An empty value counts as unset.
+    No secret is in the repo, the database, a page, a reply or a log line.
 - `POST /music` — `{sections | prompt, seconds, seed, temperature, guidance}` →
   `{audio (base64 WAV), sample_rate, model, segments}`: the whole SCORE for a memory
   film in one call (§11.1). `sections` is `[{brief, seconds}]` in running order, and
@@ -4342,10 +4361,13 @@ with ffmpeg, and saves the result to the library with no browser involved
   a refused key, an unreachable service, a clip anemica did not save, or ffmpeg that
   failed. The film page shows it. An attempt still `running` with no live job — the app
   restarted under it — is shown as interrupted.
-- **No video service, no Make video.** When the models service lacks an anemica secret
-  (§5.1), or cannot be reached, the film page says the device has no video service set
-  up and offers no button, on every profile; a direct request is refused with that
-  reason.
+- **No video service, no Make video.** When a part is missing (`/video/spec`, §5.1),
+  the film page offers no button, on every profile, and names that part: without an
+  anemica address and caller token it says "Make video needs the anemica address and
+  caller token. The administrator enters them in Settings."; without the clip store it
+  says "Make video needs the clip store settings in the models service environment.". A
+  models service that cannot be reached shows that the device has no video service set
+  up. A direct request is refused with **409** and the same sentence.
 
 ### 11.3 The viewer's own words
 
@@ -5028,7 +5050,8 @@ that the seven top-level links swap without re-rendering the nav. The routes:
 - **Make video** on a ready film (`/feed/{key}`, under the settings region): the job's
   stage, percentage and Cancel while it runs, the last attempt's failure or "interrupted"
   under it, and a link to Generated videos once the film has a video. A device with no
-  video service set up (§11.2) shows that sentence instead of the button.
+  video service set up (§11.2) shows the sentence that names the missing part instead
+  of the button.
 - **`/feed/{key}`** — the fullscreen **memory film**: one memory played as a directed
   short with camera moves, cuts, a colour grade, a generated soundtrack and optional
   narration (§11.1). A **Film language** selector (English / Русский, ✓ on each
@@ -5087,7 +5110,17 @@ that the seven top-level links swap without re-rendering the nav. The routes:
   vision projector, so the same model reads "on disk" in one slot and "absent" in
   the other, and offering the full size there would overstate it by GB.
   Choosing a different model states what the switch re-runs and for how many
-  photos, and only then offers **Switch**. It is an **overlay, not a layer** — it
+  photos, and only then offers **Switch**. The administrator (account 1; the single
+  owner with login off) also sees a **Video service (anemica)** section: where the
+  address and caller token in use come from (Settings, the environment, or not set),
+  the token's last 4 characters, an address field and a caller-token field (both always
+  empty), **Save** (`POST /settings/video`) and **Clear** (`POST /settings/video/clear`,
+  §5.1). Any other account sees no section and gets **403**; a cross-site post or one
+  without the session marker is **403**. Save refuses, with the reason and nothing
+  stored, an address that is not an absolute `https://` URL with a host, or a token that
+  is empty or holds a space. Both refuse with **409** while a video is made or waits in
+  line, with a link to that film's page, where Cancel is: a job must be cancelled with
+  the token that started it (§11.2). It is an **overlay, not a layer** — it
   pushes no history entry and changes no URL, so §13.1's `[grid, leaf]` invariant is
   untouched, and Esc/close simply closes it.
 

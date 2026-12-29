@@ -339,7 +339,7 @@ class FakeBackend:
         return {"offered": True, "model": self._catalog.VIDEO_SERVICE.key}
 
     def video_service(self) -> dict:
-        return {"source": "none", "token_hint": None, "clip_store": False}
+        return {"source": "environment", "token_hint": None, "clip_store": True}
 
     def start_film(self, shots: list[dict]) -> str:
         """An in-memory film job that is finished at once: every shot's photograph held

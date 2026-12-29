@@ -163,12 +163,15 @@ browser: you can close the page while it runs.
   the shots, …), a percentage and Cancel. Cancel, a failure and an app restart cancel
   the rented GPU's job. Making it again replaces the old video once the new one is
   finished.
-- To turn it on, give the **models service** the anemica settings:
-  `IVMS777_ANEMICA_URL`, `IVMS777_ANEMICA_API_KEY`, `IVMS777_ANEMICA_R2_ENDPOINT`,
+- To turn it on, the models service needs the anemica address and a caller token from
+  the anemica admin page, and the clip store. The administrator enters the address and
+  token in **Settings (⚙) → Video service (anemica)**; or give them to the models
+  service as `IVMS777_ANEMICA_URL` and `IVMS777_ANEMICA_API_KEY`. A pair saved in
+  Settings wins, and **Clear** goes back to the environment pair, with no restart. The
+  clip store is always the environment: `IVMS777_ANEMICA_R2_ENDPOINT`,
   `IVMS777_ANEMICA_R2_ACCESS_KEY_ID` and `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY` (a
   read-only R2 token), in the shell that runs `make up` or the compose deploy. They are
-  secrets: never commit them. Without them the film page says no video service is set
-  up.
+  secrets: never commit them. When a part is missing, the film page names it.
 
 ## Share a link on the internet
 

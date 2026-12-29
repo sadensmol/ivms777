@@ -13,7 +13,8 @@ fails loudly.
 """
 
 import logging
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 
 from animation.anemica import AnemicaClient, AnemicaFailed, FilmShot, JobId, R2Reader, clip_key_of
@@ -41,11 +42,13 @@ from modelsvc.slots import (
     TRAIN_UNIT,
     catalog_payload,
 )
+from modelsvc.video_service import PairSource, VideoPair, token_hint
 from modelsvc.voice_bakes import BakeNotOffered, BakeOnly, VoiceBakes, VoiceGate
 
 log = logging.getLogger(__name__)
 
-NOT_SET_UP = "the video service is not set up on this device"
+NO_PAIR = "the anemica address and caller token are not set up"
+NO_CLIP_STORE = "the clip store is not set up in the models service environment"
 
 
 class CompositeBackend:
@@ -68,6 +71,7 @@ class CompositeBackend:
         bakes: VoiceBakes | None = None,
         anemica: AnemicaClient | None = None,
         r2: R2Reader | None = None,
+        video_pair: Callable[[], VideoPair] | None = None,
     ) -> None:
         self._embed = embed
         self._caption = caption
@@ -89,9 +93,14 @@ class CompositeBackend:
         self._bakes = bakes
         self._gate = bakes.gate if bakes is not None else VoiceGate()
         # Make video's job API and the bucket its clips are read from (§5.1, §11.2).
-        # None when the models service has no anemica secrets.
+        # `video_pair` names the anemica pair in use on every call (Settings, else the
+        # environment); the client is rebuilt when it changes. Without it, `anemica` is a
+        # fixed client. `r2` is None when the clip store is not set up.
         self._anemica = anemica
         self._r2 = r2
+        self._video_pair = video_pair
+        self._anemica_of: tuple[str, str] | None = None
+        self._anemica_lock = threading.Lock()
 
     # --- conveyor plumbing ---
     def _run(self, needed, priority, label, fn):
@@ -239,18 +248,47 @@ class CompositeBackend:
                 "seconds": result["seconds"], "elapsed_s": result["elapsed_s"],
                 "pipeline": result["pipeline"]}
 
+    def _anemica_client(self) -> AnemicaClient | None:
+        if self._video_pair is None:
+            return self._anemica
+        pair = self._video_pair()
+        if pair.source is PairSource.NONE:
+            return None
+        with self._anemica_lock:
+            if self._anemica is None or self._anemica_of != (pair.url, pair.token):
+                self._anemica = AnemicaClient(pair.url, pair.token)
+                self._anemica_of = (pair.url, pair.token)
+                log.info("video service client built from the %s pair", pair.source)
+            return self._anemica
+
+    def _missing_video_part(self, anemica: AnemicaClient | None) -> tuple[str, str] | None:
+        if anemica is None:
+            return "address_and_token", NO_PAIR
+        if self._r2 is None:
+            return "clip_store", NO_CLIP_STORE
+        return None
+
     def _video(self) -> tuple[AnemicaClient, R2Reader]:
-        if self._anemica is None or self._r2 is None:
-            raise VideoNotOffered(NOT_SET_UP)
-        return self._anemica, self._r2
+        anemica = self._anemica_client()
+        missing = self._missing_video_part(anemica)
+        if missing is not None:
+            raise VideoNotOffered(missing[1])
+        return anemica, self._r2
 
     def video_spec(self) -> dict:
-        if self._anemica is None or self._r2 is None:
-            return {"offered": False, "reason": NOT_SET_UP}
+        missing = self._missing_video_part(self._anemica_client())
+        if missing is not None:
+            return {"offered": False, "missing": missing[0], "reason": missing[1]}
         return {"offered": True, "model": catalog.VIDEO_SERVICE.key}
 
     def video_service(self) -> dict:
-        return {"source": "none", "token_hint": None, "clip_store": False}
+        clip_store = self._r2 is not None
+        if self._video_pair is None:
+            source = PairSource.NONE if self._anemica is None else PairSource.ENVIRONMENT
+            return {"source": source.value, "token_hint": None, "clip_store": clip_store}
+        pair = self._video_pair()
+        return {"source": pair.source.value, "token_hint": token_hint(pair.token),
+                "clip_store": clip_store}
 
     def start_film(self, shots: list[dict]) -> str:
         anemica, _ = self._video()

@@ -413,11 +413,16 @@ class ModelsClient:
                              reason="the models service cannot be reached")
         body = response.json()
         return VideoSpec(offered=bool(body["offered"]), model=body.get("model"),
-                         reason=body.get("reason"))
+                         reason=body.get("reason"), missing=body.get("missing"))
 
     def video_service(self, *, timeout: float = 3.0) -> VideoServiceStatus:
-        """Where the anemica pair in use comes from (`GET /video/service`)."""
-        return VideoServiceStatus(source="none", token_hint=None, clip_store=False)
+        """Where the anemica pair in use comes from (`GET /video/service`). A non-2xx
+        raises `httpx.HTTPStatusError`."""
+        response = self._client.get("/video/service", timeout=timeout)
+        response.raise_for_status()
+        body = response.json()
+        return VideoServiceStatus(source=str(body["source"]), token_hint=body.get("token_hint"),
+                                  clip_store=bool(body["clip_store"]))
 
     def start_film(self, shots: list[FilmShot], *, timeout: float = 120.0) -> str:
         """Start one film job (`POST /video/films`) and return its id. A non-2xx raises
