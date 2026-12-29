@@ -4,6 +4,7 @@ the real `ModelsClient` contract, so the film job, the stitch and the store all 
 
 import json
 import re
+import threading
 import time
 from collections.abc import Callable
 
@@ -440,6 +441,59 @@ def test_settings_save_the_pair_once_the_video_has_ended(client, settings):
     assert ended, "the video never ended"
     assert saved.status_code == 200, saved.status_code
     assert _saved_pair(settings) == PAIR
+
+
+def test_settings_refuse_to_change_the_pair_while_a_cancelled_video_still_stops_its_job(
+        settings, monkeypatch):
+    # A new pair would send the cancel of the old anemica job to another caller: its GPU stays rented.
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            assert held.entered.wait(EVENT_WAIT_S), "the job never polled its film job"
+            browser.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"}, follow_redirects=False)
+            refused = browser.post(SAVE_PAIR, data=PAIR)
+        finally:
+            _settle(app, held)
+
+    assert refused.status_code == 409, refused.status_code
+    assert BEING_MADE_LINE in _text(refused.text).lower(), _text(refused.text)
+    assert _saved_pair(settings) is None
+
+
+@pytest.mark.parametrize(("video_waits", "status", "saved"), [
+    pytest.param(False, 200, PAIR, id="prepare-alone"),
+    pytest.param(True, 409, None, id="video-waits-behind-prepare"),
+])
+def test_a_film_prepare_lets_settings_change_the_pair_but_a_video_waiting_behind_it_does_not(
+        settings, monkeypatch, video_waits, status, saved):
+    entered, release = threading.Event(), threading.Event()
+
+    def held_prepare(*args, **kwargs) -> None:
+        entered.set()
+        release.wait(JOB_WAIT_S)
+
+    monkeypatch.setattr("web.app.build_presentation", held_prepare)
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"}, follow_redirects=False)
+            assert entered.wait(EVENT_WAIT_S), "the film Prepare never started"
+            if video_waits:
+                browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            answer = browser.post(SAVE_PAIR, data=PAIR)
+        finally:
+            release.set()
+            _settle(app, fake)
+
+    assert answer.status_code == status, answer.status_code
+    assert _saved_pair(settings) == saved
+    assert (f"/feed/{MEMORY}" in {
+        target.partition("?")[0] for target in Page(answer.text).targets()}) == video_waits
 
 
 # --- TECH-186 AC2: the stages of the film job in Russian -----------------------------
