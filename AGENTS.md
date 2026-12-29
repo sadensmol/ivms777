@@ -25,6 +25,10 @@ serves links while the main app, the worker and the models service are all down.
   only cloudflared reaches it. In production the player and the tunnel are always live;
   on a Mac they run only while `make player` runs.
 
+## Web UI looks finished (TECH-210)
+
+- Every page, control and job state uses the app's own look (`web/static/app.css`) and is easy to use: never ship browser-default buttons or fields, never a long text as a one-line button, never a tiny scrolling text field; a page's main action is one clear primary button.
+
 ## Memory language
 
 - Memory and tribute cards, their photo headers, and chat memory cards follow the interface language, including language switches without rebuilding; use stored text with English fallback and keep the film, chat-index, and stage-2-plan exceptions in [docs/design.md §11 and §13.2](docs/design.md).
