@@ -142,3 +142,36 @@ def test_settings_keep_the_pair_while_a_restart_still_cancels_an_interrupted_vid
     assert BEING_MADE_LINE in _refusal_text(refused)
     assert kept is None
     assert saved and _saved_pair(settings) == PAIR
+
+
+def test_a_video_waiting_behind_two_films_keeps_the_pair(tmp_path, monkeypatch):
+    # A video third in line was missed: Save changed the pair its anemica job still needed.
+    settings = Settings(data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+                        models_base_url="http://models.invalid:9000", require_login=True)
+    entered, release = threading.Event(), threading.Event()
+
+    def held_prepare(*args, **kwargs) -> None:
+        entered.set()
+        release.wait(JOB_WAIT_S)
+
+    monkeypatch.setattr("web.app.build_presentation", held_prepare)
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    anna, ben, cara = (_signed_up(app, login) for login in ("guard_anna", "guard_ben",
+                                                            "guard_cara"))
+    for owner_id in (1, 2, 3):
+        make_ready_film(app.state.context.conn, _stores(settings), owner_id=owner_id,
+                        seconds=QUICK_SHOTS)
+    try:
+        anna.post("/feed/memory-0/prepare", data={"lang": "en"})
+        assert entered.wait(WAIT_S), "anna's film Prepare never started"
+        ben.post("/feed/memory-0/prepare", data={"lang": "en"})
+        cara.post(MAKE_VIDEO, data={"lang": "en"})
+        refused = anna.post(SAVE_PAIR, data=PAIR)
+    finally:
+        release.set()
+        _settle(app, fake)
+
+    assert refused.status_code == 409, refused.status_code
+    assert BEING_MADE_LINE in _refusal_text(refused)
+    assert _saved_pair(settings) is None

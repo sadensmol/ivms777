@@ -588,6 +588,31 @@ def test_clear_sends_the_next_film_job_and_the_source_back_to_the_environment_pa
     assert SETTINGS_TOKEN not in caplog.text and API_KEY not in caplog.text, caplog.text
 
 
+def test_a_pair_change_closes_the_connections_of_the_replaced_client(
+        tmp_path, network, monkeypatch):
+    # The client of the replaced pair was dropped unclosed: each pair change leaked its pool.
+    sent_by: dict[str, httpx.HTTPTransport] = {}
+    closed: list[httpx.HTTPTransport] = []
+
+    def handle(transport: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        sent_by.setdefault(request.url.host, transport)
+        return network(request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    monkeypatch.setattr(httpx.HTTPTransport, "close", lambda transport: closed.append(transport))
+    settings = _pair_settings(tmp_path, env=ENV_PAIR)
+    service = _built_service(settings)
+    _save_pair(settings, SETTINGS_PAIR)
+    first = _start_job(service)
+
+    settings.video_service_path.unlink()
+    second = _start_job(service)
+
+    assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
+    assert [transport for transport in closed if transport is sent_by[SETTINGS_HOST]]
+    assert not [transport for transport in closed if transport is sent_by[ANEMICA_HOST]]
+
+
 @pytest.mark.parametrize(("saved", "env", "expected"), [
     pytest.param(SETTINGS_PAIR, ENV_PAIR,
                  {"source": "settings", "token_hint": SETTINGS_HINT, "clip_store": True},
