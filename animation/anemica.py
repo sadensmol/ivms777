@@ -125,7 +125,7 @@ def _refusal(response: httpx.Response) -> AnemicaFailed:
     return AnemicaFailed(f"The video service answered {response.status_code}.")
 
 
-def _unreachable(exc: httpx.HTTPError) -> AnemicaFailed:
+def _unreachable(exc: httpx.HTTPError | RuntimeError) -> AnemicaFailed:
     # `str(exc)` can carry the address, so only the error's kind goes into the reason.
     return AnemicaFailed(f"The video service cannot be reached ({type(exc).__name__}).")
 
@@ -151,9 +151,10 @@ class AnemicaClient:
 
     def _call(self, method: str, path: str, *, timeout: float, body: dict | None = None
               ) -> httpx.Response:
+        # A pair change closes the replaced client; a call still on it raises RuntimeError.
         try:
             response = self._client.request(method, path, json=body, timeout=timeout)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, RuntimeError) as exc:
             raise _unreachable(exc) from None
         return response
 
