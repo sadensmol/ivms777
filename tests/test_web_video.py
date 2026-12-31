@@ -77,6 +77,16 @@ def _wait_until(check: Callable[[], bool], timeout: float = JOB_WAIT_S) -> bool:
     return check()
 
 
+def _page_showing(browser: TestClient, url: str, shown: Callable[[str], bool],
+                  timeout: float = EVENT_WAIT_S) -> str:
+    deadline = time.monotonic() + timeout
+    page = browser.get(url).text
+    while not shown(page) and time.monotonic() < deadline:
+        time.sleep(0.05)
+        page = browser.get(url).text
+    return page
+
+
 def _video_links(body: str) -> list[int]:
     return [int(found.group(1)) for href in Page(body).links()
             if (found := VIDEO_LINK.fullmatch(href))]
@@ -890,9 +900,10 @@ def test_a_story_video_lands_in_generated_videos_to_play_and_download(settings, 
             _post_story(browser, STORY, [_photo(RED), _photo(BLUE)], seconds=1)
             started = _wait_until(lambda: bool(fake.films), timeout=EVENT_WAIT_S)
             made = started and _wait_until(lambda: bool(_ready_video_ids(conn, 1)))
-            story = browser.get(STORY_PAGE).text
-            grid = browser.get("/library/videos").text
             ids = _ready_video_ids(conn, 1)
+            story = _page_showing(browser, STORY_PAGE, lambda page: bool(ids) and (
+                f"/video/{ids[0]}/file?download=1" in Page(page).links()))
+            grid = browser.get("/library/videos").text
             download = browser.get(f"/video/{ids[0]}/file?download=1") if ids else None
         finally:
             _settle(app, fake)
@@ -994,7 +1005,8 @@ def test_a_failed_story_video_shows_the_video_service_reason_and_adds_no_video(
             failed = _wait_until(lambda: conn.execute(
                 "SELECT count(*) FROM videos WHERE status = 'failed'").fetchone()[0] == 1,
                 timeout=EVENT_WAIT_S)
-            page = _text(browser.get(STORY_PAGE).text)
+            page = _text(_page_showing(browser, STORY_PAGE,
+                                       lambda page: failed and "QA-STORY-CAP" in _text(page)))
         finally:
             _settle(app, failing)
 
