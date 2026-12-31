@@ -137,6 +137,14 @@ class StoryRefused(UserMessage):
 def story_shots(story: str, photos: Sequence[bytes], seconds: int) -> list[StoryShot]:
     """The shots of a typed story (§11.2): story line n with photo n, or the one line with
     every photo. Raises `StoryRefused` with the reason."""
+    prompts = story_prompts(story, len(photos), seconds)
+    return [StoryShot(photo=story_photo(data, number), prompt=prompt, seconds=seconds)
+            for number, (data, prompt) in enumerate(zip(photos, prompts, strict=True), start=1)]
+
+
+def story_prompts(story: str, photo_count: int, seconds: int) -> list[str]:
+    """The prompt of each of `photo_count` photos of a typed story (§11.2), checked before
+    any photo is read. Raises `StoryRefused` with the reason."""
     lines = [line.strip() for line in story.splitlines() if line.strip()]
     if not lines:
         raise StoryRefused("Type the story: one line for each photo, or one line for all.")
@@ -144,29 +152,30 @@ def story_shots(story: str, photos: Sequence[bytes], seconds: int) -> list[Story
         if len(line) > VIDEO_SERVICE.max_prompt_chars:
             raise StoryRefused("Line {number} of the story is longer than {limit} characters.",
                                number=number, limit=VIDEO_SERVICE.max_prompt_chars)
-    if not photos:
+    if not photo_count:
         raise StoryRefused("Add at least one photo.")
-    if len(photos) > VIDEO_SERVICE.max_shots:
+    if photo_count > VIDEO_SERVICE.max_shots:
         raise StoryRefused("The video service animates at most {limit} photos, and this "
                            "story has {count}.", limit=VIDEO_SERVICE.max_shots,
-                           count=len(photos))
+                           count=photo_count)
     if not VIDEO_SERVICE.min_seconds <= seconds <= VIDEO_SERVICE.max_seconds:
         raise StoryRefused("Each photo plays for {low} to {high} seconds.",
                            low=VIDEO_SERVICE.min_seconds, high=VIDEO_SERVICE.max_seconds)
-    if len(lines) != 1 and len(lines) != len(photos):
+    if len(lines) != 1 and len(lines) != photo_count:
         raise StoryRefused("The story has {lines} lines and there are {count} photos: write "
                            "one line for each photo, or one line for all.",
-                           lines=len(lines), count=len(photos))
-    shots = []
-    for number, data in enumerate(photos, start=1):
-        try:
-            picture = _upright_jpeg(data)
-        except (OSError, Image.DecompressionBombError) as exc:
-            raise StoryRefused("Photo {number} cannot be read as a picture.",
-                               number=number) from exc
-        prompt = lines[0] if len(lines) == 1 else lines[number - 1]
-        shots.append(StoryShot(photo=picture, prompt=prompt, seconds=seconds))
-    return shots
+                           lines=len(lines), count=photo_count)
+    return lines * photo_count if len(lines) == 1 else lines
+
+
+def story_photo(data: bytes, number: int) -> bytes:
+    """Photo `number` of a story as the upright, shrunk JPEG the video service gets.
+    Raises `StoryRefused` when it cannot be read as a picture."""
+    try:
+        return _upright_jpeg(data)
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise StoryRefused("Photo {number} cannot be read as a picture.",
+                           number=number) from exc
 
 
 def build_story_video(

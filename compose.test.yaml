@@ -1,8 +1,9 @@
 # Test mode (`make run-jetson-test`, design §3.1, TECH-276): the Jetson stack on a separate
 # test library. Compose merges `volumes` by their path in the container, so `/data` of
-# every service moves to `ivms777-test-data`, which `make run-jetson-test` empties at each
-# start. The model volumes (`/data/models`, the Hugging Face cache, `/llamacpp`) and the
-# anemica token (`/secrets`) stay shared with the normal start.
+# every service moves to `ivms777-test-data` and the anemica token (`/secrets`) to
+# `ivms777-test-secrets`; `make run-jetson-test` empties both at each start. The test
+# administrator gives a token on the test instance; the real token is never mounted. The
+# model volumes (`/data/models`, the Hugging Face cache, `/llamacpp`) stay shared.
 services:
   app:
     volumes:
@@ -13,9 +14,11 @@ services:
   models:
     volumes:
       - ivms777-test-data:/data
+      - ivms777-test-secrets:/secrets
   player:
     volumes:
       - ivms777-test-data:/data
 
 volumes:
   ivms777-test-data:
+  ivms777-test-secrets:

@@ -337,9 +337,10 @@ make run-jetson   # set MAXN, build + start the stack → http://<jetson>:8000
 Then open `http://<jetson>:8000/upload`.
 
 **Test mode.** `make run-jetson-test` starts the same stack on a separate, new empty test
-library, emptied at each test start: sign up as the first account, give the anemica token
-on **Video service**, and try **Video from a story**. The real library, the downloaded
-models and the anemica token are kept; `make run-jetson` shows the real library again.
+library with no anemica token, both emptied at each test start: sign up as the first
+account, give the anemica token on **Video service**, and try **Video from a story**. The
+real library, the downloaded models and the real anemica token are kept and never mounted
+in test mode; `make run-jetson` shows them again.
 
 **Accounts (design §3.2).** Every page needs a login. Open `/signup` and **create your
 account first, right after the first deploy with accounts**: the first account created

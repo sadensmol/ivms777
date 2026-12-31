@@ -107,11 +107,13 @@ from feed.saved_voices import (
 from feed.store import FilmState, film_narrator, film_states, read_presentation
 from feed.video import (
     StoryRefused,
+    StoryShot,
     VideoFailed,
     VideoStorage,
     build_story_video,
     build_video,
-    story_shots,
+    story_photo,
+    story_prompts,
 )
 from feed.video_store import (
     film_video,
@@ -1814,16 +1816,19 @@ def create_app(settings: Settings) -> FastAPI:
             if _memories_building_here():
                 return RedirectResponse(grid_url, status_code=303)
             # Only this account's films carry its keys; another account's film is left
-            # as is.
-            building = app.state.feed_building if app.state.feed_owner == owner_id else None
-            queued = app.state.feed_queued if app.state.feed_queued_owner == owner_id else None
+            # as is, and so is a story video, which belongs to no memory.
+            building = (app.state.feed_building if app.state.feed_owner == owner_id
+                        and app.state.feed_kind != "story" else None)
+            queued = (app.state.feed_queued if app.state.feed_queued_owner == owner_id
+                      and app.state.feed_queued_kind != "story" else None)
             building_id = (group_id_for_album_key(ctx.conn, owner_id, building[0])
                            if building is not None else None)
             queued_id = (group_id_for_album_key(ctx.conn, owner_id, queued[0])
                          if queued is not None else None)
             waiting_ids = [(index, group_id_for_album_key(ctx.conn, owner_id, key))
                            for index, (waiting_owner, key, _) in
-                           enumerate(app.state.feed_waiting) if waiting_owner == owner_id]
+                           enumerate(app.state.feed_waiting) if waiting_owner == owner_id
+                           and app.state.feed_waiting_kinds.get(owner_id, "film") != "story"]
             delete_memory(ctx.conn, owner_id, group_id)
             logger.info("memory %s deleted", group_id)
             # The keys after the deleted memory moved down by one: a film of another
@@ -1833,6 +1838,7 @@ def create_app(settings: Settings) -> FastAPI:
                 language = app.state.feed_waiting[index][2]
                 if waiting_id in (None, group_id):
                     del app.state.feed_waiting[index]
+                    app.state.feed_waiting_kinds.pop(owner_id, None)
                 else:
                     app.state.feed_waiting[index] = (
                         owner_id, album_key_for_group(ctx.conn, owner_id, waiting_id), language)
@@ -2254,7 +2260,8 @@ def create_app(settings: Settings) -> FastAPI:
         return ((app.state.feed_slot_busy and app.state.feed_kind in VIDEO_KINDS)
                 or (app.state.feed_queued is not None
                     and app.state.feed_queued_kind in VIDEO_KINDS)
-                or any(kind in VIDEO_KINDS for kind in app.state.feed_waiting_kinds.values()))
+                or any(app.state.feed_waiting_kinds.get(owner_id, "film") in VIDEO_KINDS
+                       for owner_id, _, _ in app.state.feed_waiting))
 
     def _admin_video_page(request: Request, error: str | None = None,
                           status_code: int = 200) -> HTMLResponse:
@@ -2373,17 +2380,20 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=409, detail=UserMessage(NO_STORY_VIDEO_SERVICE))
         given = seconds.strip()
         length = int(given) if given.isascii() and given.isdigit() else 0
+        # A form sent with no file chosen holds one empty part.
+        uploads = [upload for upload in photos if upload.filename]
         try:
-            pictures = []
-            # A form sent with no file chosen holds one empty part.
-            for number, upload in enumerate([upload for upload in photos if upload.filename],
-                                            start=1):
+            prompts = story_prompts(story, len(uploads), length)
+            # One photo is held at a time: each is read, shrunk, and its bytes let go.
+            shots = []
+            for number, (upload, prompt) in enumerate(zip(uploads, prompts, strict=True),
+                                                      start=1):
                 data = upload.file.read(STORY_PHOTO_MAX_BYTES + 1)
                 if len(data) > STORY_PHOTO_MAX_BYTES:
                     raise StoryRefused("Photo {number} is larger than {limit} MB.",
                                        number=number, limit=STORY_PHOTO_MAX_BYTES // 2**20)
-                pictures.append(data)
-            shots = story_shots(story, pictures, length)
+                shots.append(StoryShot(photo=story_photo(data, number), prompt=prompt,
+                                       seconds=length))
         except StoryRefused as refused:
             return _story_page(request, error=refused.translated(ui_language()), story=story,
                                seconds=length or STORY_DEFAULT_SECONDS, status_code=400)

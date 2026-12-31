@@ -1014,3 +1014,24 @@ def test_a_failed_story_video_shows_the_video_service_reason_and_adds_no_video(
     assert "time_cap_reached" in page, page
     assert "QA-STORY-CAP" in page, page
     assert _ready_video_ids(conn, 1) == []
+
+
+def test_deleting_a_memory_leaves_the_running_story_video_alone(settings, monkeypatch):
+    # Regression: a story key names no memory, so a memory delete cancelled the story job.
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    conn = app.state.context.conn
+    make_ready_film(conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app, follow_redirects=False) as browser:
+        try:
+            _post_story(browser, STORY, [_photo(RED), _photo(BLUE)])
+            assert held.entered.wait(EVENT_WAIT_S), "the story job never polled"
+            deleted = browser.post(f"/organize/memories/{_film_group(browser)}/delete")
+            held.release.set()
+            made = _wait_until(lambda: bool(_ready_video_ids(conn, 1)))
+        finally:
+            _settle(app, held)
+
+    assert deleted.status_code == 303, deleted.status_code
+    assert made, "the story video was cancelled by the memory delete"
+    assert JOB not in held.cancelled

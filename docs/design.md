@@ -266,14 +266,17 @@ shows at deploy time, not in the first photo job. A caption or chat load whose G
 llama-server and fails with the file name and `make run-jetson`.
 
 **`make run-jetson-test` starts the same Jetson stack on a new, empty test library**
-(TECH-276). It stops the stack, removes only the `ivms777-test-data` volume and runs
-`make run-jetson` with `compose.test.yaml` added: that overlay mounts `ivms777-test-data`
-at `/data` of `app`, `worker`, `models` and `player` in place of `ivms777-data`. Compose
-merges volumes by their path in the container, so the model volumes (`/data/models`, the
-Hugging Face cache, `/llamacpp`) and the anemica token volume (`/secrets`, §5.1) stay as
-they are: no model downloads again, and a token given before still works. The real
-library (`ivms777-data`) is never touched, and `make run-jetson` shows it again. The
-first account made on the test library is its administrator (§3.2).
+(TECH-276). It stops the stack, removes only the `ivms777-test-data` and
+`ivms777-test-secrets` volumes and runs `make run-jetson` with `compose.test.yaml` added:
+that overlay mounts `ivms777-test-data` at `/data` of `app`, `worker`, `models` and
+`player` in place of `ivms777-data`, and `ivms777-test-secrets` at `/secrets` of `models`
+in place of `ivms777-secrets` (§5.1). Compose merges volumes by their path in the
+container, so the model volumes (`/data/models`, the Hugging Face cache, `/llamacpp`) stay
+as they are and no model downloads again. The test instance starts with no anemica
+token: its administrator gives one on the Video service page (§3.2). The real library
+(`ivms777-data`) and the real token (`ivms777-secrets`) are never mounted in test mode,
+and `make run-jetson` shows them again. The first account made on the test library is its
+administrator (§3.2).
 
 **The share-link player runs on every profile** (§11.4): on `mac` as two background host
 processes while you test (`make player`: the player and cloudflared; `make player-stop`
@@ -1211,6 +1214,13 @@ is the only way a CUDA context's memory comes back. This is the one-model-proces
 rule, not an exception to it: one owner, one copy of each model, everyone else on
 HTTP.
 
+**Only `app` and `worker` reach it.** Its routes have no caller authentication — the
+anemica token routes (`PUT` / `DELETE /video/token`) and the paid film route included —
+so its reach is what protects them. On `mac`, `make up` binds it to `127.0.0.1`. In
+compose it publishes no port, and the internet-facing `player` and `cloudflared` sit only
+on the `edge` network, which it is not on (`app` joins `edge` too, to read cloudflared's
+metrics, §11.4).
+
 **HTTP surface** (the whole app's inference vocabulary):
 
 - `POST /embed/image` — SigLIP image embeddings (ingest `embed`, "similar"). The
@@ -1564,7 +1574,8 @@ HTTP.
     `httpx` request log is kept at WARNING.
   - **The token** is kept only by the models service, in one file:
     `IVMS777_VIDEO_TOKEN_FILE`, else `<data dir>/secrets/anemica-token`. In compose it is
-    `/secrets/anemica-token` on the `ivms777-secrets` volume, which only `models` mounts.
+    `/secrets/anemica-token` on the `ivms777-secrets` volume, which only `models` mounts
+    (test mode mounts its own `ivms777-test-secrets` there, §3.1).
     The file holds one line, mode 0600 in a 0700 folder, written to a temporary file and
     moved into place; an empty or missing file means no token. It survives a restart of
     the models service and of the app. It is never in the repo, a log, a page, an API
@@ -4418,8 +4429,10 @@ videos opens it. The rules:
   photo that cannot be read as a picture (named by its position: "Photo 2 cannot be read
   as a picture."). With no video service it is refused with 409.
 - **The photos** are made upright, shrunk to at most 832 px on the long edge and sent as
-  JPEG. They are held in memory only while the job waits and runs; they are never added
-  to the library.
+  JPEG. The story, the photo count and the seconds are checked before any photo is read;
+  then the photos are read and shrunk one at a time, so a request holds at most one
+  full-size photo in memory. The shrunk JPEGs are held in memory only while the job waits
+  and runs; they are never added to the library.
 - **It costs a free token** like Make video, spent when it is accepted (402 with none
   left), and carries the same-origin marker.
 - **One job at a time** in the same slot and queue as films and Make video, as kind
@@ -4763,6 +4776,7 @@ jetson and cloud, `http://127.0.0.1:8001` on mac.
   selects the cloud GPU profile; `VLLM_MODEL` names the inference model (§3.1).
   Both deployments keep the `player` and `cloudflared` services running
   (`restart: unless-stopped`). The player publishes no host port; only cloudflared reaches it.
+  Both are only on the compose `edge` network, so neither reaches the models service (§5.1).
 
 ## 12. Stage 2 — reorganizing your folders on disk
 
