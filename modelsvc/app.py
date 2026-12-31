@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
+from starlette.concurrency import run_in_threadpool
 
 from audio.whisper_asr import MAX_SECONDS as TRANSCRIBE_MAX_SECONDS
 from embedding.face_model import WEIGHTS_MISSING as FACE_WEIGHTS_MISSING
@@ -834,12 +835,22 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
     @app.put("/video/token", response_model=VideoSpecResponse)
     async def set_video_token(request: Request) -> VideoSpecResponse:
         """Keep the anemica caller token the administrator gave in the app (TECH-276)."""
-        return VideoSpecResponse(offered=False)
+        # No request model: FastAPI's own 422 answer echoes the input, here the token.
+        try:
+            body = json.loads(await request.body())
+        except ValueError:
+            body = None
+        token = body.get("token") if isinstance(body, dict) else None
+        if not isinstance(token, str):
+            raise HTTPException(status_code=422,
+                                detail="the request must be a JSON object with a token")
+        with _video_errors():
+            return VideoSpecResponse(**await run_in_threadpool(backend.set_video_token, token))
 
     @app.delete("/video/token", response_model=VideoSpecResponse)
     def clear_video_token() -> VideoSpecResponse:
         """Forget the anemica caller token (TECH-276)."""
-        return VideoSpecResponse(offered=False)
+        return VideoSpecResponse(**backend.clear_video_token())
 
     @app.post("/video/films", response_model=FilmStartResponse)
     def start_film(req: FilmRequest) -> FilmStartResponse:

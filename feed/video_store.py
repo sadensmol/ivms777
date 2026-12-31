@@ -1,9 +1,10 @@
 """Generated videos in the library (design §6, §11.2).
 
-A video is a library item the app MADE from a memory's film. It lives in its own
-`videos` table, never in `photos`, so no ingest stage, search, organizer, memory build or
-stage-2 plan can read it. One memory and language keeps at most one ready video: a new
-one replaces it only once it is finished.
+A video is a library item the app MADE from a memory's film or from a typed story (a row
+with no memory). It lives in its own `videos` table, never in `photos`, so no ingest
+stage, search, organizer, memory build or stage-2 plan can read it. One memory and
+language keeps at most one ready video: a new one replaces it only once it is finished.
+Every ready story video is kept.
 
 No models, no HTTP: this module is a thin client (CLAUDE.md § "One model process").
 """
@@ -81,12 +82,27 @@ def start_story_video(conn: sqlite3.Connection, owner_id: int, language: str,
                       title: str) -> int:
     """Write the `running` row of a new story video, one with no memory, and drop the
     owner's earlier story attempts that are not ready. Returns the new row id."""
-    return 0
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM videos WHERE owner_id = ? AND group_id IS NULL"
+                     " AND status != 'ready'", (owner_id,))
+        video_id = conn.execute(
+            "INSERT INTO videos(owner_id, group_id, language, title, generated, status,"
+            f" created_at, updated_at) VALUES (?, NULL, ?, ?, 1, 'running', {NOW_SQL},"
+            f" {NOW_SQL})", (owner_id, language, title)).lastrowid
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+    return int(video_id)
 
 
 def latest_story_attempt(conn: sqlite3.Connection, owner_id: int) -> Video | None:
     """The owner's newest story video row, of any status, or None."""
-    return None
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM videos WHERE owner_id = ? AND group_id IS NULL"
+        " ORDER BY id DESC LIMIT 1", (owner_id,)).fetchone()
+    return None if row is None else _video(row)
 
 
 def note_job(conn: sqlite3.Connection, video_id: int, job: str) -> None:

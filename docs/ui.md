@@ -82,6 +82,12 @@ model; this file is the per-route detail. Section references point into
 - **`/admin/accounts`** — the administrator's page (design §3.2): a table of every
   account (login, creation date, tokens left, "unlimited" for the administrator) and,
   per other account, a number field (1 to 10 000) and **Add**. Another account gets 403.
+- **`/admin/video`** — **Video service** (design §3.2, §11.2), linked from the nav beside
+  Accounts (with login off, for the one user): "A token is set. Make video is offered."
+  or the reason none is offered, a password field for the anemica caller token (never
+  filled back) with the primary **Save the token**, and **Remove the token** while one is
+  set. A refused token shows the models service's reason on the page; a change while a
+  video job runs or waits answers 409. Another account gets 403.
 - **Update notice** — a bar across the top of every page, the login pages too, fed by
   `GET /api/status` every 3 s (design §13): "A new version will be applied in about
   N s…", "Applying a new version — reconnecting…", or "A new version is running" with
@@ -677,6 +683,17 @@ and Esc/backdrop/× just closes it.
   push) with the poster (`GET /video/{id}/poster`), a **Generated** badge, the title,
   the film language and the length (`m:ss`). An empty grid says how to make a video.
   `/library` links here from its toolbar.
+  Its toolbar's primary button opens **Video from a story**.
+- `/library/videos/story` — **Video from a story** (design §11.2), a leaf under that grid:
+  "Generated videos", ✕ (`history.back()`, fallback `/library/videos`; Esc outside a
+  field), then the form: the story (one line per photo, or one line for all), the photos
+  (`multiple`, `image/*`, 1 to 40), the seconds per photo (1 to 30, default 5) and the
+  primary **Make video**. A refused form comes back with the reason and the typed story.
+  While the job runs or waits the page polls `GET /library/videos/story/progress`
+  (stage, percentage, Cancel → `POST /library/videos/story/cancel`). After it: the
+  failure's reason, the "interrupted" note, or **▶ Play the video** (`location.replace`
+  to the video leaf) and **↓ Download video**. With no video service set up the page says
+  so instead of the form.
 - `/video/{id}?ctx=videos` — one generated video, a leaf under that grid: "Generated
   videos · N / M", ✕ (`history.back()`, fallback `/library/videos`), ‹ › and the arrow
   keys (`location.replace`, inside the grid's order), a `<video>` over
@@ -689,8 +706,8 @@ and Esc/backdrop/× just closes it.
   `GET /feed/{key}/video/progress?lang=` (stage, percentage, Cancel →
   `POST /feed/{key}/video/cancel`). Under the button: the last attempt's failure, or
   "interrupted" for an attempt the app restarted under; a link to Generated videos once
-  the film has a video. With no video service set up (the models service lacks the
-  anemica secrets, design §11.2) the row says so instead, and a direct POST answers 409
+  the film has a video. With no video service set up (the models service keeps no
+  anemica caller token, design §11.2) the row says so instead, and a direct POST answers 409
   with that sentence; a film that is not ready answers 409. The form carries the
   session's `csrf` marker; an accepted Make video costs a non-administrator one free
   token, and with none left it answers 402 (design §3.2).

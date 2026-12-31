@@ -91,12 +91,10 @@ models: ## Download every model the app needs (idempotent); a failed download st
 	 IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
 	 uv run --no-sync python -m scripts.fetch_models
 
-# Make video (design §11.2) needs the anemica secrets in the shell that runs `make up`:
-# IVMS777_ANEMICA_URL, IVMS777_ANEMICA_API_KEY, IVMS777_ANEMICA_R2_ENDPOINT,
-# IVMS777_ANEMICA_R2_ACCESS_KEY_ID, IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY (and optionally
-# IVMS777_ANEMICA_R2_BUCKET). The host processes inherit them; only the models service
-# reads them. Unset, the film page says no video service is set up.
-# Login needs the account email settings in the same shell (design §3.2, README →
+# Make video (design §11.2) needs the anemica caller token, given by the administrator on
+# the Video service page of the running app; the models service keeps it in
+# $IVMS777_DATA_DIR/secrets/anemica-token. No environment setting is read for it.
+# Login needs the account email settings in the shell that runs `make up` (design §3.2, README →
 # Cloudflare setup): IVMS777_CLOUDFLARE_ACCOUNT_ID, IVMS777_CLOUDFLARE_EMAIL_TOKEN and
 # IVMS777_MAIL_FROM (optionally IVMS777_TURNSTILE_SITE_KEY and IVMS777_TURNSTILE_SECRET).
 # Only the app reads them. Unset, the login pages say account email is not set up.
@@ -299,7 +297,14 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	 echo "    shared films   : the player + cloudflared run as services; a film's Share panel shows the link address (§11.4)"
 
 run-jetson-test: ## Run ON THE JETSON: the stack on a separate, new empty test library (the real library is kept)
-	@true
+	docker compose $(JETSON_COMPOSE) -f compose.test.yaml down
+	@# Only the test library is emptied: never ivms777-data, the model volumes or the token.
+	@vols=$$(docker volume ls -q -f label=com.docker.compose.volume=ivms777-test-data); \
+	 if [ -n "$$vols" ]; then \
+	   docker volume rm $$vols >/dev/null && echo "  test mode  : emptied the test library ($$vols)"; \
+	 fi
+	@$(MAKE) --no-print-directory run-jetson JETSON_COMPOSE="$(JETSON_COMPOSE) -f compose.test.yaml"
+	@echo "  test mode  : a new empty library; the real library is kept. 'make run-jetson' returns to it."
 
 stop-jetson: ## Run ON THE JETSON: stop the containerised stack (data + models kept)
 	docker compose $(JETSON_COMPOSE) down

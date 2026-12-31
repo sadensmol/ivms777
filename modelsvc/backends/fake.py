@@ -83,6 +83,7 @@ class FakeBackend:
         self._profile = profile
         self._slots = dict(catalog.DEFAULTS[profile])
         self._generation = 0
+        self._video_offered = True
         self._downloaded: set[tuple[str, str]] = set()
         self._bake_ids = itertools.count(1)
         self._bakes: dict[str, dict] = {}
@@ -336,13 +337,17 @@ class FakeBackend:
                 "seconds": len(samples) / rate, "elapsed_s": 0.0, "pipeline": PIPELINE}
 
     def video_spec(self) -> dict:
+        if not self._video_offered:
+            return {"offered": False, "reason": "no anemica token is set on this device"}
         return {"offered": True, "model": self._catalog.VIDEO_SERVICE.key}
 
     def set_video_token(self, token: str) -> dict:
-        return {"offered": False, "reason": ""}
+        self._video_offered = True
+        return self.video_spec()
 
     def clear_video_token(self) -> dict:
-        return {"offered": False, "reason": ""}
+        self._video_offered = False
+        return self.video_spec()
 
     def start_film(self, shots: list[dict]) -> str:
         """An in-memory film job that is finished at once: every shot's photograph held

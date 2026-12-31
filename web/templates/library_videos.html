@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% block content %}
-{# The Generated videos grid (§11.2, §13): videos the app made from ready films, newest
-   first. Each opens as a leaf one level under this grid (`ctx=videos`, §13.1). #}
+{# The Generated videos grid (§11.2, §13): videos the app made from ready films and typed
+   stories, newest first. Each opens as a leaf one level under this grid (`ctx=videos`, §13.1). #}
 <div class="library-toolbar">
   <a class="toggle" href="/library">{{ t("Photos") }}</a>
   <h2 class="videos-title">{{ t("Generated videos") }}</h2>
+  <a class="video-primary" href="/library/videos/story">{{ t("Video from a story") }}</a>
 </div>
 {% if videos %}
   <div class="grid videos-grid">

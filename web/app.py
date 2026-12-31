@@ -1,4 +1,5 @@
 import html
+import itertools
 import json
 import logging
 import re
@@ -13,6 +14,7 @@ from urllib.parse import urlencode
 
 logger = logging.getLogger("ivms777.web")
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import http_exception_handler
@@ -103,10 +105,18 @@ from feed.saved_voices import (
     set_narrator,
 )
 from feed.store import FilmState, film_narrator, film_states, read_presentation
-from feed.video import VideoFailed, VideoStorage, build_video
+from feed.video import (
+    StoryRefused,
+    VideoFailed,
+    VideoStorage,
+    build_story_video,
+    build_video,
+    story_shots,
+)
 from feed.video_store import (
     film_video,
     latest_attempt,
+    latest_story_attempt,
     list_ready_videos,
     read_video,
     running_jobs,
@@ -162,7 +172,7 @@ from ingest.thumbs import thumb_key
 from ingest.vocab import load_vocab, seed_tags
 from models import catalog as model_catalog
 from models import slots as model_slots
-from models.catalog import cloning_entry_for
+from models.catalog import VIDEO_SERVICE, cloning_entry_for
 from models.resources import snapshot
 from search import signals
 from search.dates import date_where
@@ -385,6 +395,15 @@ SIMILAR_K = 12
 # Why Make video is not offered, and why a direct request is refused (§11.2).
 NO_VIDEO_SERVICE = ("This device has no video service set up, so it cannot make a video of "
                     "this film.")
+NO_STORY_VIDEO_SERVICE = ("This device has no video service set up, so it cannot make a video "
+                          "of a story.")
+VIDEO_TOKEN_BUSY = ("A video is being made on this device. Change the token when it has "
+                    "ended.")
+# The largest photo a story takes, before it is shrunk to the video frame (§11.2).
+STORY_PHOTO_MAX_BYTES = 50 * 1024 * 1024
+STORY_DEFAULT_SECONDS = 5
+# The job kinds that run on anemica: a token change waits until none runs or waits.
+VIDEO_KINDS = frozenset({"video", "story"})
 
 
 def _video_offered(ctx: AppContext) -> bool:
@@ -538,6 +557,10 @@ def create_app(settings: Settings) -> FastAPI:
     # What each account's waiting job in `feed_waiting` makes ("film" or "video"); an
     # account has at most one waiting job, so its kind is kept by account.
     app.state.feed_waiting_kinds = {}
+    # The shots of each account's story video while it waits or starts: (key, shots).
+    # One per account; a newer story replaces it (§11.2).
+    app.state.story_inputs = {}
+    app.state.story_runs = itertools.count(1)
     # True from a film's start until its thread hands over or ends — also while a
     # cancelled film still finishes its model call. `feed_building` goes to None at
     # once on Cancel (the page is free), but the device is not: a new film waits for
@@ -1962,15 +1985,22 @@ def create_app(settings: Settings) -> FastAPI:
         thread, which has no request. Call under `jobs_lock`. False when no film
         started — the memory is gone, or a step of the start failed (logged) — and then
         the slot and the page are as they were, so the caller moves on (§3.2)."""
+        group_id, shots = None, None
         try:
             ctx = context()
-            group_id = group_id_for_album_key(ctx.conn, owner_id, key)
-            if group_id is None:  # the memory went away while the film waited
-                return False
+            if kind == "story":
+                waiting = app.state.story_inputs.get(owner_id)
+                if waiting is None or waiting[0] != key:  # replaced or cancelled
+                    return False
+                shots = app.state.story_inputs.pop(owner_id)[1]
+            else:
+                group_id = group_id_for_album_key(ctx.conn, owner_id, key)
+                if group_id is None:  # the memory went away while the film waited
+                    return False
             client = ctx.settings.build_models_client()
             model = planner_model()
         except Exception:  # a film that cannot start must not hold the slot
-            logger.exception("starting the film for %s (%s) failed", key, language)
+            logger.exception("starting the %s for %s (%s) failed", kind, key, language)
             return False
         app.state.feed_run += 1
         run_id = app.state.feed_run
@@ -1987,6 +2017,12 @@ def create_app(settings: Settings) -> FastAPI:
             # ctx.conn is thread-local (§5), so this daemon thread opens its own
             # connection. Generation goes through the models service conveyor.
             try:
+                if kind == "story":
+                    build_story_video(ctx.conn, client, VideoStorage(
+                        audio=ctx.audio, originals=ctx.originals, derived=ctx.derived,
+                        videos=ctx.videos), owner_id, shots, language=language,
+                        progress=on_progress, cancelled=lambda: app.state.feed_run != run_id)
+                    return
                 if kind == "video":
                     build_video(ctx.conn, client, VideoStorage(
                         audio=ctx.audio, originals=ctx.originals, derived=ctx.derived,
@@ -2076,8 +2112,11 @@ def create_app(settings: Settings) -> FastAPI:
         # that is a guard in another function, and this must not depend on it.
         safe_key = html.escape(key, quote=True)
         safe_language = html.escape(language, quote=True)
-        base = f"/feed/{safe_key}/prepare" if kind == "film" else f"/feed/{safe_key}/video"
-        cancel = f"/feed/{safe_key}/cancel" if kind == "film" else f"/feed/{safe_key}/video/cancel"
+        base, cancel = {
+            "film": (f"/feed/{safe_key}/prepare", f"/feed/{safe_key}/cancel"),
+            "video": (f"/feed/{safe_key}/video", f"/feed/{safe_key}/video/cancel"),
+            "story": ("/library/videos/story", "/library/videos/story/cancel"),
+        }[kind]
         ui = ui_language()
         # Queued behind another job: say so and keep polling, rather than reloading
         # the page in a loop until our turn comes.
@@ -2202,28 +2241,120 @@ def create_app(settings: Settings) -> FastAPI:
                 "length": f"{minutes}:{seconds:02d}", "created": video.created_at[:10]}
 
     # --- the anemica caller token and the video from a story (TECH-276) -------------
+    def _require_video_admin() -> None:
+        """The Video service page is the administrator's; with login off, the box's one
+        user's (D4)."""
+        account = current_account()
+        if context().settings.require_login and (account is None or not account.is_admin):
+            raise HTTPException(status_code=403)
+
+    def _video_job_waits_or_runs() -> bool:
+        """Whether a video or story job runs, finishes a cancelled call or waits (call
+        under `jobs_lock`)."""
+        return ((app.state.feed_slot_busy and app.state.feed_kind in VIDEO_KINDS)
+                or (app.state.feed_queued is not None
+                    and app.state.feed_queued_kind in VIDEO_KINDS)
+                or any(kind in VIDEO_KINDS for kind in app.state.feed_waiting_kinds.values()))
+
+    def _admin_video_page(request: Request, error: str | None = None,
+                          status_code: int = 200) -> HTMLResponse:
+        spec = context().settings.build_models_client().video_spec()
+        return templates.TemplateResponse(request, "admin_video.html", {
+            "offered": spec.offered, "reason": spec.reason, "error": error},
+            status_code=status_code)
+
+    def _change_video_token(request: Request, csrf: str | None, change) -> Response:
+        """Run `change(models client)` unless a video job runs or waits (D11); a refusal
+        of the models service shows its reason on the page."""
+        _require_video_admin()
+        if is_cross_site(request) or lacks_same_origin_marker(request, csrf):
+            raise HTTPException(status_code=403)
+        client = context().settings.build_models_client()
+        with app.state.jobs_lock:
+            if _video_job_waits_or_runs():
+                raise HTTPException(status_code=409, detail=UserMessage(VIDEO_TOKEN_BUSY))
+            try:
+                change(client)
+            except httpx.HTTPStatusError as exc:
+                try:
+                    detail = exc.response.json().get("detail")
+                except ValueError:
+                    detail = None
+                reason = detail if isinstance(detail, str) and detail else translate(
+                    ui_language(), "The models service refused the change ({status}).",
+                    status=exc.response.status_code)
+                return _admin_video_page(request, reason, status_code=400)
+            except httpx.HTTPError:
+                return _admin_video_page(request, translate(
+                    ui_language(), "The models service cannot be reached."), status_code=502)
+        return RedirectResponse("/admin/video", status_code=303)
+
     @app.get("/admin/video", response_class=HTMLResponse)
     def admin_video(request: Request) -> HTMLResponse:
         """The Video service page: whether an anemica caller token is set (never the
         token), a field for a new one and Remove. The administrator only."""
-        return HTMLResponse("")
+        _require_video_admin()
+        return _admin_video_page(request)
 
     @app.post("/admin/video/token")
     def admin_video_token(request: Request, token: str = Form(default=""),
                           csrf: str | None = Form(default=None)) -> Response:
         """Hand a new anemica caller token to the models service, which checks and keeps it."""
-        return RedirectResponse("/admin/video", status_code=303)
+        answer = _change_video_token(request, csrf, lambda client: client.set_video_token(token))
+        if isinstance(answer, RedirectResponse):
+            logger.info("account %s set the anemica caller token", current_owner())
+        return answer
 
     @app.post("/admin/video/token/remove")
     def admin_video_token_remove(request: Request,
                                  csrf: str | None = Form(default=None)) -> Response:
         """Make the models service forget the anemica caller token."""
-        return RedirectResponse("/admin/video", status_code=303)
+        answer = _change_video_token(request, csrf, lambda client: client.clear_video_token())
+        if isinstance(answer, RedirectResponse):
+            logger.info("account %s removed the anemica caller token", current_owner())
+        return answer
+
+    def _story_job_here() -> tuple[str, str] | None:
+        """This account's story job that runs or waits, as (key, language), or None."""
+        owner_id = current_owner()
+        if (app.state.feed_building is not None and app.state.feed_kind == "story"
+                and app.state.feed_owner == owner_id):
+            return app.state.feed_building
+        if (app.state.feed_queued is not None and app.state.feed_queued_kind == "story"
+                and app.state.feed_queued_owner == owner_id):
+            return app.state.feed_queued
+        if app.state.feed_waiting_kinds.get(owner_id) == "story":
+            return next(((key, language) for waiting_owner, key, language
+                         in app.state.feed_waiting if waiting_owner == owner_id), None)
+        return None
+
+    def _story_page(request: Request, *, error: str | None = None, story: str = "",
+                    seconds: int = STORY_DEFAULT_SECONDS, status_code: int = 200) -> HTMLResponse:
+        ctx = context()
+        job = _story_job_here()
+        attempt = None if job is not None else latest_story_attempt(ctx.conn, current_owner())
+        problem, ready = None, None
+        if attempt is not None:
+            if attempt.status == "failed":
+                problem = attempt.error
+            elif attempt.status == "running" and not app.state.feed_slot_busy:
+                problem = translate(ui_language(), "The last video run was interrupted before "
+                                    "it finished — the app restarted. Nothing was saved. Make "
+                                    "it again.")
+            elif attempt.status == "ready":
+                ready = attempt.id
+        return templates.TemplateResponse(request, "video_story.html", {
+            "offered": _video_offered(ctx), "making": job is not None,
+            "progress_url": "/library/videos/story/progress",
+            "problem": problem, "ready": ready, "error": error, "story": story,
+            "seconds": seconds, "min_seconds": VIDEO_SERVICE.min_seconds,
+            "max_seconds": VIDEO_SERVICE.max_seconds, "max_photos": VIDEO_SERVICE.max_shots,
+        }, status_code=status_code)
 
     @app.get("/library/videos/story", response_class=HTMLResponse)
     def story_video_page(request: Request) -> HTMLResponse:
         """Video from a story: the form, the running job, or the last result."""
-        return HTMLResponse("")
+        return _story_page(request)
 
     @app.post("/library/videos/story")
     def story_video(
@@ -2235,14 +2366,52 @@ def create_app(settings: Settings) -> FastAPI:
     ) -> Response:
         """Make a video from a typed story and its photos: a job in the one generation
         slot (§3.2, §11.2). An accepted one costs a non-administrator one free token."""
+        if is_cross_site(request) or lacks_same_origin_marker(request, csrf):
+            raise HTTPException(status_code=403)
+        ctx = context()
+        if not _video_offered(ctx):
+            raise HTTPException(status_code=409, detail=UserMessage(NO_STORY_VIDEO_SERVICE))
+        given = seconds.strip()
+        length = int(given) if given.isascii() and given.isdigit() else 0
+        try:
+            pictures = []
+            # A form sent with no file chosen holds one empty part.
+            for number, upload in enumerate([upload for upload in photos if upload.filename],
+                                            start=1):
+                data = upload.file.read(STORY_PHOTO_MAX_BYTES + 1)
+                if len(data) > STORY_PHOTO_MAX_BYTES:
+                    raise StoryRefused("Photo {number} is larger than {limit} MB.",
+                                       number=number, limit=STORY_PHOTO_MAX_BYTES // 2**20)
+                pictures.append(data)
+            shots = story_shots(story, pictures, length)
+        except StoryRefused as refused:
+            return _story_page(request, error=refused.translated(ui_language()), story=story,
+                               seconds=length or STORY_DEFAULT_SECONDS, status_code=400)
+        if not spend_for(ctx, "video"):
+            raise HTTPException(status_code=402, detail=UserMessage(NO_TOKENS))
+        owner_id = current_owner()
+        key = f"story-{next(app.state.story_runs)}"
+        with app.state.jobs_lock:
+            app.state.story_inputs[owner_id] = (key, shots)
+            _request_job(key, ui_language(), owner_id, "story")
+        logger.info("account %s asked for a story video: %d photos", owner_id, len(shots))
         return RedirectResponse("/library/videos/story", status_code=303)
 
     @app.get("/library/videos/story/progress", response_class=HTMLResponse)
     def story_video_progress() -> HTMLResponse:
-        return HTMLResponse("")
+        job = _story_job_here()
+        if job is None:
+            return HTMLResponse("", headers={"HX-Refresh": "true"})
+        return _job_progress(job[0], job[1], "story")
 
     @app.post("/library/videos/story/cancel")
     def story_video_cancel(request: Request, csrf: str | None = Form(default=None)) -> Response:
+        if is_cross_site(request):
+            raise HTTPException(status_code=403)
+        owner_id = current_owner()
+        _cancel_job(owner_id, "story")
+        with app.state.jobs_lock:
+            app.state.story_inputs.pop(owner_id, None)
         return RedirectResponse("/library/videos/story", status_code=303)
 
     @app.get("/library/videos", response_class=HTMLResponse)

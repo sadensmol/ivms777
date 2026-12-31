@@ -59,7 +59,7 @@ class FaceImageRefused(ValueError):
 
 
 class VideoNotOffered(RuntimeError):
-    """The models service has no anemica secrets (design §5.1, §11.2). The HTTP layer
+    """The models service has no anemica caller token (design §5.1, §11.2). The HTTP layer
     answers 503."""
 
 
@@ -73,7 +73,7 @@ class VideoClipMissing(LookupError):
 
 
 class VideoServiceFailed(RuntimeError):
-    """The video service (anemica or its R2 bucket) refused, failed or could not be
+    """The video service (anemica) refused, failed or could not be
     reached. The HTTP layer answers 502 with the reason, which never holds a secret."""
 
 
@@ -321,7 +321,7 @@ class ModelBackend(Protocol):
         ...
 
     def film_clip(self, job: str, shot: int) -> bytes:
-        """The MP4 of one shot (0-based) of a job, read from the R2 bucket
+        """The MP4 of one shot (0-based) of a job, read through anemica's job API
         (`GET /video/films/{job}/clips/{shot}`). Raises `VideoClipMissing` when anemica
         saved no clip for it."""
         ...

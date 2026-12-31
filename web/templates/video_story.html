@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Video from a story") }} — ivms777{% endblock %}
+{% block content %}
+{# Video from a story (§11.2): a LEAF one level under the Generated videos grid (§13.1).
+   Story line n animates photo n; one line animates every photo. Close goes back to the
+   grid with its scroll. #}
+<section class="video-story">
+  <div class="video-head">
+    <a class="photo-close" href="/library/videos" title="{{ t("Back") }}"
+       onclick="return ivmsClose(event);">✕</a>
+    <p class="video-collection">{{ t("Generated videos") }}</p>
+  </div>
+  <h1>{{ t("Video from a story") }}</h1>
+  {% if making %}
+    <div hx-get="{{ progress_url }}" hx-trigger="load" hx-swap="outerHTML"></div>
+  {% else %}
+    {% if problem %}<p class="failed" role="alert">{{ problem }}</p>{% endif %}
+    {% if ready %}
+      <p class="video-story-ready">
+        <a class="video-primary" href="/video/{{ ready }}?ctx=videos"
+           onclick="location.replace(this.href);return false;">{{ t("▶ Play the video") }}</a>
+        <a class="video-download" href="/video/{{ ready }}/file?download=1" download>{{ t("↓ Download video") }}</a>
+      </p>
+    {% endif %}
+    {% if not offered %}
+      <p class="hint">{{ t("This device has no video service set up, so it cannot make a video of a story.") }}</p>
+    {% else %}
+      {% if error %}<p class="account-error" role="alert">{{ error }}</p>{% endif %}
+      <form class="video-story-form" method="post" action="/library/videos/story"
+            enctype="multipart/form-data" hx-boost="false">
+        {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
+        <label>{{ t("Story: one line for each photo, or one line for all") }}
+          <textarea name="story" rows="6" required>{{ story }}</textarea>
+        </label>
+        <label>{{ t("Photos, in story order (1 to {count})", count=max_photos) }}
+          <input type="file" name="photos" multiple accept="image/*" required>
+        </label>
+        <label>{{ t("Seconds per photo") }}
+          <input type="number" name="seconds" min="{{ min_seconds }}" max="{{ max_seconds }}"
+                 step="1" value="{{ seconds }}" required>
+        </label>
+        <button class="video-primary" type="submit">{{ t("Make video") }}</button>
+      </form>
+    {% endif %}
+  {% endif %}
+</section>
+<script>
+  // Close the leaf: go UP exactly ONE level, to the grid (§13.1 rule 5).
+  var ivmsOrigin = "/library/videos";
+  function ivmsClose(e) {
+    if (e) e.preventDefault();
+    if (history.length > 1) history.back();
+    else window.location.href = ivmsOrigin;
+    return false;
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !e.target.closest("textarea, input")) { ivmsClose(); }
+  });
+</script>
+{% endblock %}

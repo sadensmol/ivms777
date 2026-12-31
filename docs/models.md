@@ -59,7 +59,7 @@ What ships:
 | `music` | `musicgen-medium` (default on mac, mac-only) · `musicgen-small` (default on jetson/cloud) |
 | *(no slot)* `catalog.TRANSCRIBERS` | `whisper-large-v3-turbo` (the speech recognition of a take — its words, heard after it is saved; English + Russian; mac, jetson and cloud). Outside `CATALOG` and `SLOTS`: no user choice; `transcriber_for(profile)` names it. |
 | *(no slot)* `catalog.SPEAKER_EMBEDDERS` | `ecapa-voxceleb` (the speaker-similarity meter — a 192-value speaker embedding of a clip; mac only). Outside `CATALOG` and `SLOTS`: no user choice; `speaker_embedder_for(profile)` names it. |
-| *(no slot)* `catalog.VIDEO_SERVICE` | `anemica-wan2.2-i2v` (Make video, design §11.2: Wan 2.2 image-to-video on anemica, our own service, one job per film on a rented Vast.ai GPU; every profile, when the models service holds the anemica secrets). Nothing to fetch or load here; the entry declares only the limits of anemica's API. |
+| *(no slot)* `catalog.VIDEO_SERVICE` | `anemica-wan2.2-i2v` (Make video, design §11.2: Wan 2.2 image-to-video on anemica, our own service, one job per film on a rented Vast.ai GPU; every profile, when the models service keeps an anemica caller token). Nothing to fetch or load here; the entry declares only the limits of anemica's API. |
 | *(no slot)* `catalog.FACE_MODELS` | `buffalo-l` (the faces of a photo — a box, a score and a 512-value vector per face; mac, jetson and cloud; non-commercial weights). Outside `CATALOG` and `SLOTS`: no user choice; `face_model_for(profile)` names it. |
 
 Everything beyond the defaults carries an **estimated** `cost_mb` until it is
@@ -1021,13 +1021,13 @@ torch by chance.
 | | anemica · Wan 2.2 image-to-video |
 |---|---|
 | Where it runs | anemica, our own photo-to-video service: a Cloudflare Worker that rents one Vast.ai GPU per film job and runs ComfyUI with Wan 2.2 on it. Nothing runs or is fetched on this box |
-| API | `POST /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel` with a Bearer key; each clip read from the R2 bucket `anemica-films` with a read-only token (design §5.1) |
+| API | `https://anemica.sadensmol.com` (fixed in code): `POST /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/files/{name}` (each clip), `POST /jobs/{id}/cancel`, all with the caller token as Bearer key (design §5.1) |
 | Limits | at most 40 shots a job; whole seconds 1 to 30 a shot; a prompt of 1 to 2000 characters; a JPEG or PNG of at most 2 MiB; at most 24 MiB a request (`catalog.VIDEO_SERVICE`) |
 | Frame | 832×480; a long shot is chained by anemica from the last frame of each 5 s segment |
 | Profiles | mac, jetson, cloud |
 | Data | the film's photographs and its clips stay in R2 for 7 days |
 | Cost | money, not memory: one rented GPU per job, capped by anemica at 240 minutes and 8 USD a job by default |
-| Settings | `IVMS777_ANEMICA_URL`, `IVMS777_ANEMICA_API_KEY`, `IVMS777_ANEMICA_R2_ENDPOINT`, `IVMS777_ANEMICA_R2_ACCESS_KEY_ID`, `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY` (secrets of the models service only), `IVMS777_ANEMICA_R2_BUCKET` (default `anemica-films`) |
+| Settings | none: the administrator gives the anemica caller token on the Video service page; the models service keeps it in `IVMS777_VIDEO_TOKEN_FILE` (default `<data dir>/secrets/anemica-token`) |
 
 Why this one: LTX-Video 2B, the local model before TECH-186, needed 18 GB and never fit
 the jetson. Wan 2.2 moves better, and a rented GPU makes Make video work on every

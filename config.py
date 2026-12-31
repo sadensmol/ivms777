@@ -156,14 +156,6 @@ class Settings(BaseSettings):
     tunnel_metrics_url: str | None = None
     # The key that signs share links; unset, `share_secret_path` holds it.
     share_secret: str | None = None
-    # Make video's anemica job API and the R2 bucket its clips are read from (§5.1,
-    # §11.2). Secrets of the models service only; unset, no video is offered.
-    anemica_url: str | None = None
-    anemica_api_key: SecretStr | None = None
-    anemica_r2_endpoint: str | None = None
-    anemica_r2_bucket: str = "anemica-films"
-    anemica_r2_access_key_id: SecretStr | None = None
-    anemica_r2_secret_access_key: SecretStr | None = None
     # The file the models service keeps the anemica caller token in (§5.1, TECH-276);
     # unset, `data_dir/secrets/anemica-token`.
     video_token_file: Path | None = None
@@ -339,14 +331,6 @@ class Settings(BaseSettings):
     def video_token_path(self) -> Path:
         """Where the models service keeps the anemica caller token."""
         return self.video_token_file or self.data_dir / "secrets" / "anemica-token"
-
-    @property
-    def anemica_ready(self) -> bool:
-        """Whether every anemica and R2 secret is set (an empty value counts as unset)."""
-        values = (self.anemica_url, self.anemica_api_key, self.anemica_r2_endpoint,
-                  self.anemica_r2_access_key_id, self.anemica_r2_secret_access_key)
-        return all((value.get_secret_value() if isinstance(value, SecretStr) else value)
-                   for value in values)
 
     @model_validator(mode="after")
     def _apply_profile_defaults(self) -> "Settings":
