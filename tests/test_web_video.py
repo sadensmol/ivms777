@@ -5,8 +5,10 @@ the real `ModelsClient` contract, so the film job, the stitch and the store all 
 import io
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable, Sequence
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -1035,3 +1037,117 @@ def test_deleting_a_memory_leaves_the_running_story_video_alone(settings, monkey
     assert deleted.status_code == 303, deleted.status_code
     assert made, "the story video was cancelled by the memory delete"
     assert JOB not in held.cancelled
+
+
+# --- TECH-276: the story and the token in the one job line (§3.2, §11.2) ----------------
+
+PREPARE = f"/feed/{MEMORY}/prepare"
+STORY_PHOTO_LIMIT = 50 * 1024 * 1024
+
+
+class _HeldFilm:
+    """`build_presentation` of a film Prepare: holds the first film until `release` is
+    set and records each film's account and whether it was cancelled when it ended."""
+
+    def __init__(self) -> None:
+        self.ended: list[tuple[int, bool]] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self._lock = threading.Lock()
+
+    def __call__(self, conn, client, audio, owner_id, group_id, *, language, cancelled, **kw):
+        with self._lock:
+            first = not self.entered.is_set()
+            self.entered.set()
+        if first:
+            self.release.wait(JOB_WAIT_S)
+        with self._lock:
+            self.ended.append((owner_id, cancelled()))
+
+
+@pytest.fixture
+def film_line(tmp_path, monkeypatch):
+    settings = Settings(data_dir=tmp_path, use_fake_embedder=True, use_fake_inference=True,
+                        models_base_url="http://models.invalid:9000", require_login=True)
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    film = _HeldFilm()
+    monkeypatch.setattr("web.app.build_presentation", film)
+    anna, ben, cleo = (_signed_up(app, login) for login in ("line_anna", "line_ben",
+                                                            "line_cleo"))
+    conn = app.state.context.conn
+    for owner_id in (1, 2, 3):
+        make_ready_film(conn, _stores(settings), owner_id=owner_id, seconds=QUICK_SHOTS)
+    yield SimpleNamespace(app=app, conn=conn, fake=fake, film=film, anna=anna, ben=ben,
+                          cleo=cleo)
+    film.release.set()
+    _settle(app, fake)
+
+
+def _anna_film_runs(line) -> None:
+    line.anna.post(PREPARE, data={"lang": "en"})
+    assert line.film.entered.wait(EVENT_WAIT_S), "anna's film never started"
+
+
+def test_a_story_of_another_account_waits_behind_the_running_film_and_never_cancels_it(
+        film_line):
+    _anna_film_runs(film_line)
+    accepted = _post_story(film_line.ben, STORY, [_photo(RED), _photo(BLUE)])
+    waiting = _text(film_line.ben.get(STORY_PROGRESS).text).lower()
+    sent_while_the_film_runs = list(film_line.fake.films)
+    film_line.film.release.set()
+    made = _wait_until(lambda: bool(_ready_video_ids(film_line.conn, 2)))
+
+    assert accepted.status_code == 303, accepted.text
+    assert sent_while_the_film_runs == []
+    assert "waiting for" in waiting, waiting
+    assert made, "ben's story video was never made"
+    assert film_line.film.ended == [(1, False)]
+
+
+@pytest.mark.parametrize("wait", [
+    pytest.param(lambda line: _post_story(line.ben, STORY, [_photo(RED), _photo(BLUE)]),
+                 id="story-next-in-line"),
+    pytest.param(lambda line: (line.ben.post(PREPARE, data={"lang": "en"}),
+                               line.cleo.post(MAKE_VIDEO, data={"lang": "en"})),
+                 id="video-waiting-behind-a-film"),
+])
+def test_a_token_change_while_a_video_or_story_job_waits_is_refused_and_changes_nothing(
+        film_line, wait):
+    _anna_film_runs(film_line)
+    wait(film_line)
+    refused = film_line.anna.post(SAVE_TOKEN, data={"token": TOKEN})
+
+    assert refused.status_code == 409, refused.status_code
+    assert BUSY_LINE in _text(refused.text).lower(), _text(refused.text)
+    assert film_line.fake.tokens == []
+
+
+def test_a_token_change_is_taken_once_a_waiting_video_left_with_its_memory(film_line):
+    # Regression: a deleted memory's waiting video kept blocking every token change.
+    _anna_film_runs(film_line)
+    film_line.ben.post(PREPARE, data={"lang": "en"})
+    film_line.cleo.post(MAKE_VIDEO, data={"lang": "en"})
+    cleo_memory = film_line.conn.execute(
+        "SELECT id FROM groups WHERE owner_id = 3 AND kind = 'memory'").fetchone()[0]
+    deleted = film_line.cleo.post(f"/organize/memories/{cleo_memory}/delete")
+    saved = film_line.anna.post(SAVE_TOKEN, data={"token": TOKEN})
+
+    assert deleted.status_code == 303, deleted.status_code
+    assert saved.status_code == 303, saved.text
+    assert film_line.fake.tokens == [TOKEN]
+
+
+def test_a_story_refused_for_its_photo_count_reads_no_photo(settings, monkeypatch):
+    # Regression: every upload was read, up to 50 MB each, before the story was checked.
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    with TestClient(app) as browser:
+        refused = _post_story(browser, STORY, [b"\0" * (STORY_PHOTO_LIMIT + 1),
+                                               _photo(RED), _photo(BLUE)])
+
+    page = _text(refused.text)
+    assert refused.status_code == 400, refused.status_code
+    assert "2 lines and there are 3 photos" in page, page
+    assert "larger than" not in page, page
+    assert fake.films == []
