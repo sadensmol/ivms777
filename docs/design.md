@@ -4863,7 +4863,8 @@ that the seven top-level links swap without re-rendering the nav. The routes:
   login name and a **Log out** button. While no account exists, `/signup` says that
   the first account takes over the library already on the device. Beside the login
   the nav shows a non-administrator its tokens left ("100 tokens"), and the
-  administrator an **Accounts** link.
+  administrator an **Accounts** and a **Video service** link. With login off the nav
+  shows the **Video service** link after the seven top-level links.
 - **`/admin/accounts`** — the administrator's **Accounts** page (§3.2): every account,
   its creation date and tokens left, and a form to add tokens. A top-level page, not a
   grid with leaves.
