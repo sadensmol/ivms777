@@ -1,17 +1,13 @@
-"""The anemica film job client and the R2 clip reader of the `models` service (design
-§5.1, §11.2).
+"""The anemica film job client of the `models` service (design §5.1, §11.2).
 
-anemica animates a whole film on a rented GPU: `POST /jobs`, `GET /jobs/{id}` and
-`POST /jobs/{id}/cancel`, each with this device's Bearer key. Its API serves no video:
-each clip is read from anemica's R2 bucket with a read-only token. No reason this
-module raises holds the address, the key or the token.
+anemica animates a whole film on a rented GPU: `POST /jobs`, `GET /jobs/{id}`,
+`GET /jobs/{id}/files/{name}` and `POST /jobs/{id}/cancel`, each with the caller token the
+administrator gave in the app. The address is fixed in code (TECH-276). No reason this
+module raises holds the token.
 """
 
 import base64
-import datetime as dt
 import enum
-import hashlib
-import hmac
 import logging
 import re
 from collections.abc import Sequence
@@ -25,15 +21,23 @@ logger = logging.getLogger(__name__)
 JobId = NewType("JobId", str)
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+ANEMICA_URL = "https://anemica.sadensmol.com"
+# Any well-formed job id: anemica checks the key before the route, so a key it accepts
+# answers 404 for this job and a key it refuses answers 401.
+CHECK_JOB = JobId("00000000-0000-0000-0000-000000000000")
 START_TIMEOUT_S = 60.0
 CALL_TIMEOUT_S = 15.0
 CLIP_TIMEOUT_S = 120.0
-UNSIGNED_PAYLOAD = "UNSIGNED-PAYLOAD"
+_JOB_FILE = re.compile(r"shot-\d{2,}(\.mp4|-last\.png)")
 
 
 class AnemicaFailed(RuntimeError):
-    """anemica or R2 refused a call, failed it or could not be reached. The message is
-    the reason the film page shows."""
+    """anemica refused a call, failed it or could not be reached. The message is the
+    reason the film page shows."""
+
+
+class AnemicaFileMissing(AnemicaFailed):
+    """anemica has no such file for the job."""
 
 
 class JobState(enum.StrEnum):
@@ -100,8 +104,8 @@ def clip_key_of(job: JobId, key: str) -> bool:
 
 
 def _quiet_httpx() -> None:
-    # httpx logs every request at INFO with its full URL, and that URL holds the anemica
-    # address or the R2 endpoint, which are secrets (design §5.1).
+    # httpx logs every request at INFO with its full URL; keep the calls out of the log
+    # (design §5.1).
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
@@ -114,7 +118,7 @@ def _job_id(job: str) -> JobId:
 def _refusal(response: httpx.Response) -> AnemicaFailed:
     """The reason of a non-2xx anemica answer, from its status and its error only."""
     if response.status_code == 401:
-        return AnemicaFailed("The video service refused this device's API key (401).")
+        return AnemicaFailed("The video service refused this token (401).")
     try:
         error = response.json().get("error")
     except ValueError:
@@ -143,15 +147,14 @@ def _status(body: dict) -> JobStatus:
 
 
 class AnemicaClient:
-    def __init__(self, base_url: str, api_key: str,
-                 transport: httpx.BaseTransport | None = None) -> None:
+    def __init__(self, token: str, transport: httpx.BaseTransport | None = None) -> None:
         _quiet_httpx()
-        self._client = httpx.Client(base_url=base_url.rstrip("/"), transport=transport,
-                                    headers={"Authorization": f"Bearer {api_key}"})
+        self._client = httpx.Client(base_url=ANEMICA_URL, transport=transport,
+                                    headers={"Authorization": f"Bearer {token}"})
 
     def _call(self, method: str, path: str, *, timeout: float, body: dict | None = None
               ) -> httpx.Response:
-        # A pair change closes the replaced client; a call still on it raises RuntimeError.
+        # A token change closes the replaced client; a call still on it raises RuntimeError.
         try:
             response = self._client.request(method, path, json=body, timeout=timeout)
         except (httpx.HTTPError, RuntimeError) as exc:
@@ -178,6 +181,25 @@ class AnemicaClient:
             raise AnemicaFailed(f"The video service answered a job status it cannot read "
                                 f"({type(exc).__name__}).") from None
 
+    def check(self) -> None:
+        """Check that anemica accepts this client's token. Raises `AnemicaFailed` with the
+        reason when it does not."""
+        response = self._call("GET", f"/jobs/{CHECK_JOB}", timeout=CALL_TIMEOUT_S)
+        if response.status_code != 404:
+            raise _refusal(response)
+
+    def file(self, job: JobId, name: str) -> bytes:
+        """One file of the job, a clip or a last frame (`GET /jobs/{id}/files/{name}`)."""
+        if _JOB_FILE.fullmatch(name) is None:
+            raise AnemicaFailed("The video service file name is not a clip or a last frame.")
+        response = self._call("GET", f"/jobs/{_job_id(job)}/files/{name}",
+                              timeout=CLIP_TIMEOUT_S)
+        if response.status_code == 404:
+            raise AnemicaFileMissing(f"The video service has no file {name} for this job.")
+        if response.status_code != 200:
+            raise _refusal(response)
+        return response.content
+
     def cancel(self, job: JobId) -> None:
         """Cancel the job (`POST /jobs/{id}/cancel`); a job already finished counts as
         cancelled."""
@@ -189,48 +211,3 @@ class AnemicaClient:
     def close(self) -> None:
         self._client.close()
 
-
-class R2Reader:
-    def __init__(self, endpoint: str, bucket: str, access_key_id: str,
-                 secret_access_key: str, transport: httpx.BaseTransport | None = None) -> None:
-        _quiet_httpx()
-        self._endpoint = endpoint.rstrip("/")
-        self._bucket = bucket
-        self._access_key_id = access_key_id
-        self._secret_access_key = secret_access_key
-        self._client = httpx.Client(transport=transport)
-
-    def read(self, key: str) -> bytes:
-        """One object of the bucket, read with an AWS SigV4-signed GET."""
-        url = httpx.URL(f"{self._endpoint}/{self._bucket}/{key}")
-        try:
-            response = self._client.get(url, headers=self._signed(url), timeout=CLIP_TIMEOUT_S)
-        except httpx.HTTPError as exc:
-            raise AnemicaFailed(
-                f"The video service clip store cannot be reached ({type(exc).__name__}).") from None
-        if response.status_code != 200:
-            raise AnemicaFailed(
-                f"The video service clip store refused the clip ({response.status_code}).")
-        return response.content
-
-    def _signed(self, url: httpx.URL) -> dict[str, str]:
-        """The SigV4 headers of a GET of `url` (region `auto`, service `s3`)."""
-        now = dt.datetime.now(tz=dt.UTC)
-        stamp, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
-        host = url.netloc.decode("ascii")
-        headers = {"host": host, "x-amz-content-sha256": UNSIGNED_PAYLOAD, "x-amz-date": stamp}
-        signed = ";".join(sorted(headers))
-        canonical = "\n".join((
-            "GET", url.raw_path.decode("ascii").partition("?")[0], url.query.decode("ascii"),
-            "".join(f"{name}:{headers[name]}\n" for name in sorted(headers)), signed,
-            UNSIGNED_PAYLOAD))
-        scope = f"{day}/auto/s3/aws4_request"
-        to_sign = "\n".join(("AWS4-HMAC-SHA256", stamp, scope,
-                             hashlib.sha256(canonical.encode()).hexdigest()))
-        key = f"AWS4{self._secret_access_key}".encode()
-        for part in (day, "auto", "s3", "aws4_request"):
-            key = hmac.new(key, part.encode(), hashlib.sha256).digest()
-        signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
-        return {**headers, "authorization": (
-            f"AWS4-HMAC-SHA256 Credential={self._access_key_id}/{scope}, "
-            f"SignedHeaders={signed}, Signature={signature}")}

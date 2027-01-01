@@ -84,6 +84,7 @@ def test_organize_no_longer_links_to_voices(client):
 def test_the_nav_lists_seven_destinations_in_order(client):
     nav = _nav(client.get("/library").text)
     assert [e.attrs.get("href") for e in nav.descendants if e.tag == "a"] == [
-        "/upload", "/library", "/map", "/chat", "/organize", "/people", "/voices"]
+        "/upload", "/library", "/map", "/chat", "/organize", "/people", "/voices",
+        "/admin/video"]
     labels = [e.attrs.get("aria-label") for e in nav.descendants if e.tag == "button"]
     assert "Settings" in labels

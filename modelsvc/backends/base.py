@@ -59,7 +59,7 @@ class FaceImageRefused(ValueError):
 
 
 class VideoNotOffered(RuntimeError):
-    """The models service has no anemica secrets (design §5.1, §11.2). The HTTP layer
+    """The models service has no anemica caller token (design §5.1, §11.2). The HTTP layer
     answers 503."""
 
 
@@ -73,7 +73,7 @@ class VideoClipMissing(LookupError):
 
 
 class VideoServiceFailed(RuntimeError):
-    """The video service (anemica or its R2 bucket) refused, failed or could not be
+    """The video service (anemica) refused, failed or could not be
     reached. The HTTP layer answers 502 with the reason, which never holds a secret."""
 
 
@@ -293,12 +293,6 @@ class ModelBackend(Protocol):
         `{offered: True, model}` or `{offered: False, reason}`."""
         ...
 
-    def video_service(self) -> dict:
-        """Where the anemica pair in use comes from (design §5.1 `/video/service`):
-        `{source: settings | environment | none, token_hint, clip_store}`. Never the
-        address or the full token."""
-        ...
-
     def start_film(self, shots: list[dict]) -> str:
         """Start one film job (`POST /video/films`): `shots` are `{image: bytes, prompt,
         seconds: int}` in shot order. Returns the job id. Raises `VideoNotOffered`,
@@ -314,8 +308,20 @@ class ModelBackend(Protocol):
         """Cancel the job (`POST /video/films/{job}/cancel`): `{status}`."""
         ...
 
+    def set_video_token(self, token: str) -> dict:
+        """Keep the anemica caller token once anemica accepts it (`PUT /video/token`) and
+        answer as `video_spec`. Raises `VideoInputRefused` for a malformed token and
+        `VideoServiceFailed` when anemica refuses it or cannot be reached; the kept token
+        then stays."""
+        ...
+
+    def clear_video_token(self) -> dict:
+        """Forget the anemica caller token (`DELETE /video/token`) and answer as
+        `video_spec`."""
+        ...
+
     def film_clip(self, job: str, shot: int) -> bytes:
-        """The MP4 of one shot (0-based) of a job, read from the R2 bucket
+        """The MP4 of one shot (0-based) of a job, read through anemica's job API
         (`GET /video/films/{job}/clips/{shot}`). Raises `VideoClipMissing` when anemica
         saved no clip for it."""
         ...

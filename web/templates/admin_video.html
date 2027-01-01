@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ t("Video service") }} — ivms777{% endblock %}
+{% block content %}
+{# The administrator gives the anemica caller token here (§3.2, §11.2). The app passes it
+   to the models service, which checks and keeps it; the page never shows it back. #}
+<section class="video-service">
+  <h1>{{ t("Video service") }}</h1>
+  {% if offered %}
+    <p class="video-service-state on" role="status">{{ t("A token is set. Make video is offered.") }}</p>
+  {% else %}
+    <p class="video-service-state" role="status">{{ t(reason) if reason else t("Make video is not offered.") }}</p>
+  {% endif %}
+  {% if error %}<p class="account-error" role="alert">{{ error }}</p>{% endif %}
+  <form class="video-service-form" method="post" action="/admin/video/token" hx-boost="false">
+    {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
+    <label>{{ t("anemica caller token") }}
+      <input type="password" name="token" autocomplete="off" spellcheck="false" required
+             maxlength="512">
+    </label>
+    <button class="video-primary" type="submit">{{ t("Save the token") }}</button>
+  </form>
+  <p class="muted">{{ t("The token is checked with anemica before it is kept. It is kept only by the models service and is never shown here.") }}</p>
+  {% if offered %}
+    <form class="video-service-remove" method="post" action="/admin/video/token/remove" hx-boost="false">
+      {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
+      <button class="video-secondary" type="submit">{{ t("Remove the token") }}</button>
+    </form>
+  {% endif %}
+</section>
+{% endblock %}

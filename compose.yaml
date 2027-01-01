@@ -31,6 +31,8 @@ services:
       - ivms777-data:/data           # uploads, db, thumbnails — Docker volume only
     ports:
       - "8000:8000"
+    # `edge` only to read cloudflared's metrics (the quick tunnel's address, §11.4).
+    networks: [default, edge]
     depends_on: [models]
 
   worker:
@@ -50,24 +52,19 @@ services:
     environment:
       IVMS777_PROFILE: ${IVMS777_PROFILE:-mac}
       IVMS777_DATA_DIR: /data
-      # Make video's anemica job API and its R2 bucket (design §5.1, §11.2): secrets of
-      # this service only, taken from the deploying shell. A pair saved in Settings
-      # (/data/video-service.json) wins over the URL and key. Unset, no video is offered.
-      # compose.jetson.yaml and compose.cloud.yaml extend this service, so they inherit them.
-      IVMS777_ANEMICA_URL: ${IVMS777_ANEMICA_URL:-}
-      IVMS777_ANEMICA_API_KEY: ${IVMS777_ANEMICA_API_KEY:-}
-      IVMS777_ANEMICA_R2_ENDPOINT: ${IVMS777_ANEMICA_R2_ENDPOINT:-}
-      IVMS777_ANEMICA_R2_BUCKET: ${IVMS777_ANEMICA_R2_BUCKET:-anemica-films}
-      IVMS777_ANEMICA_R2_ACCESS_KEY_ID: ${IVMS777_ANEMICA_R2_ACCESS_KEY_ID:-}
-      IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY: ${IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY:-}
+      # Make video's anemica caller token (design §5.1, §11.2): the administrator gives it
+      # in the app, and this service alone keeps it, on a volume only it mounts.
+      IVMS777_VIDEO_TOKEN_FILE: /secrets/anemica-token
     volumes:
       - ivms777-data:/data
       - ivms777-models:/root/.cache/huggingface  # SigLIP/caption weights, downloaded once
+      - ivms777-secrets:/secrets                 # the anemica caller token (mode 0600)
 
   # The share-link player (design §11.4): its own process over the same data volume,
   # read-only on the main app's database. No models dependency, so a link opens while
   # the rest of the stack is down. Always live. No published port: only cloudflared
-  # reaches it.
+  # reaches it. It and cloudflared face the internet, so they are only on `edge`: they
+  # cannot reach the models service, whose routes have no caller authentication (§5.1).
   player:
     build: .
     command: ["uv", "run", "--no-sync", "uvicorn", "player.app:app_factory", "--factory",
@@ -77,6 +74,7 @@ services:
       IVMS777_DATA_DIR: /data
     volumes:
       - ivms777-data:/data
+    networks: [edge]
     restart: unless-stopped
 
   # The tunnel that gives the player a public HTTPS address (design §11.4). A quick
@@ -88,8 +86,13 @@ services:
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN:-}
     depends_on: [player]
+    networks: [edge]
     restart: unless-stopped
+
+networks:
+  edge:
 
 volumes:
   ivms777-data:
   ivms777-models:
+  ivms777-secrets:

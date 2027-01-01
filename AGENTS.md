@@ -37,11 +37,13 @@ serves links while the main app, the worker and the models service are all down.
 
 - Make video is the ONLY feature whose photographs leave the box: they go to anemica, our own service (a rented Vast.ai GPU and R2, deleted after 7 days). Every other inference stays on hardware you control (design §1, §11.2).
 - Only the models service talks to anemica; `app` and `worker` reach it through the models service, like every model.
-- The anemica address, its caller token and the R2 read token are secrets held only by the models service: never in the repo, the database, a log, a page, an API reply or a stored error. The address and token come from Settings, else from the models service environment; the R2 token only from that environment (TECH-216).
-- The administrator alone sets or clears the anemica address and token in Settings. `app` writes them to one private file of the data folder, and only the models service code reads the pair file; Settings shows only their source and the token's last 4 characters (TECH-216).
-- The anemica address and token are one pair: a Settings pair overrides the environment pair as a whole, and a token is never sent to an address from the other source (TECH-216).
-- The anemica address and token cannot change while a video runs or waits, so every video job can still be cancelled (TECH-216).
+- The anemica address is fixed in code, `https://anemica.sadensmol.com`; it is not a setting (TECH-276).
+- The anemica caller token is given in the running app by the administrator and kept only by the models service, in a file only it mounts; it is never in the repo, a log, a page, an API reply, a stored error or the database (TECH-276).
+- Clips are read through anemica's job API with the same caller token that started the job; ivms777 holds no R2 endpoint or R2 token (TECH-276).
+- The anemica caller token cannot change while a video runs or waits, or while an app start cancels interrupted videos, so every video job can still be cancelled (TECH-216, TECH-276).
 - A film job on a rented GPU costs money: every way out of a video job (Cancel, failure, an app restart) cancels the anemica job.
+- `make run-jetson-test` starts the Jetson stack on a separate test library that it empties at each start; it never touches the real library, the model caches or the anemica token (TECH-276).
+- Video from a story sends each typed story line as the prompt of its photo (or one line for every photo) and costs a non-administrator one free token, like Make video (TECH-276).
 
 ## Model downloads (TECH-208)
 

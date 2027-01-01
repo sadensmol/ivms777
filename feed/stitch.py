@@ -4,6 +4,7 @@ Every clip is scaled to 1280×720 at 24 fps (a portrait clip sits centred on a b
 copy of itself) and placed at its shot's time in the film. `cut` is a hard cut, `dip`
 fades through black, and every other transition is a dissolve. The narration plays from
 0 s, and the music runs under it at the player's levels, lowered while the voice speaks.
+A job with no narration (a story video) gets a silent sound track.
 The binary is the one the `imageio-ffmpeg` wheel ships, so no host needs a package.
 
 Times are counted in whole frames, so forty shots do not drift by forty roundings.
@@ -41,7 +42,7 @@ class PlacedClip:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StitchJob:
     clips: Sequence[PlacedClip]
-    narration: Path
+    narration: Path | None   # None: a silent sound track (a story video, §11.2)
     music: Path | None
     # Where the voice speaks, `(start, end)` in seconds — the music is lowered there.
     voice_spans: Sequence[tuple[float, float]]
@@ -71,7 +72,10 @@ def stitch(job: StitchJob) -> StitchResult:
     inputs: list[str] = []
     for clip in clips:
         inputs += ["-i", str(clip.path)]
-    inputs += ["-i", str(job.narration)]
+    if job.narration is None:
+        inputs += ["-f", "lavfi", "-i", f"anullsrc=r={AUDIO_RATE}:cl=stereo"]
+    else:
+        inputs += ["-i", str(job.narration)]
     if job.music is not None:
         inputs += ["-i", str(job.music)]
     graph = ";".join([*_picture(clips, job.seconds), *_sound(job, len(clips))])

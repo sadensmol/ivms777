@@ -13,11 +13,21 @@ fails loudly.
 """
 
 import logging
+import re
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import nullcontext
 
-from animation.anemica import AnemicaClient, AnemicaFailed, FilmShot, JobId, R2Reader, clip_key_of
+import httpx
+
+from animation.anemica import (
+    AnemicaClient,
+    AnemicaFailed,
+    AnemicaFileMissing,
+    FilmShot,
+    JobId,
+    clip_key_of,
+)
 from models import catalog
 from modelsvc.activity import Activity
 from modelsvc.backends.base import (
@@ -30,6 +40,7 @@ from modelsvc.backends.base import (
     TranscribeNotOffered,
     TranscribeRefused,
     VideoClipMissing,
+    VideoInputRefused,
     VideoNotOffered,
     VideoServiceFailed,
 )
@@ -42,13 +53,14 @@ from modelsvc.slots import (
     TRAIN_UNIT,
     catalog_payload,
 )
-from modelsvc.video_service import PairSource, VideoPair, token_hint
+from modelsvc.video_token import VideoTokenFile
 from modelsvc.voice_bakes import BakeNotOffered, BakeOnly, VoiceBakes, VoiceGate
 
 log = logging.getLogger(__name__)
 
-NO_PAIR = "the anemica address and caller token are not set up"
-NO_CLIP_STORE = "the clip store is not set up in the models service environment"
+NO_TOKEN = "no anemica token is set on this device"
+# What an HTTP header carries: printable ASCII, no space.
+_TOKEN = re.compile(r"[\x21-\x7e]{1,512}")
 
 
 class CompositeBackend:
@@ -69,9 +81,8 @@ class CompositeBackend:
         profile: str = "mac",
         activity: Activity | None = None,
         bakes: VoiceBakes | None = None,
-        anemica: AnemicaClient | None = None,
-        r2: R2Reader | None = None,
-        video_pair: Callable[[], VideoPair] | None = None,
+        video_token: VideoTokenFile | None = None,
+        anemica_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._embed = embed
         self._caption = caption
@@ -92,14 +103,10 @@ class CompositeBackend:
         self._activity = activity if activity is not None else Activity()
         self._bakes = bakes
         self._gate = bakes.gate if bakes is not None else VoiceGate()
-        # Make video's job API and the bucket its clips are read from (§5.1, §11.2).
-        # `video_pair` names the anemica pair in use on every call (Settings, else the
-        # environment); the client is rebuilt when it changes. Without it, `anemica` is a
-        # fixed client. `r2` is None when the clip store is not set up.
-        self._anemica = anemica
-        self._r2 = r2
-        self._video_pair = video_pair
-        self._anemica_of: tuple[str, str] | None = None
+        # Make video's anemica caller token (§5.1, §11.2); None: no video service here.
+        self._video_token = video_token
+        self._anemica_transport = anemica_transport
+        self._anemica: AnemicaClient | None = None
         self._anemica_lock = threading.Lock()
 
     # --- conveyor plumbing ---
@@ -248,53 +255,57 @@ class CompositeBackend:
                 "seconds": result["seconds"], "elapsed_s": result["elapsed_s"],
                 "pipeline": result["pipeline"]}
 
-    def _anemica_client(self) -> AnemicaClient | None:
-        if self._video_pair is None:
-            return self._anemica
-        pair = self._video_pair()
-        if pair.source is PairSource.NONE:
-            return None
+    def _kept_client(self) -> AnemicaClient | None:
         with self._anemica_lock:
-            if self._anemica is None or self._anemica_of != (pair.url, pair.token):
-                replaced = self._anemica
-                self._anemica = AnemicaClient(pair.url, pair.token)
-                if replaced is not None:
-                    replaced.close()
-                self._anemica_of = (pair.url, pair.token)
-                log.info("video service client built from the %s pair", pair.source)
+            if self._anemica is None and self._video_token is not None:
+                token = self._video_token.read()
+                if token is not None:
+                    self._anemica = AnemicaClient(token, transport=self._anemica_transport)
             return self._anemica
 
-    def _missing_video_part(self, anemica: AnemicaClient | None) -> tuple[str, str] | None:
+    def _video(self) -> AnemicaClient:
+        anemica = self._kept_client()
         if anemica is None:
-            return "address_and_token", NO_PAIR
-        if self._r2 is None:
-            return "clip_store", NO_CLIP_STORE
-        return None
-
-    def _video(self) -> tuple[AnemicaClient, R2Reader]:
-        anemica = self._anemica_client()
-        missing = self._missing_video_part(anemica)
-        if missing is not None:
-            raise VideoNotOffered(missing[1])
-        return anemica, self._r2
+            raise VideoNotOffered(NO_TOKEN)
+        return anemica
 
     def video_spec(self) -> dict:
-        missing = self._missing_video_part(self._anemica_client())
-        if missing is not None:
-            return {"offered": False, "missing": missing[0], "reason": missing[1]}
+        if self._kept_client() is None:
+            return {"offered": False, "reason": NO_TOKEN}
         return {"offered": True, "model": catalog.VIDEO_SERVICE.key}
 
-    def video_service(self) -> dict:
-        clip_store = self._r2 is not None
-        if self._video_pair is None:
-            source = PairSource.NONE if self._anemica is None else PairSource.ENVIRONMENT
-            return {"source": source.value, "token_hint": None, "clip_store": clip_store}
-        pair = self._video_pair()
-        return {"source": pair.source.value, "token_hint": token_hint(pair.token),
-                "clip_store": clip_store}
+    def set_video_token(self, token: str) -> dict:
+        if self._video_token is None:
+            raise VideoNotOffered(NO_TOKEN)
+        if _TOKEN.fullmatch(token) is None:
+            raise VideoInputRefused(
+                "the token is empty, longer than 512 characters or holds characters a "
+                "header cannot carry")
+        anemica = AnemicaClient(token, transport=self._anemica_transport)
+        with self._anemica_lock:
+            try:
+                anemica.check()
+            except AnemicaFailed as exc:
+                raise VideoServiceFailed(str(exc)) from exc
+            self._video_token.write(token)
+            replaced, self._anemica = self._anemica, anemica
+        if replaced is not None:
+            replaced.close()
+        log.info("anemica caller token kept")
+        return self.video_spec()
+
+    def clear_video_token(self) -> dict:
+        with self._anemica_lock:
+            if self._video_token is not None:
+                self._video_token.clear()
+            replaced, self._anemica = self._anemica, None
+        if replaced is not None:
+            replaced.close()
+        log.info("anemica caller token removed")
+        return self.video_spec()
 
     def start_film(self, shots: list[dict]) -> str:
-        anemica, _ = self._video()
+        anemica = self._video()
         film = [FilmShot(photo=shot["image"], prompt=shot["prompt"], seconds=shot["seconds"])
                 for shot in shots]
         try:
@@ -303,7 +314,7 @@ class CompositeBackend:
             raise VideoServiceFailed(str(exc)) from exc
 
     def film_status(self, job: str) -> dict:
-        anemica, _ = self._video()
+        anemica = self._video()
         try:
             status = anemica.status(JobId(job))
         except AnemicaFailed as exc:
@@ -315,7 +326,7 @@ class CompositeBackend:
                 "shots_ready": [clip.shot - 1 for clip in status.clips]}
 
     def cancel_film(self, job: str) -> dict:
-        anemica, _ = self._video()
+        anemica = self._video()
         try:
             anemica.cancel(JobId(job))
         except AnemicaFailed as exc:
@@ -323,7 +334,7 @@ class CompositeBackend:
         return {"status": "cancelled"}
 
     def film_clip(self, job: str, shot: int) -> bytes:
-        anemica, r2 = self._video()
+        anemica = self._video()
         try:
             status = anemica.status(JobId(job))
         except AnemicaFailed as exc:
@@ -335,7 +346,9 @@ class CompositeBackend:
             raise VideoServiceFailed(
                 f"the video service named a clip outside this job for shot {shot + 1}")
         try:
-            return r2.read(key)
+            return anemica.file(JobId(job), key.rsplit("/", 1)[1])
+        except AnemicaFileMissing as exc:
+            raise VideoClipMissing(str(exc)) from exc
         except AnemicaFailed as exc:
             raise VideoServiceFailed(str(exc)) from exc
 

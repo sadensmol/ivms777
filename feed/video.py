@@ -1,11 +1,13 @@
-"""Making a real video from a ready memory film (design §11.2).
+"""Making a real video from a ready memory film or from a typed story (design §11.2).
 
 Runs OFFLINE, on a background thread, from the film already stored for that memory and
 language: its shots, their times and transitions, the story line under each shot, the
 narration and the music. Every shot is animated in ONE film job on anemica (Wan 2.2 on a
 rented GPU), reached through the `models` service; the job is polled for its stage and
 each shot's clip is fetched when it ends. ffmpeg joins them (`feed/stitch.py`) and the
-result is saved to the library as a generated video (`feed/video_store.py`).
+result is saved to the library as a generated video (`feed/video_store.py`). A story
+video sends each typed story line as the prompt of its uploaded photo, as typed, and its
+clips play back to back over a silent sound track.
 
 No models, no torch, no secret: this module is a thin client (CLAUDE.md § "One model
 process").
@@ -19,6 +21,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,8 +40,10 @@ from feed.video_store import (
     fail_video,
     finish_video,
     note_job,
+    start_story_video,
     start_video,
 )
+from i18n import UserMessage
 from inference.models_client import FilmShot, FilmStatus
 from models.catalog import VIDEO_SERVICE
 from storage.base import Storage
@@ -90,6 +95,8 @@ JOB_STAGES = {
 
 
 STAGES_AT = dict(STAGES)
+# A story video's title is its first line, cut to this.
+STORY_TITLE_CHARS = 60
 
 
 class VideoFailed(RuntimeError):
@@ -111,6 +118,149 @@ class VideoStorage:
     originals: Storage  # the photographs to animate
     derived: Storage    # their thumbnails
     videos: Storage     # where the MP4 and its poster are written
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StoryShot:
+    """One shot of a story video: an upright JPEG, its story line and its whole seconds."""
+
+    photo: bytes
+    prompt: str
+    seconds: int
+
+
+class StoryRefused(UserMessage):
+    """A story or photos the video service would refuse; the message is the reason the
+    story page shows."""
+
+
+def story_shots(story: str, photos: Sequence[bytes], seconds: int) -> list[StoryShot]:
+    """The shots of a typed story (§11.2): story line n with photo n, or the one line with
+    every photo. Raises `StoryRefused` with the reason."""
+    prompts = story_prompts(story, len(photos), seconds)
+    return [StoryShot(photo=story_photo(data, number), prompt=prompt, seconds=seconds)
+            for number, (data, prompt) in enumerate(zip(photos, prompts, strict=True), start=1)]
+
+
+def story_prompts(story: str, photo_count: int, seconds: int) -> list[str]:
+    """The prompt of each of `photo_count` photos of a typed story (§11.2), checked before
+    any photo is read. Raises `StoryRefused` with the reason."""
+    lines = [line.strip() for line in story.splitlines() if line.strip()]
+    if not lines:
+        raise StoryRefused("Type the story: one line for each photo, or one line for all.")
+    for number, line in enumerate(lines, start=1):
+        if len(line) > VIDEO_SERVICE.max_prompt_chars:
+            raise StoryRefused("Line {number} of the story is longer than {limit} characters.",
+                               number=number, limit=VIDEO_SERVICE.max_prompt_chars)
+    if not photo_count:
+        raise StoryRefused("Add at least one photo.")
+    if photo_count > VIDEO_SERVICE.max_shots:
+        raise StoryRefused("The video service animates at most {limit} photos, and this "
+                           "story has {count}.", limit=VIDEO_SERVICE.max_shots,
+                           count=photo_count)
+    if not VIDEO_SERVICE.min_seconds <= seconds <= VIDEO_SERVICE.max_seconds:
+        raise StoryRefused("Each photo plays for {low} to {high} seconds.",
+                           low=VIDEO_SERVICE.min_seconds, high=VIDEO_SERVICE.max_seconds)
+    if len(lines) != 1 and len(lines) != photo_count:
+        raise StoryRefused("The story has {lines} lines and there are {count} photos: write "
+                           "one line for each photo, or one line for all.",
+                           lines=len(lines), count=photo_count)
+    return lines * photo_count if len(lines) == 1 else lines
+
+
+def story_photo(data: bytes, number: int) -> bytes:
+    """Photo `number` of a story as the upright, shrunk JPEG the video service gets.
+    Raises `StoryRefused` when it cannot be read as a picture."""
+    try:
+        return _upright_jpeg(data)
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise StoryRefused("Photo {number} cannot be read as a picture.",
+                           number=number) from exc
+
+
+def build_story_video(
+    conn: sqlite3.Connection,
+    client,
+    stores: VideoStorage,
+    owner_id: int,
+    shots: Sequence[StoryShot],
+    *,
+    language: str,
+    progress=None,
+    cancelled=None,
+    workdir: Path | None = None,
+) -> int | None:
+    """Make, store and record the video of a typed story (§11.2). Returns the id of the
+    ready `videos` row. Progress, Cancel and failures behave as in `build_video`."""
+    reached = [0.0]
+
+    def step(stage: str, fraction: float | None = None) -> None:
+        if cancelled is not None and cancelled():
+            raise Cancelled(stage)
+        reached[0] = max(reached[0], STAGES_AT[stage] if fraction is None else fraction)
+        if progress is not None:
+            progress(stage, reached[0])
+
+    step("waiting for a GPU")
+    video_id = start_story_video(conn, owner_id, language,
+                                 shots[0].prompt[:STORY_TITLE_CHARS] if shots else "")
+    logger.info("story video %s of owner %s started: %d shots", video_id, owner_id, len(shots))
+    folder = workdir or Path(tempfile.mkdtemp(prefix="ivms777-story-"))
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        finished = _make_story(conn, client, stores, video_id, shots, step, cancelled, folder)
+        finish_video(conn, stores.videos, video_id, finished)
+    except Cancelled:
+        drop_attempt(conn, video_id)
+        logger.info("story video %s cancelled", video_id)
+        raise
+    except Exception as exc:
+        reason = _reason(exc)
+        fail_video(conn, video_id, reason)
+        logger.error("story video %s failed: %s", video_id, reason)
+        raise VideoFailed(reason) from exc
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    logger.info("story video %s saved: %.1f s, %d bytes", video_id, finished.seconds,
+                finished.bytes)
+    return video_id
+
+
+def _make_story(conn: sqlite3.Connection, client, stores: VideoStorage, video_id: int,
+                shots: Sequence[StoryShot], step, cancelled, folder: Path) -> FinishedVideo:
+    if not shots:
+        raise VideoFailed("This story has no photo to animate.")
+    job = client.start_film([FilmShot(image=shot.photo, prompt=shot.prompt,
+                                      seconds=shot.seconds) for shot in shots])
+    note_job(conn, video_id, job)
+    logger.info("story video %s: film job %s started, %d shots", video_id, job, len(shots))
+    paths = _run_job(client, job, len(shots), step, cancelled, folder)
+
+    step("joining the shots")
+    placed, at = [], 0
+    for path, shot in zip(paths, shots, strict=True):
+        placed.append(PlacedClip(path=path, at=float(at), seconds=float(shot.seconds),
+                                 transition="cut", transition_seconds=0.0))
+        at += shot.seconds
+    out, poster = folder / "video.mp4", folder / "poster.jpg"
+    made = stitch(StitchJob(clips=placed, narration=None, music=None, voice_spans=[],
+                            seconds=float(at), out=out, poster=poster))
+
+    step("saving the video")
+    data, picture = out.read_bytes(), poster.read_bytes()
+    storage_key = content_key(hashlib.sha256(data).hexdigest(), ".mp4")
+    poster_key = content_key(hashlib.sha256(picture).hexdigest(), ".jpg")
+    stores.videos.write(storage_key, data)
+    stores.videos.write(poster_key, picture)
+    return FinishedVideo(
+        storage_key=storage_key, poster_key=poster_key, seconds=made.seconds,
+        width=made.width, height=made.height, bytes=made.bytes, model=VIDEO_SERVICE.key,
+        decisions={
+            "job": job,
+            "story": [shot.prompt for shot in shots],
+            "clips": [{"shot": index, "seconds": shot.seconds}
+                      for index, shot in enumerate(shots)],
+        })
 
 
 def plan_clips(timeline: dict) -> list[ClipPlan]:
@@ -313,6 +463,10 @@ def _poll(client, job: str, step, cancelled) -> FilmStatus:
                 raise
             logger.warning("film job %s: status call %d failed in a row", job, errors)
             status = None
+        # A Cancel pressed while the call was in flight wins over the answer: the job is
+        # cancelled even when it has just ended.
+        if cancelled is not None and cancelled():
+            raise Cancelled("the film job")
         if status is not None:
             if status.status in ("succeeded", "failed", "cancelled"):
                 return status
@@ -391,11 +545,17 @@ def _picture(conn: sqlite3.Connection, stores: VideoStorage, owner_id: int,
     else:
         raise VideoFailed(f"photo {photo_id} of this film has no stored picture")
     try:
-        with Image.open(io.BytesIO(data)) as image:
-            image.load()
-            upright = ImageOps.exif_transpose(image).convert("RGB")
+        return _upright_jpeg(data)
     except (UnidentifiedImageError, OSError) as exc:
         raise VideoFailed(f"photo {photo_id} of this film cannot be read: {exc}") from exc
+
+
+def _upright_jpeg(data: bytes) -> bytes:
+    """The picture made upright, shrunk to the frame the video service renders and saved as
+    JPEG. Raises `OSError` when it cannot be read."""
+    with Image.open(io.BytesIO(data)) as image:
+        image.load()
+        upright = ImageOps.exif_transpose(image).convert("RGB")
     upright.thumbnail((IMAGE_EDGE, IMAGE_EDGE))
     buffer = io.BytesIO()
     upright.save(buffer, format="JPEG", quality=92)
@@ -422,7 +582,7 @@ def _reason(exc: Exception) -> str:
         except ValueError:
             detail = None
         if exc.response.status_code == 401:
-            return "The video service refused this device's API key"
+            return "The video service refused the anemica token"
         return f"The video service failed ({exc.response.status_code}): {detail or exc}"
     if isinstance(exc, httpx.HTTPError):
         return f"The video service cannot be reached through the models service: {exc}"

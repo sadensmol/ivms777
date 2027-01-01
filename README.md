@@ -150,9 +150,9 @@ server: it is the browser recording what it plays. For a video made on the serve
 A ready film also offers **Make video** (design §11.2), on every profile. It needs no
 browser: you can close the page while it runs.
 
-- **anemica**, our own photo-to-video service, animates every photograph of the film
-  with Wan 2.2 on a Vast.ai GPU rented for that one job, steered by the story line, the
-  photo's description and its tags. This is the one feature whose photographs leave the
+- **anemica**, our own photo-to-video service at `https://anemica.sadensmol.com`,
+  animates every photograph of the film with Wan 2.2 on a Vast.ai GPU rented for that
+  one job, steered by the story line, the photo's description and its tags. This is the one feature whose photographs leave the
   box: anemica keeps them and the clips in its R2 bucket for 7 days.
 - ffmpeg joins the clips at the film's times and transitions, with the narration and
   the music under it, into one 1280×720 MP4.
@@ -163,15 +163,30 @@ browser: you can close the page while it runs.
   the shots, …), a percentage and Cancel. Cancel, a failure and an app restart cancel
   the rented GPU's job. Making it again replaces the old video once the new one is
   finished.
-- To turn it on, the models service needs the anemica address and a caller token from
-  the anemica admin page, and the clip store. The administrator enters the address and
-  token in **Settings (⚙) → Video service (anemica)**; or give them to the models
-  service as `IVMS777_ANEMICA_URL` and `IVMS777_ANEMICA_API_KEY`. A pair saved in
-  Settings wins, and **Clear** goes back to the environment pair, with no restart. The
-  clip store is always the environment: `IVMS777_ANEMICA_R2_ENDPOINT`,
-  `IVMS777_ANEMICA_R2_ACCESS_KEY_ID` and `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY` (a
-  read-only R2 token), in the shell that runs `make up` or the compose deploy. They are
-  secrets: never commit them. When a part is missing, the film page names it.
+- To turn it on, the administrator opens **Video service** in the nav (`/admin/video`;
+  with login off, the one user) and pastes the anemica caller token. The models service
+  checks it with anemica, keeps it in a file only it can read
+  (`<data dir>/secrets/anemica-token`; in compose the `ivms777-secrets` volume), and
+  Make video is offered at once, with no restart. The page never shows the token back.
+  The same token also reads the clips through anemica's job API: no R2 endpoint or R2
+  token is needed. Without a token the film page says no video service is set up.
+  The `IVMS777_ANEMICA_*` environment settings of earlier versions are no longer read:
+  enter the token on the page once.
+- The token cannot change while a video job runs or waits: the page says so. Remove
+  turns Make video off.
+
+### Video from a story
+
+**Library → Generated videos → Video from a story** (design §11.2) makes a video from a
+story you type and photos you upload with it, so it works on an empty library.
+
+- Write one line for each photo, or one line for all of them, add 1 to 40 photos in
+  story order, and set the seconds per photo (1 to 30, default 5). Line n animates photo
+  n; each line goes to anemica as you typed it.
+- The video is the clips back to back with a silent sound track. It shows a stage, a
+  percentage and Cancel, like Make video, and lands in **Generated videos** to play and
+  download. It costs a non-administrator one free token.
+- The photos are not added to the library.
 
 ## Share a link on the internet
 
@@ -321,13 +336,20 @@ make run-jetson   # set MAXN, build + start the stack → http://<jetson>:8000
 
 Then open `http://<jetson>:8000/upload`.
 
+**Test mode.** `make run-jetson-test` starts the same stack on a separate, new empty test
+library with no anemica token, both emptied at each test start: sign up as the first
+account, give the anemica token on **Video service**, and try **Video from a story**. The
+real library, the downloaded models and the real anemica token are kept and never mounted
+in test mode; `make run-jetson` shows them again.
+
 **Accounts (design §3.2).** Every page needs a login. Open `/signup` and **create your
 account first, right after the first deploy with accounts**: the first account created
 takes over the library already on the device. Anyone on the network can create an
 account; each account sees only its own library, and the model choices are shared by
 all accounts. The first account is the administrator: its **Accounts** page shows every
 account's free tokens and adds more. Every other account gets `IVMS777_FREE_TOKENS`
-(default 100) free tokens; a chat question or a film Prepare costs one.
+(default 100) free tokens; a chat question, a film Prepare, a Make video or a Video
+from a story costs one.
 `IVMS777_REQUIRE_LOGIN=false` turns login off (one owner, as before).
 
 **Redeploys are announced.** A later `make run-jetson` builds the images, tells every

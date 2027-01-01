@@ -156,15 +156,9 @@ class Settings(BaseSettings):
     tunnel_metrics_url: str | None = None
     # The key that signs share links; unset, `share_secret_path` holds it.
     share_secret: str | None = None
-    # Make video's anemica job API and the R2 bucket its clips are read from (§5.1,
-    # §11.2). Secrets of the models service only. The address and key are the
-    # environment pair: a pair saved in Settings (`video_service_path`) wins over them.
-    anemica_url: str | None = None
-    anemica_api_key: SecretStr | None = None
-    anemica_r2_endpoint: str | None = None
-    anemica_r2_bucket: str = "anemica-films"
-    anemica_r2_access_key_id: SecretStr | None = None
-    anemica_r2_secret_access_key: SecretStr | None = None
+    # The file the models service keeps the anemica caller token in (§5.1, TECH-276);
+    # unset, `data_dir/secrets/anemica-token`.
+    video_token_file: Path | None = None
     # Account email and the bot check of the public account forms (§3.2), through
     # Cloudflare. Secrets of `app` only. Without all three email keys and with login on,
     # the account pages refuse with an error; the Turnstile check runs only when both of
@@ -334,21 +328,9 @@ class Settings(BaseSettings):
         return f"http://localhost:{self.llm_port}/health"
 
     @property
-    def anemica_ready(self) -> bool:
-        """Whether every anemica and R2 secret is set (an empty value counts as unset)."""
-        values = (self.anemica_url, self.anemica_api_key, self.anemica_r2_endpoint,
-                  self.anemica_r2_access_key_id, self.anemica_r2_secret_access_key)
-        return all((value.get_secret_value() if isinstance(value, SecretStr) else value)
-                   for value in values)
-
-    @property
-    def anemica_clip_store_ready(self) -> bool:
-        """Whether every R2 value of the clip store is set (an empty value counts as
-        unset)."""
-        values = (self.anemica_r2_endpoint, self.anemica_r2_access_key_id,
-                  self.anemica_r2_secret_access_key)
-        return all((value.get_secret_value() if isinstance(value, SecretStr) else value)
-                   for value in values)
+    def video_token_path(self) -> Path:
+        """Where the models service keeps the anemica caller token."""
+        return self.video_token_file or self.data_dir / "secrets" / "anemica-token"
 
     @model_validator(mode="after")
     def _apply_profile_defaults(self) -> "Settings":
@@ -356,12 +338,6 @@ class Settings(BaseSettings):
             if getattr(self, key) is None:
                 object.__setattr__(self, key, value)
         return self
-
-    @property
-    def video_service_path(self) -> Path:
-        """The anemica address and caller token saved in Settings (§5.1): written by
-        `app`, read only by the models service."""
-        return self.data_dir / "video-service.json"
 
     @property
     def db_path(self) -> Path:

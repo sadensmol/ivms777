@@ -37,19 +37,6 @@ class VideoSpec:
     offered: bool
     model: str | None
     reason: str | None
-    # `address_and_token` or `clip_store` when not offered for want of that part.
-    missing: str | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class VideoServiceStatus:
-    """Where the anemica pair in use comes from (`GET /video/service`, design §5.1):
-    `source` is `settings`, `environment` or `none`; `token_hint` the token's last 4
-    characters."""
-
-    source: str
-    token_hint: str | None
-    clip_store: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -413,16 +400,25 @@ class ModelsClient:
                              reason="the models service cannot be reached")
         body = response.json()
         return VideoSpec(offered=bool(body["offered"]), model=body.get("model"),
-                         reason=body.get("reason"), missing=body.get("missing"))
+                         reason=body.get("reason"))
 
-    def video_service(self, *, timeout: float = 3.0) -> VideoServiceStatus:
-        """Where the anemica pair in use comes from (`GET /video/service`). A non-2xx
-        raises `httpx.HTTPStatusError`."""
-        response = self._client.get("/video/service", timeout=timeout)
+    def set_video_token(self, token: str, *, timeout: float = 30.0) -> VideoSpec:
+        """Hand the anemica caller token to the models service (`PUT /video/token`), which
+        checks it with anemica and keeps it. A refusal raises `httpx.HTTPStatusError`; its
+        `detail` is the reason."""
+        response = self._client.put("/video/token", json={"token": token}, timeout=timeout)
         response.raise_for_status()
         body = response.json()
-        return VideoServiceStatus(source=str(body["source"]), token_hint=body.get("token_hint"),
-                                  clip_store=bool(body["clip_store"]))
+        return VideoSpec(offered=bool(body["offered"]), model=body.get("model"),
+                         reason=body.get("reason"))
+
+    def clear_video_token(self, *, timeout: float = 30.0) -> VideoSpec:
+        """Make the models service forget the anemica caller token (`DELETE /video/token`)."""
+        response = self._client.delete("/video/token", timeout=timeout)
+        response.raise_for_status()
+        body = response.json()
+        return VideoSpec(offered=bool(body["offered"]), model=body.get("model"),
+                         reason=body.get("reason"))
 
     def start_film(self, shots: list[FilmShot], *, timeout: float = 120.0) -> str:
         """Start one film job (`POST /video/films`) and return its id. A non-2xx raises

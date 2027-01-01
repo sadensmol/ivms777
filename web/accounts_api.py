@@ -215,6 +215,7 @@ def register(
     templates.env.globals["account_is_admin"] = _is_admin
     templates.env.globals["csrf_token"] = current_csrf
     templates.env.globals["account_tokens"] = lambda: nav_tokens(context(), current_account())
+    templates.env.globals["login_required"] = lambda: context().settings.require_login
 
     def _require_admin() -> None:
         if not context().settings.require_login:

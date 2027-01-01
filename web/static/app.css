@@ -824,3 +824,40 @@ a.face-group-card:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2p
 .video-player { width: 100%; max-height: 75vh; background: #000; }
 .video-panel h2 { margin: 0 0 4px; }
 .video-meta { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; color: #888; }
+
+/* The Video service page and Video from a story (§11.2, §13). */
+.video-service, .video-story { max-width: 34rem; }
+.video-service-state { color: #bbb; }
+.video-service-state.on { color: #8fc98f; }
+.video-service-form, .video-story-form { display: flex; flex-direction: column; gap: 0.9rem; }
+.video-service-form label, .video-story-form label { display: flex; flex-direction: column;
+  gap: 0.35rem; color: #bbb; }
+.video-service-form input, .video-story-form input, .video-story-form textarea {
+  padding: 10px 14px; border-radius: 10px; border: 1px solid #333; background: #1a1a1a;
+  color: #eee; font: inherit; }
+.video-story-form textarea { min-height: 8rem; resize: vertical; box-sizing: border-box; }
+.video-service-form input:focus, .video-story-form input:focus,
+.video-story-form textarea:focus { outline: none; border-color: #2d5bd7;
+  box-shadow: 0 0 0 3px rgba(45,91,215,0.25); }
+.video-story-form input[type="file"] { padding: 8px 10px; }
+.video-story-form input[type="file"]::file-selector-button { margin-right: 10px;
+  padding: 6px 12px; border-radius: 8px; border: 1px solid #3a3a3a; background: #2a2a2a;
+  color: #ddd; font: inherit; cursor: pointer; }
+.video-story-form input[type="number"] { max-width: 7rem; }
+.video-primary { align-self: flex-start; display: inline-block; padding: 10px 18px;
+  border-radius: 10px; border: 0; background: #2d5bd7; color: #fff; font: inherit;
+  font-weight: 600; text-decoration: none; cursor: pointer; }
+.video-primary:hover { background: #3a68e4; }
+.video-secondary { padding: 8px 14px; border-radius: 10px; border: 1px solid #3a3a3a;
+  background: #1e1e1e; color: #ddd; font: inherit; cursor: pointer; }
+.video-secondary:hover { background: #2a2a2a; }
+.video-service-remove { margin-top: 1rem; }
+.library-toolbar .video-primary { margin-top: 8px; }
+.video-story-ready { display: flex; align-items: center; gap: 16px; }
+.video-story .feed-progress { max-width: 30rem; }
+.video-story .feed-bar { height: 8px; border-radius: 4px; background: #262626; overflow: hidden; }
+.video-story .feed-bar span { display: block; height: 100%; background: #2d5bd7; }
+.video-story .feed-step { color: #bbb; }
+.video-story .feed-progress form { margin: 0; }
+.video-story .feed-cancel { padding: 8px 14px; border-radius: 10px; border: 1px solid #3a3a3a;
+  background: #1e1e1e; color: #ddd; font: inherit; cursor: pointer; }

@@ -73,7 +73,7 @@ PLAYER_PORT     ?= 8001
 TUNNEL_METRICS  ?= localhost:20250
 
 .DEFAULT_GOAL := help
-.PHONY: up models player player-stop set-maxn-jetson run-jetson stop-jetson clean-jetson test lint llama-mac llama-stop llama-rebuild clean help
+.PHONY: up models player player-stop set-maxn-jetson run-jetson run-jetson-test stop-jetson clean-jetson test lint llama-mac llama-stop llama-rebuild clean help
 
 # The models service reloads too (--reload), scoped to the packages it actually
 # imports. Without it, every change to a backend, a slot rule or an audio child needed
@@ -91,13 +91,12 @@ models: ## Download every model the app needs (idempotent); a failed download st
 	 IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
 	 uv run --no-sync python -m scripts.fetch_models
 
-# Make video (design §11.2) needs the anemica clip store in the shell that runs `make up`:
-# IVMS777_ANEMICA_R2_ENDPOINT, IVMS777_ANEMICA_R2_ACCESS_KEY_ID,
-# IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY (and optionally IVMS777_ANEMICA_R2_BUCKET), and the
-# anemica address and caller token: IVMS777_ANEMICA_URL + IVMS777_ANEMICA_API_KEY, or the
-# pair the administrator saves in Settings, which wins. The host processes inherit them;
-# only the models service reads them. A missing part is named on the film page.
-# Login needs the account email settings in the same shell (design §3.2, README →
+# Make video (design §11.2) needs the anemica caller token, given by the administrator on
+# the Video service page of the running app; the models service keeps it in
+# $IVMS777_DATA_DIR/secrets/anemica-token. No environment setting is read for it.
+# The models service listens on loopback only: its routes (the token ones included) have no
+# caller authentication, so no other host may reach them (design §5.1).
+# Login needs the account email settings in the shell that runs `make up` (design §3.2, README →
 # Cloudflare setup): IVMS777_CLOUDFLARE_ACCOUNT_ID, IVMS777_CLOUDFLARE_EMAIL_TOKEN and
 # IVMS777_MAIL_FROM (optionally IVMS777_TURNSTILE_SITE_KEY and IVMS777_TURNSTILE_SECRET).
 # Only the app reads them. Unset, the login pages say account email is not set up.
@@ -110,7 +109,7 @@ up: llama-mac models ## Ensure host llama-server + weights, then run models + wo
 	 IVMS777_LLM_CTX="$${IVMS777_LLM_CTX:-$(LLAMA_CTX)}" \
 	 IVMS777_TUNNEL_METRICS_URL="$${IVMS777_TUNNEL_METRICS_URL:-http://$(TUNNEL_METRICS)}" \
 	 bash -c 'IVMS777_INFERENCE_BASE_URL="$${IVMS777_INFERENCE_BASE_URL:-http://localhost:$(LLAMA_PORT)/v1}" \
-	   uv run --no-sync uvicorn modelsvc.asgi:app_factory --factory --host 0.0.0.0 --port $(MODELS_PORT) \
+	   uv run --no-sync uvicorn modelsvc.asgi:app_factory --factory --host 127.0.0.1 --port $(MODELS_PORT) \
 	     --reload --reload-dir modelsvc --reload-dir audio --reload-dir animation --reload-dir models \
 	     --reload-dir embedding --reload-dir captioning --reload-dir inference & M=$$!; \
 	   uv run --no-sync watchfiles "python -m ingest.cli" ingest embedding search inference albums storage db models web config.py vocab.yaml & W=$$!; \
@@ -298,6 +297,18 @@ run-jetson: ## Run ON THE JETSON: build + start the containerised stack → http
 	 echo "    from your Mac  : http://$${ip:-<jetson-ip>}:8000   (or http://$$(hostname).local:8000)"; \
 	 echo "    logs           : docker compose $(JETSON_COMPOSE) logs -f worker"; \
 	 echo "    shared films   : the player + cloudflared run as services; a film's Share panel shows the link address (§11.4)"
+
+run-jetson-test: ## Run ON THE JETSON: the stack on a separate, new empty test library (the real library is kept)
+	docker compose $(JETSON_COMPOSE) -f compose.test.yaml down
+	@# Only the test library and the test token are emptied: never ivms777-data, the model
+	@# volumes or ivms777-secrets.
+	@vols=$$(for v in ivms777-test-data ivms777-test-secrets; do \
+	   docker volume ls -q -f label=com.docker.compose.volume=$$v; done); \
+	 if [ -n "$$vols" ]; then \
+	   docker volume rm $$vols >/dev/null && echo "  test mode  : emptied the test library and token ($$vols)"; \
+	 fi
+	@$(MAKE) --no-print-directory run-jetson JETSON_COMPOSE="$(JETSON_COMPOSE) -f compose.test.yaml"
+	@echo "  test mode  : a new empty library and no anemica token; the real library and token are kept. 'make run-jetson' returns to them."
 
 stop-jetson: ## Run ON THE JETSON: stop the containerised stack (data + models kept)
 	docker compose $(JETSON_COMPOSE) down
