@@ -40,6 +40,7 @@ serves links while the main app, the worker and the models service are all down.
 - The anemica address is fixed in code, `https://anemica.sadensmol.com`; it is not a setting (TECH-276).
 - The anemica caller token is given in the running app by the administrator and kept only by the models service, in a file only it mounts; it is never in the repo, a log, a page, an API reply, a stored error or the database (TECH-276).
 - Clips are read through anemica's job API with the same caller token that started the job; ivms777 holds no R2 endpoint or R2 token (TECH-276).
+- The anemica caller token cannot change while a video runs or waits, or while an app start cancels interrupted videos, so every video job can still be cancelled (TECH-216, TECH-276).
 - A film job on a rented GPU costs money: every way out of a video job (Cancel, failure, an app restart) cancels the anemica job.
 - `make run-jetson-test` starts the Jetson stack on a separate test library that it empties at each start; it never touches the real library, the model caches or the anemica token (TECH-276).
 - Video from a story sends each typed story line as the prompt of its photo (or one line for every photo) and costs a non-administrator one free token, like Make video (TECH-276).

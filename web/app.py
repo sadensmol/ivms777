@@ -418,14 +418,15 @@ def _video_offered(ctx: AppContext) -> bool:
         return False
 
 
-def _cancel_interrupted_videos(ctx: AppContext) -> None:
+def _cancel_interrupted_videos(ctx: AppContext) -> threading.Thread | None:
     """Cancel the film job of every video attempt an app restart left `running` (§11.2):
     a rented GPU must not run on for a job nobody polls. The attempts stay `running`, so
     the film page says they were interrupted. The calls run on a daemon thread, so a
-    models service that is down never holds up the start."""
+    models service that is down never holds up the start; the token cannot change while
+    the returned thread runs."""
     jobs = running_jobs(ctx.conn)
     if not jobs:
-        return
+        return None
 
     def cancel() -> None:
         client = ctx.settings.build_models_client()
@@ -437,13 +438,15 @@ def _cancel_interrupted_videos(ctx: AppContext) -> None:
                 logger.warning("film job %s of an interrupted video could not be cancelled: %s",
                                job, type(exc).__name__)
 
-    threading.Thread(target=cancel, name="cancel-interrupted-videos", daemon=True).start()
+    thread = threading.Thread(target=cancel, name="cancel-interrupted-videos", daemon=True)
+    thread.start()
+    return thread
 
 
 def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="ivms777")
     app.state.context = build_context(settings)
-    _cancel_interrupted_videos(app.state.context)
+    app.state.interrupted_videos_cancel = _cancel_interrupted_videos(app.state.context)
     templates = Jinja2Templates(directory=str(TEMPLATE_DIR),
                                 context_processors=[template_context])
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -2255,13 +2258,15 @@ def create_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=403)
 
     def _video_job_waits_or_runs() -> bool:
-        """Whether a video or story job runs, finishes a cancelled call or waits (call
-        under `jobs_lock`)."""
+        """Whether a video or story job runs, finishes a cancelled call or waits, or an
+        app start still cancels interrupted videos (call under `jobs_lock`)."""
+        cancel = app.state.interrupted_videos_cancel
         return ((app.state.feed_slot_busy and app.state.feed_kind in VIDEO_KINDS)
                 or (app.state.feed_queued is not None
                     and app.state.feed_queued_kind in VIDEO_KINDS)
                 or any(app.state.feed_waiting_kinds.get(owner_id, "film") in VIDEO_KINDS
-                       for owner_id, _, _ in app.state.feed_waiting))
+                       for owner_id, _, _ in app.state.feed_waiting)
+                or (cancel is not None and cancel.is_alive()))
 
     def _admin_video_page(request: Request, error: str | None = None,
                           status_code: int = 200) -> HTMLResponse:

@@ -810,6 +810,68 @@ def test_a_token_change_while_a_video_job_runs_is_refused_and_changes_nothing(
     assert held.token_clears == 0
 
 
+def test_a_token_change_while_a_cancelled_video_still_stops_its_job_is_refused(
+        settings, monkeypatch):
+    # A new token would send the cancel of the old anemica job as another caller: its GPU stays rented.
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            assert held.entered.wait(EVENT_WAIT_S), "the video job never polled"
+            browser.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"}, follow_redirects=False)
+            refused = browser.post(SAVE_TOKEN, data={"token": TOKEN}, follow_redirects=False)
+        finally:
+            _settle(app, held)
+
+    assert refused.status_code == 409, refused.status_code
+    assert BUSY_LINE in _text(refused.text).lower(), _text(refused.text)
+    assert held.tokens == []
+
+
+class _HeldCancel(FakeVideoModels):
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancel_entered, self.cancel_release = threading.Event(), threading.Event()
+
+    def cancel_film(self, job: str, *, timeout: float = 30.0) -> None:
+        self.cancel_entered.set()
+        self.cancel_release.wait(JOB_WAIT_S)
+        super().cancel_film(job, timeout=timeout)
+
+
+def test_a_token_change_while_a_restart_still_cancels_an_interrupted_video_is_refused(
+        settings, monkeypatch):
+    # A token saved first sent the restart's cancel as another caller: its GPU stayed rented.
+    first = _app(settings, monkeypatch, FakeVideoModels())
+    conn = first.state.context.conn
+    make_ready_film(conn, _stores(settings), seconds=QUICK_SHOTS)
+    group_id = conn.execute(
+        "SELECT id FROM groups WHERE owner_id = 1 AND kind = 'memory'").fetchone()[0]
+    insert_attempt(conn, owner_id=1, group_id=group_id, status="running",
+                   decisions={"job": JOB})
+    after = _HeldCancel()
+
+    restarted = _app(settings, monkeypatch, after)
+    with TestClient(restarted) as again:
+        try:
+            assert after.cancel_entered.wait(EVENT_WAIT_S), "the restart never cancelled"
+            refused = again.post(SAVE_TOKEN, data={"token": TOKEN}, follow_redirects=False)
+            kept = list(after.tokens)
+        finally:
+            after.cancel_release.set()
+        saved = _wait_until(lambda: again.post(SAVE_TOKEN, data={"token": TOKEN},
+                                               follow_redirects=False).status_code == 303,
+                            timeout=EVENT_WAIT_S)
+
+    assert refused.status_code == 409, refused.status_code
+    assert BUSY_LINE in _text(refused.text).lower(), _text(refused.text)
+    assert kept == []
+    assert saved and after.tokens == [TOKEN]
+    assert after.cancelled == [JOB]
+
+
 def test_removing_the_token_turns_make_video_off_on_the_film_and_story_pages(
         settings, monkeypatch):
     fake = FakeVideoModels()

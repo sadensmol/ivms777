@@ -428,7 +428,8 @@ costly model actions spend.
   §5.1), which checks it with anemica and keeps it; a refusal shows the models service's
   reason on the page and keeps the earlier token. Another account gets 403, and a missing
   or wrong marker or a cross-site request gets 403 and changes nothing. While any video or
-  story job runs or waits on the device, a save or a removal is refused with 409 "A video
+  story job runs or waits on the device, or an app start still cancels the jobs of
+  interrupted videos, a save or a removal is refused with 409 "A video
   is being made on this device. Change the token when it has ended.": a new token could
   neither see nor cancel the running anemica job, and cancelling it could cancel another
   account's job (§11.2). The page never logs the form.

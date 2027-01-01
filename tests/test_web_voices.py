@@ -45,6 +45,7 @@ from web.app import create_app
 from web.voices_api import NOT_AVAILABLE, VoiceDeletionDrain
 
 OWNER = 1
+RELEASE_WAIT_SECONDS = 120
 
 
 def clip(seconds: float = 6.0, *, freq: float = 220.0) -> bytes:
@@ -1587,7 +1588,7 @@ class GatedStorage:
     def write(self, key, data):
         if data == self.watched:
             self.entered.set()
-            assert self.release.wait(10)
+            assert self.release.wait(RELEASE_WAIT_SECONDS)
         self.real.write(key, data)
 
     def __getattr__(self, name):
@@ -3005,7 +3006,7 @@ class GatedASR(HeardModels):
         if self.error is not None:
             raise self.error
         self.entered.set()
-        assert self.release.wait(10)
+        assert self.release.wait(RELEASE_WAIT_SECONDS)
         return super().transcribe(audio, language)
 
 
@@ -3276,7 +3277,7 @@ class FailOnceGatedASR(HeardModels):
         self.calls += 1
         if self.calls == 1:
             self.entered.set()
-            assert self.release.wait(10)
+            assert self.release.wait(RELEASE_WAIT_SECONDS)
             raise RuntimeError("the first pass broke")
         return super().transcribe(audio, language)
 

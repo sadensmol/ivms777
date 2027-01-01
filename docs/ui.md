@@ -87,7 +87,7 @@ model; this file is the per-route detail. Section references point into
   or the reason none is offered, a password field for the anemica caller token (never
   filled back) with the primary **Save the token**, and **Remove the token** while one is
   set. A refused token shows the models service's reason on the page; a change while a
-  video job runs or waits answers 409. Another account gets 403.
+  video job runs or waits, or while an app start cancels interrupted videos, answers 409. Another account gets 403.
 - **Update notice** — a bar across the top of every page, the login pages too, fed by
   `GET /api/status` every 3 s (design §13): "A new version will be applied in about
   N s…", "Applying a new version — reconnecting…", or "A new version is running" with

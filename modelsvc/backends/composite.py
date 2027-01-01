@@ -288,7 +288,9 @@ class CompositeBackend:
             except AnemicaFailed as exc:
                 raise VideoServiceFailed(str(exc)) from exc
             self._video_token.write(token)
-            self._anemica = anemica
+            replaced, self._anemica = self._anemica, anemica
+        if replaced is not None:
+            replaced.close()
         log.info("anemica caller token kept")
         return self.video_spec()
 
@@ -296,7 +298,9 @@ class CompositeBackend:
         with self._anemica_lock:
             if self._video_token is not None:
                 self._video_token.clear()
-            self._anemica = None
+            replaced, self._anemica = self._anemica, None
+        if replaced is not None:
+            replaced.close()
         log.info("anemica caller token removed")
         return self.video_spec()
 
