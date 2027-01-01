@@ -16,6 +16,60 @@
   <p class="settings-scope">{{ t("These models serve every account on this device. A change here re-processes the photos of every account.") }}</p>
   {% if error %}<p class="settings-error">{{ t("Download state unavailable — {error}.", error=error) }}</p>{% endif %}
 
+  {% if video %}
+    {# The anemica pair (§5.1, §13), for the administrator only. Neither the address nor
+       the token is ever rendered back: only where the pair in use comes from and the
+       token's last 4 characters. A 400 or 409 answer is this fragment too, so htmx
+       swaps it in to show the reason. #}
+    {% set swap_refusals = "if ([400, 409].includes(event.detail.xhr.status)) { event.detail.shouldSwap = true; event.detail.isError = false; }" %}
+    <section class="slot video-service">
+      <h3>{{ t("Video service (anemica)") }}</h3>
+      {% if video.refused == "address" %}
+        <p class="settings-error">{{ t("Not saved: the address must be an https:// URL with a host.") }}</p>
+      {% elif video.refused == "token" %}
+        <p class="settings-error">{{ t("Not saved: the caller token must not be empty and may hold only printable ASCII characters with no space.") }}</p>
+      {% elif video.being_made %}
+        <p class="settings-error">{{ t("A video is being made. Cancel it on its film page, or wait until it ends.") }}
+          {% if video.being_made.key %}<a href="/feed/{{ video.being_made.key }}?lang={{ video.being_made.language }}">{{ t("Open the film") }}</a>{% endif %}</p>
+      {% elif video.done == "saved" %}
+        <p class="state-ready">{{ t("Saved. The next video uses this address and caller token.") }}</p>
+      {% elif video.done == "cleared" %}
+        <p class="state-ready">{{ t("Cleared. The next video uses the models service environment.") }}</p>
+      {% endif %}
+      <p class="slot-blurb">{{ t("Make video sends a film's photographs to anemica at this address, with this caller token. A pair saved here wins over the models service environment.") }}</p>
+      {% set status = video.status %}
+      {% if status is none %}
+        <p class="state-unknown">{{ t("In use: state unknown — the models service is unreachable.") }}</p>
+      {% else %}
+        <p class="model-meta">
+          {% if status.source == "settings" %}{{ t("In use: the pair saved in Settings.") }}
+          {% elif status.source == "environment" %}{{ t("In use: the pair of the models service environment.") }}
+          {% else %}{{ t("In use: none — no anemica address and caller token are set.") }}{% endif %}
+          {% if status.token_hint %}{{ t("The token ends in {hint}.", hint=status.token_hint) }}{% endif %}
+        </p>
+        {% if not status.clip_store %}
+          <p class="slot-locked">{{ t("The clip store is not set up in the models service environment, so Make video stays off.") }}</p>
+        {% endif %}
+      {% endif %}
+      <form action="/settings/video" hx-post="/settings/video" hx-target="#settings-body"
+            hx-swap="outerHTML" hx-on::before-swap="{{ swap_refusals }}">
+        {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
+        <label>{{ t("Address") }}
+          <input type="url" name="url" value="" placeholder="https://" autocomplete="off" required>
+        </label>
+        <label>{{ t("Caller token") }}
+          <input type="password" name="token" value="" autocomplete="off" required>
+        </label>
+        <button type="submit">{{ t("Save") }}</button>
+      </form>
+      <form action="/settings/video/clear" hx-post="/settings/video/clear"
+            hx-target="#settings-body" hx-swap="outerHTML" hx-on::before-swap="{{ swap_refusals }}">
+        {% if csrf_token() %}<input type="hidden" name="csrf" value="{{ csrf_token() }}">{% endif %}
+        <button type="submit">{{ t("Clear") }}</button>
+      </form>
+    </section>
+  {% endif %}
+
   {% for section in sections %}
     <section class="slot" data-slot="{{ section.slot }}">
       <h3>{{ section.title }}</h3>

@@ -1027,7 +1027,7 @@ torch by chance.
 | Profiles | mac, jetson, cloud |
 | Data | the film's photographs and its clips stay in R2 for 7 days |
 | Cost | money, not memory: one rented GPU per job, capped by anemica at 240 minutes and 8 USD a job by default |
-| Settings | `IVMS777_ANEMICA_URL`, `IVMS777_ANEMICA_API_KEY`, `IVMS777_ANEMICA_R2_ENDPOINT`, `IVMS777_ANEMICA_R2_ACCESS_KEY_ID`, `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY` (secrets of the models service only), `IVMS777_ANEMICA_R2_BUCKET` (default `anemica-films`) |
+| Settings | the anemica address and caller token: the pair the administrator saves in Settings, else `IVMS777_ANEMICA_URL` + `IVMS777_ANEMICA_API_KEY` of the models service; the clip store only in the models service environment: `IVMS777_ANEMICA_R2_ENDPOINT`, `IVMS777_ANEMICA_R2_ACCESS_KEY_ID`, `IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY`, `IVMS777_ANEMICA_R2_BUCKET` (default `anemica-films`). All are secrets but the bucket (design §5.1) |
 
 Why this one: LTX-Video 2B, the local model before TECH-186, needed 18 GB and never fit
 the jetson. Wan 2.2 moves better, and a rented GPU makes Make video work on every

@@ -216,6 +216,7 @@ from web.translation import (
 from web.tributes_api import progress_html
 from web.tributes_api import register as register_tributes_api
 from web.upload_api import register as register_upload_api
+from web.video_pair import PairRefusal, clear_pair, parse_pair, save_pair
 from web.voices_api import language_label, language_name
 from web.voices_api import register as register_voices_api
 
@@ -382,29 +383,38 @@ def _order_clause(sort: str | None) -> tuple[str, list]:
 # How many photos the similar strip holds. Anything the STRICT gates did not
 # admit lives behind "Show more" (§9), never mixed in with the real matches.
 SIMILAR_K = 12
-# Why Make video is not offered, and why a direct request is refused (§11.2).
+# Why Make video is not offered, and why a direct request is refused (§11.2): by the
+# part `GET /video/spec` names as missing, else that no video service answers.
 NO_VIDEO_SERVICE = ("This device has no video service set up, so it cannot make a video of "
                     "this film.")
+NO_VIDEO_PAIR = ("Make video needs the anemica address and caller token. The administrator "
+                 "enters them in Settings.")
+NO_CLIP_STORE = "Make video needs the clip store settings in the models service environment."
+_MISSING_VIDEO_PART = {"address_and_token": NO_VIDEO_PAIR, "clip_store": NO_CLIP_STORE}
 
 
-def _video_offered(ctx: AppContext) -> bool:
-    """Whether the models service offers Make video (`GET /video/spec`, §5.1). A service
-    that gives no readable answer offers none."""
+def _video_missing(ctx: AppContext) -> str | None:
+    """What keeps the models service from offering Make video (`GET /video/spec`, §5.1):
+    a `missing` part, "service" when it gives no readable answer, None when offered."""
     try:
-        return ctx.settings.build_models_client().video_spec().offered
+        spec = ctx.settings.build_models_client().video_spec()
     except Exception as exc:  # noqa: BLE001 — no answer means no video service, never a 500
         logger.warning("video spec: no answer from the models service (%s)", type(exc).__name__)
-        return False
+        return "service"
+    if spec.offered:
+        return None
+    return spec.missing if spec.missing in _MISSING_VIDEO_PART else "service"
 
 
-def _cancel_interrupted_videos(ctx: AppContext) -> None:
+def _cancel_interrupted_videos(ctx: AppContext) -> threading.Thread | None:
     """Cancel the film job of every video attempt an app restart left `running` (§11.2):
     a rented GPU must not run on for a job nobody polls. The attempts stay `running`, so
     the film page says they were interrupted. The calls run on a daemon thread, so a
-    models service that is down never holds up the start."""
+    models service that is down never holds up the start; Settings keeps the pair while
+    the returned thread runs."""
     jobs = running_jobs(ctx.conn)
     if not jobs:
-        return
+        return None
 
     def cancel() -> None:
         client = ctx.settings.build_models_client()
@@ -416,13 +426,15 @@ def _cancel_interrupted_videos(ctx: AppContext) -> None:
                 logger.warning("film job %s of an interrupted video could not be cancelled: %s",
                                job, type(exc).__name__)
 
-    threading.Thread(target=cancel, name="cancel-interrupted-videos", daemon=True).start()
+    thread = threading.Thread(target=cancel, name="cancel-interrupted-videos", daemon=True)
+    thread.start()
+    return thread
 
 
 def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="ivms777")
     app.state.context = build_context(settings)
-    _cancel_interrupted_videos(app.state.context)
+    app.state.interrupted_videos_cancel = _cancel_interrupted_videos(app.state.context)
     templates = Jinja2Templates(directory=str(TEMPLATE_DIR),
                                 context_processors=[template_context])
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -852,7 +864,7 @@ def create_app(settings: Settings) -> FastAPI:
         ),
     }
 
-    def _settings_view(select: str | None) -> dict:
+    def _settings_view(select: str | None, video: dict | None = None) -> dict:
         ctx = context()
         language = ui_language()
         selected = model_slots.resolve_keys(ctx.conn, ctx.settings)
@@ -916,6 +928,7 @@ def create_app(settings: Settings) -> FastAPI:
             "sections": sections,
             "select": select or "",
             "error": error,
+            "video": _video_section(video or {}) if _sets_video_pair() else None,
             "polling": any(
                 e["download"].get("state") == "downloading"
                 for section in sections
@@ -941,10 +954,78 @@ def create_app(settings: Settings) -> FastAPI:
             "vectors_dropped": preview.vectors_dropped,
         }
 
-    def _settings_response(request: Request, select: str | None) -> HTMLResponse:
+    def _settings_response(request: Request, select: str | None, *, video: dict | None = None,
+                           status_code: int = 200) -> HTMLResponse:
         return templates.TemplateResponse(
-            request, "_settings_models.html", _settings_view(select)
+            request, "_settings_models.html", _settings_view(select, video),
+            status_code=status_code,
         )
+
+    def _sets_video_pair() -> bool:
+        """Only the administrator sees and changes the anemica pair (§13): account 1, or
+        the single owner with login off."""
+        if not context().settings.require_login:
+            return True
+        account = current_account()
+        return account is not None and account.is_admin
+
+    def _video_section(notes: dict) -> dict:
+        """The Video service section: where the pair in use comes from, as the models
+        service tells it (`GET /video/service`), never the address or the token."""
+        try:
+            status = context().settings.build_models_client().video_service()
+        except Exception as exc:  # noqa: BLE001 — the popup still offers Save and Clear
+            logger.warning("video service status: no answer from the models service (%s)",
+                           type(exc).__name__)
+            status = None
+        return {"status": status, **notes}
+
+    def _video_being_made() -> dict | None:
+        """The video job that runs or waits in line, if any, as `{key, language}`; `key`
+        is None when the film page is not the current account's: another account's
+        video, a cancelled video still stopping its anemica job, or the start-up cancel of
+        interrupted videos (call under `jobs_lock`)."""
+        state = app.state
+        account = current_owner()
+
+        def film(owner_id: int, key: str, language: str) -> dict:
+            if owner_id != account:
+                return {"key": None, "language": None}
+            return {"key": key, "language": language}
+
+        if state.feed_building is not None and state.feed_kind == "video":
+            return film(state.feed_owner, *state.feed_building)
+        if state.feed_queued is not None and state.feed_queued_kind == "video":
+            return film(state.feed_queued_owner, *state.feed_queued)
+        for owner_id, key, language in state.feed_waiting:
+            if state.feed_waiting_kinds.get(owner_id, "film") == "video":
+                return film(owner_id, key, language)
+        if state.feed_slot_busy and state.feed_kind == "video":
+            return {"key": None, "language": None}
+        cancel = state.interrupted_videos_cancel
+        if cancel is not None and cancel.is_alive():
+            return {"key": None, "language": None}
+        return None
+
+    def _guard_video_pair(request: Request, csrf: str) -> None:
+        if is_cross_site(request) or lacks_same_origin_marker(request, csrf):
+            raise HTTPException(status_code=403)
+        if not _sets_video_pair():
+            raise HTTPException(status_code=403)
+
+    def _change_video_pair(request: Request, change: Callable[[], None],
+                           what: str) -> HTMLResponse:
+        """Save or Clear, refused while a video runs or waits: its anemica job must be
+        cancelled with the pair that started it (§11.2)."""
+        with app.state.jobs_lock:
+            being_made = _video_being_made()
+            if being_made is None:
+                change()
+        if being_made is not None:
+            return _settings_response(request, None, video={"being_made": being_made},
+                                      status_code=409)
+        logger.info("video service pair %s by account %s", what, current_owner())
+        return _settings_response(request, None, video={"done": what})
 
     @app.get("/settings/models", response_class=HTMLResponse)
     def settings_models(request: Request, select: str = "") -> HTMLResponse:
@@ -970,6 +1051,27 @@ def create_app(settings: Settings) -> FastAPI:
         except Exception:  # noqa: BLE001
             logger.warning("model slots stored but not pushed; the next poll retries")
         return _settings_response(request, None)
+
+    @app.post("/settings/video", response_class=HTMLResponse)
+    def save_video_service(
+        request: Request, url: str = Form(default=""), token: str = Form(default=""),
+        csrf: str = Form(default=""),
+    ) -> HTMLResponse:
+        """The administrator saves the anemica address and caller token (§5.1, §13)."""
+        _guard_video_pair(request, csrf)
+        pair = parse_pair(url, token)
+        if isinstance(pair, PairRefusal):
+            return _settings_response(request, None, video={"refused": pair.value},
+                                      status_code=400)
+        path = context().settings.video_service_path
+        return _change_video_pair(request, lambda: save_pair(path, pair), "saved")
+
+    @app.post("/settings/video/clear", response_class=HTMLResponse)
+    def clear_video_service(request: Request, csrf: str = Form(default="")) -> HTMLResponse:
+        """The administrator removes the Settings pair; the environment pair applies."""
+        _guard_video_pair(request, csrf)
+        path = context().settings.video_service_path
+        return _change_video_pair(request, lambda: clear_pair(path), "cleared")
 
     @app.get("/settings/language")
     def current_ui_language() -> JSONResponse:
@@ -2148,8 +2250,10 @@ def create_app(settings: Settings) -> FastAPI:
         ctx = context()
         language = _language(lang)
         group_id = _memory_group(key)
-        if not _video_offered(ctx):
-            raise HTTPException(status_code=409, detail=UserMessage(NO_VIDEO_SERVICE))
+        missing = _video_missing(ctx)
+        if missing is not None:
+            raise HTTPException(status_code=409, detail=UserMessage(
+                _MISSING_VIDEO_PART.get(missing, NO_VIDEO_SERVICE)))
         presentation = read_presentation(ctx.conn, group_id, language)
         if (presentation is None or presentation.status != "ready"
                 or presentation.narration_key is None):
@@ -2185,7 +2289,8 @@ def create_app(settings: Settings) -> FastAPI:
                 problem = translate(ui_language(), "The last video run was interrupted before "
                                     "it finished — the app restarted. Nothing was saved. Make "
                                     "it again.")
-        return {"offered": _video_offered(ctx),
+        missing = _video_missing(ctx)
+        return {"offered": missing is None, "missing": missing,
                 "making": making, "problem": problem,
                 "ready": film_video(ctx.conn, owner_id, group_id, language) is not None}
 

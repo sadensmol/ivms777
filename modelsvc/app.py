@@ -323,7 +323,18 @@ class VideoSpecResponse(BaseModel):
 
     offered: bool
     model: str | None = None
+    # The part that is missing when not offered: `address_and_token` or `clip_store`.
+    missing: str | None = None
     reason: str | None = None
+
+
+class VideoServiceResponse(BaseModel):
+    """Where the anemica pair in use comes from (design §5.1): never the address or the
+    full token."""
+
+    source: str
+    token_hint: str | None = None
+    clip_store: bool
 
 
 class FilmShotRequest(BaseModel):
@@ -830,6 +841,10 @@ def create_models_app(backend: ModelBackend) -> FastAPI:
     @app.get("/video/spec", response_model=VideoSpecResponse)
     def video_spec() -> VideoSpecResponse:
         return VideoSpecResponse(**backend.video_spec())
+
+    @app.get("/video/service", response_model=VideoServiceResponse)
+    def video_service() -> VideoServiceResponse:
+        return VideoServiceResponse(**backend.video_service())
 
     @app.post("/video/films", response_model=FilmStartResponse)
     def start_film(req: FilmRequest) -> FilmStartResponse:

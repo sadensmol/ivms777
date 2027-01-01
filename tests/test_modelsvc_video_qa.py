@@ -1,12 +1,14 @@
 """TECH-186 AC1, AC5, AC6, AC7, AC9: the models service's film job routes (design §5.1,
 §11.2), the anemica client and the R2 reader behind them, and `ModelsClient` round-trip
 against them. anemica and R2 are fakes at their HTTP contract (`httpx.MockTransport`).
+TECH-216: the anemica address and caller token come from Settings, else the environment.
 """
 
 import base64
 import hashlib
 import hmac
 import io
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -20,10 +22,12 @@ from PIL import Image
 from animation.anemica import AnemicaClient, AnemicaFailed, FilmShot, JobId, R2Reader
 from config import Settings
 from inference.models_client import FilmShot as ClientShot
-from inference.models_client import ModelsClient
+from inference.models_client import ModelsClient, VideoServiceStatus
 from modelsvc.app import create_models_app
+from modelsvc.backends import build_backend
 from modelsvc.backends.composite import CompositeBackend
 from modelsvc.backends.fake import FakeBackend
+from modelsvc.video_service import PairSource, VideoPair, resolve_pair
 
 JOB = "4f1d2c8e-6a3b-4c51-9d0e-2b7f8a9c1e55"
 OTHER_JOB = "9b2e7d41-0c3a-4f6e-8a1d-5e4f3c2b1a09"
@@ -446,3 +450,211 @@ def test_a_film_job_anemica_would_refuse_is_a_422_and_is_never_sent(shots):
     assert response.status_code == 422, response.text[:300]
     assert response.json()["detail"]
     assert anemica.requests == []
+
+
+# --- TECH-216: the anemica pair from Settings, else from the environment ----------------
+
+SETTINGS_HOST = "anemica-settings-qa.example.invalid"
+SETTINGS_URL = f"https://{SETTINGS_HOST}"
+SETTINGS_TOKEN = "ak_live_qa_settings_caller_token_7Qf29xK4"
+SETTINGS_HINT = "9xK4"
+ENV_HINT = "bdf0"
+SETTINGS_PAIR = {"url": SETTINGS_URL, "token": SETTINGS_TOKEN}
+ENV_PAIR = (ANEMICA_URL, API_KEY)
+NO_ENV_PAIR = (None, None)
+HALF_ENV_PAIR = (ANEMICA_URL, None)
+CLIP_STORE = {"anemica_r2_endpoint": R2_ENDPOINT, "anemica_r2_access_key_id": ACCESS_KEY_ID,
+              "anemica_r2_secret_access_key": SECRET_ACCESS_KEY}
+NO_CLIP_STORE = dict.fromkeys(CLIP_STORE)
+HALF_CLIP_STORE = {**NO_CLIP_STORE, "anemica_r2_endpoint": R2_ENDPOINT}
+FROM_SETTINGS = VideoPair(url=SETTINGS_URL, token=SETTINGS_TOKEN, source=PairSource.SETTINGS)
+FROM_ENVIRONMENT = VideoPair(url=ANEMICA_URL, token=API_KEY, source=PairSource.ENVIRONMENT)
+PAIR_SECRETS = (SETTINGS_HOST, SETTINGS_TOKEN, ANEMICA_HOST, API_KEY)
+
+
+class FakeNetwork:
+    """anemica at any address and the R2 bucket, behind every real httpx connection."""
+
+    def __init__(self) -> None:
+        self.anemica = FakeAnemica()
+        self.r2 = FakeR2()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == R2_HOST:
+            return self.r2(request)
+        return self.anemica(request)
+
+    def jobs_sent(self) -> list[tuple[str, str]]:
+        return [(request.url.host, request.headers.get("authorization", ""))
+                for request in self.anemica.posted()]
+
+
+@pytest.fixture
+def network(monkeypatch) -> FakeNetwork:
+    fake = FakeNetwork()
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request",
+                        lambda self, request: fake(request))
+    return fake
+
+
+def _pair_settings(data_dir: Path, *, env: tuple[str | None, str | None] = NO_ENV_PAIR,
+                   clip_store: dict[str, str | None] = CLIP_STORE) -> Settings:
+    url, token = env
+    return Settings(data_dir=data_dir, profile="mac", use_fake_embedder=False,
+                    anemica_url=url, anemica_api_key=token, **clip_store)
+
+
+def _save_pair(settings: Settings, pair: dict[str, str]) -> None:
+    settings.video_service_path.write_text(json.dumps(pair), encoding="utf-8")
+
+
+def _built_service(settings: Settings) -> TestClient:
+    return TestClient(create_models_app(build_backend(settings)))
+
+
+def _models(service: TestClient) -> ModelsClient:
+    return ModelsClient("http://modelsvc", transport=service._transport)
+
+
+def _start_job(service: TestClient) -> httpx.Response:
+    return service.post("/video/films", json={"shots": [_shot()]})
+
+
+@pytest.mark.parametrize(("saved", "env", "expected"), [
+    pytest.param(SETTINGS_PAIR, NO_ENV_PAIR, FROM_SETTINGS, id="settings-only"),
+    pytest.param(None, ENV_PAIR, FROM_ENVIRONMENT, id="environment-only"),
+    pytest.param(SETTINGS_PAIR, ENV_PAIR, FROM_SETTINGS, id="both-sources"),
+    pytest.param(SETTINGS_PAIR, HALF_ENV_PAIR, FROM_SETTINGS, id="half-environment-pair"),
+    pytest.param({"url": SETTINGS_URL}, ENV_PAIR, FROM_ENVIRONMENT,
+                 id="settings-url-without-token"),
+    pytest.param({"url": "", "token": SETTINGS_TOKEN}, ENV_PAIR, FROM_ENVIRONMENT,
+                 id="settings-token-without-url"),
+])
+def test_the_pair_in_use_comes_whole_from_settings_else_from_the_environment(
+        tmp_path, saved, env, expected):
+    settings = _pair_settings(tmp_path, env=env)
+    if saved is not None:
+        _save_pair(settings, saved)
+
+    assert resolve_pair(settings) == expected
+
+
+def test_an_unreadable_settings_file_falls_back_to_the_environment_pair(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    settings = _pair_settings(tmp_path, env=ENV_PAIR)
+    settings.video_service_path.write_text(
+        f'{{"url": "{SETTINGS_URL}", "token": "{SETTINGS_TOKEN}"', encoding="utf-8")
+
+    pair = resolve_pair(settings)
+
+    assert pair == FROM_ENVIRONMENT
+    assert SETTINGS_TOKEN not in caplog.text, caplog.text
+
+
+@pytest.mark.parametrize("env", [
+    pytest.param(NO_ENV_PAIR, id="settings-only"),
+    pytest.param(ENV_PAIR, id="both-sources"),
+    pytest.param(HALF_ENV_PAIR, id="half-environment-pair"),
+])
+def test_a_film_job_after_a_settings_save_goes_to_the_settings_pair(tmp_path, network, env):
+    settings = _pair_settings(tmp_path, env=env)
+    service = _built_service(settings)
+    _save_pair(settings, SETTINGS_PAIR)
+
+    response = _start_job(service)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"job": JOB}
+    assert network.jobs_sent() == [(SETTINGS_HOST, f"Bearer {SETTINGS_TOKEN}")]
+
+
+def test_clear_sends_the_next_film_job_and_the_source_back_to_the_environment_pair(
+        tmp_path, network, caplog):
+    caplog.set_level(logging.DEBUG)
+    settings = _pair_settings(tmp_path, env=ENV_PAIR)
+    service = _built_service(settings)
+    _save_pair(settings, SETTINGS_PAIR)
+    first = _start_job(service)
+    saved_source = _models(service).video_service().source
+
+    settings.video_service_path.unlink()
+    second = _start_job(service)
+    cleared_source = _models(service).video_service().source
+
+    assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
+    assert network.jobs_sent() == [(SETTINGS_HOST, f"Bearer {SETTINGS_TOKEN}"),
+                                   (ANEMICA_HOST, f"Bearer {API_KEY}")]
+    assert (saved_source, cleared_source) == ("settings", "environment")
+    assert SETTINGS_TOKEN not in caplog.text and API_KEY not in caplog.text, caplog.text
+
+
+def test_a_pair_change_closes_the_connections_of_the_replaced_client(
+        tmp_path, network, monkeypatch):
+    # The client of the replaced pair was dropped unclosed: each pair change leaked its pool.
+    sent_by: dict[str, httpx.HTTPTransport] = {}
+    closed: list[httpx.HTTPTransport] = []
+
+    def handle(transport: httpx.HTTPTransport, request: httpx.Request) -> httpx.Response:
+        sent_by.setdefault(request.url.host, transport)
+        return network(request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    monkeypatch.setattr(httpx.HTTPTransport, "close", lambda transport: closed.append(transport))
+    settings = _pair_settings(tmp_path, env=ENV_PAIR)
+    service = _built_service(settings)
+    _save_pair(settings, SETTINGS_PAIR)
+    first = _start_job(service)
+
+    settings.video_service_path.unlink()
+    second = _start_job(service)
+
+    assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
+    assert [transport for transport in closed if transport is sent_by[SETTINGS_HOST]]
+    assert not [transport for transport in closed if transport is sent_by[ANEMICA_HOST]]
+
+
+@pytest.mark.parametrize(("saved", "env", "expected"), [
+    pytest.param(SETTINGS_PAIR, ENV_PAIR,
+                 {"source": "settings", "token_hint": SETTINGS_HINT, "clip_store": True},
+                 id="settings"),
+    pytest.param(None, ENV_PAIR,
+                 {"source": "environment", "token_hint": ENV_HINT, "clip_store": True},
+                 id="environment"),
+    pytest.param(None, NO_ENV_PAIR, {"source": "none", "token_hint": None, "clip_store": True},
+                 id="none"),
+])
+def test_the_video_service_names_the_source_and_the_last_4_token_characters_only(
+        tmp_path, saved, env, expected):
+    settings = _pair_settings(tmp_path, env=env)
+    if saved is not None:
+        _save_pair(settings, saved)
+    service = _built_service(settings)
+
+    response = service.get("/video/service")
+    status = _models(service).video_service()
+
+    assert response.status_code == 200, response.text
+    assert response.json() == expected
+    assert status == VideoServiceStatus(**expected)
+    assert not any(secret in response.text for secret in PAIR_SECRETS), response.text
+
+
+@pytest.mark.parametrize(("saved", "env", "clip_store", "expected"), [
+    pytest.param(SETTINGS_PAIR, NO_ENV_PAIR, CLIP_STORE, (True, None), id="settings-pair"),
+    pytest.param(None, NO_ENV_PAIR, CLIP_STORE, (False, "address_and_token"), id="no-pair"),
+    pytest.param(None, HALF_ENV_PAIR, CLIP_STORE, (False, "address_and_token"),
+                 id="half-environment-pair"),
+    pytest.param(SETTINGS_PAIR, NO_ENV_PAIR, NO_CLIP_STORE, (False, "clip_store"),
+                 id="no-clip-store"),
+    pytest.param(None, ENV_PAIR, HALF_CLIP_STORE, (False, "clip_store"), id="half-clip-store"),
+])
+def test_the_video_spec_offers_make_video_or_names_the_missing_part(
+        tmp_path, saved, env, clip_store, expected):
+    settings = _pair_settings(tmp_path, env=env, clip_store=clip_store)
+    service = _built_service(settings)
+    if saved is not None:
+        _save_pair(settings, saved)
+
+    spec = _models(service).video_spec()
+
+    assert (spec.offered, spec.missing) == expected, spec

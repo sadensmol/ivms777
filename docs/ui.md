@@ -106,6 +106,18 @@ as the switch — then the model body fetched from `GET /settings/models` — an
 overlay, not a route: no URL change, no history entry, so design §13.1 is untouched
 and Esc/backdrop/× just closes it.
 
+- **Video service (anemica)**, for the administrator only (account 1; the single owner
+  with login off; design §5.1, §13): a line on where the anemica address and caller
+  token in use come from — saved in Settings, the models service environment, or none
+  — with the token's last 4 characters, a note when the clip store is not set up, an
+  **Address** and a **Caller token** field (always empty: a saved value is never shown
+  back), **Save** (`POST /settings/video`) and **Clear** (`POST /settings/video/clear`).
+  Save refuses a non-`https://` address or a token that is empty, holds a space or
+  holds a character outside printable ASCII (400, with the reason). While a video is
+  made or waits, both answer 409 with a link to that film's page. While a cancelled
+  video still stops its job, while an app start cancels interrupted videos, or for
+  another account's video, the 409 has no film link. Another account gets 403. A change
+  is live at the next video call.
 - **One section per slot** (design §4.1) — Image embeddings, Caption text
   embeddings, Captions, Planner & chat — each naming what the slot does in one line
   and listing its catalog entries as radios, with the **currently active one
@@ -689,9 +701,12 @@ and Esc/backdrop/× just closes it.
   `GET /feed/{key}/video/progress?lang=` (stage, percentage, Cancel →
   `POST /feed/{key}/video/cancel`). Under the button: the last attempt's failure, or
   "interrupted" for an attempt the app restarted under; a link to Generated videos once
-  the film has a video. With no video service set up (the models service lacks the
-  anemica secrets, design §11.2) the row says so instead, and a direct POST answers 409
-  with that sentence; a film that is not ready answers 409. The form carries the
+  the film has a video. When a part of the video service is missing (`GET /video/spec`
+  names it, design §5.1, §11.2) the row names it instead of the button: the anemica
+  address and caller token, which the administrator enters in Settings, or the clip
+  store of the models service environment; a models service that cannot be reached
+  shows that no video service is set up. A direct POST answers 409 with that sentence;
+  a film that is not ready answers 409. The form carries the
   session's `csrf` marker; an accepted Make video costs a non-administrator one free
   token, and with none left it answers 402 (design §3.2).
 - `/feed/{key}` — the **memory film**: one memory played fullscreen as a directed

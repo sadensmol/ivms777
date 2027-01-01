@@ -91,11 +91,12 @@ models: ## Download every model the app needs (idempotent); a failed download st
 	 IVMS777_DATA_DIR="$${IVMS777_DATA_DIR:-$$HOME/.ivms777}" \
 	 uv run --no-sync python -m scripts.fetch_models
 
-# Make video (design §11.2) needs the anemica secrets in the shell that runs `make up`:
-# IVMS777_ANEMICA_URL, IVMS777_ANEMICA_API_KEY, IVMS777_ANEMICA_R2_ENDPOINT,
-# IVMS777_ANEMICA_R2_ACCESS_KEY_ID, IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY (and optionally
-# IVMS777_ANEMICA_R2_BUCKET). The host processes inherit them; only the models service
-# reads them. Unset, the film page says no video service is set up.
+# Make video (design §11.2) needs the anemica clip store in the shell that runs `make up`:
+# IVMS777_ANEMICA_R2_ENDPOINT, IVMS777_ANEMICA_R2_ACCESS_KEY_ID,
+# IVMS777_ANEMICA_R2_SECRET_ACCESS_KEY (and optionally IVMS777_ANEMICA_R2_BUCKET), and the
+# anemica address and caller token: IVMS777_ANEMICA_URL + IVMS777_ANEMICA_API_KEY, or the
+# pair the administrator saves in Settings, which wins. The host processes inherit them;
+# only the models service reads them. A missing part is named on the film page.
 # Login needs the account email settings in the same shell (design §3.2, README →
 # Cloudflare setup): IVMS777_CLOUDFLARE_ACCOUNT_ID, IVMS777_CLOUDFLARE_EMAIL_TOKEN and
 # IVMS777_MAIL_FROM (optionally IVMS777_TURNSTILE_SITE_KEY and IVMS777_TURNSTILE_SECRET).

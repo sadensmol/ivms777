@@ -51,7 +51,8 @@ services:
       IVMS777_PROFILE: ${IVMS777_PROFILE:-mac}
       IVMS777_DATA_DIR: /data
       # Make video's anemica job API and its R2 bucket (design §5.1, §11.2): secrets of
-      # this service only, taken from the deploying shell. Unset, no video is offered.
+      # this service only, taken from the deploying shell. A pair saved in Settings
+      # (/data/video-service.json) wins over the URL and key. Unset, no video is offered.
       # compose.jetson.yaml and compose.cloud.yaml extend this service, so they inherit them.
       IVMS777_ANEMICA_URL: ${IVMS777_ANEMICA_URL:-}
       IVMS777_ANEMICA_API_KEY: ${IVMS777_ANEMICA_API_KEY:-}

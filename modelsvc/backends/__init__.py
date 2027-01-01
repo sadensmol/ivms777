@@ -21,6 +21,7 @@ from modelsvc.backends.music_backend import MusicBackend
 from modelsvc.backends.siglip_backend import SiglipBackend
 from modelsvc.backends.text_backend import TextBackend
 from modelsvc.backends.voice_backend import VoiceBackend
+from modelsvc.video_service import resolve_pair
 
 
 def build_backend(settings) -> ModelBackend:
@@ -112,19 +113,17 @@ def build_backend(settings) -> ModelBackend:
 
 
 def _video_service(settings) -> dict:
-    """The anemica client and the R2 reader of Make video (§5.1), or none when a secret
-    is missing: the backend then answers that the video service is not set up."""
-    if not settings.anemica_ready:
-        return {}
-    from animation.anemica import AnemicaClient, R2Reader
+    """The anemica pair of Make video, read on every call from Settings or the
+    environment, and the R2 reader of its clips, none when an R2 value is missing (§5.1):
+    the backend then names the missing part."""
+    parts: dict = {"video_pair": lambda: resolve_pair(settings)}
+    if settings.anemica_clip_store_ready:
+        from animation.anemica import R2Reader
 
-    return {
-        "anemica": AnemicaClient(settings.anemica_url,
-                                 settings.anemica_api_key.get_secret_value()),
-        "r2": R2Reader(settings.anemica_r2_endpoint, settings.anemica_r2_bucket,
-                       settings.anemica_r2_access_key_id.get_secret_value(),
-                       settings.anemica_r2_secret_access_key.get_secret_value()),
-    }
+        parts["r2"] = R2Reader(settings.anemica_r2_endpoint, settings.anemica_r2_bucket,
+                               settings.anemica_r2_access_key_id.get_secret_value(),
+                               settings.anemica_r2_secret_access_key.get_secret_value())
+    return parts
 
 
 def build_caption_backend(settings, inf=None, *, entry=None) -> CaptionBackend:

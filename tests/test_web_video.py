@@ -2,6 +2,7 @@
 §13, §13.1, §13.2). The models client is `FakeVideoModels` (tests/test_video.py), a fake at
 the real `ModelsClient` contract, so the film job, the stitch and the store all run for real."""
 
+import json
 import re
 import time
 from collections.abc import Callable
@@ -324,6 +325,176 @@ def test_the_jetson_film_page_offers_make_video_when_the_video_service_is_set_up
 
     assert MAKE_VIDEO in Page(page).targets()
     assert "Make video" in visible_text(page)
+
+
+# --- TECH-216: the film page names the missing part; no change under a running video ----
+
+PAIR_URL = "https://anemica-settings-qa.example.invalid"
+CALLER_TOKEN = "ak_live_qa_settings_caller_token_7Qf29xK4"
+PAIR = {"url": PAIR_URL, "token": CALLER_TOKEN}
+NO_PAIR = VideoSpec(offered=False, model=None,
+                    reason="the anemica address and caller token are not set",
+                    missing="address_and_token")
+NO_CLIP_STORE = VideoSpec(offered=False, model=None,
+                          reason="the clip store is not set up in the models service environment",
+                          missing="clip_store")
+NO_PAIR_LINES = ("anemica address and caller token", "administrator enters them in settings")
+NO_CLIP_STORE_LINES = ("clip store",)
+RUSSIAN_ANEMICA_SENTENCE = re.compile(r"[А-Яа-яЁё][^.]*anemica|anemica[^.]*[А-Яа-яЁё]")
+BEING_MADE_LINE = "a video is being made"
+SAVE_PAIR = "/settings/video"
+CLEAR_PAIR = "/settings/video/clear"
+
+
+def _saved_pair(settings: Settings) -> dict | None:
+    path = settings.video_service_path
+    if not path.exists():
+        return None
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    return {key: stored.get(key) for key in PAIR}
+
+
+@pytest.mark.parametrize(("spec", "lines"), [
+    pytest.param(NO_PAIR, NO_PAIR_LINES, id="no-address-and-token"),
+    pytest.param(NO_CLIP_STORE, NO_CLIP_STORE_LINES, id="no-clip-store"),
+])
+def test_the_film_page_names_the_missing_part_and_offers_no_make_video(
+        settings, monkeypatch, spec, lines):
+    app = _app(settings, monkeypatch, FakeVideoModels(spec=spec))
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        page = browser.get(FILM_PAGE).text
+
+    text = _text(page).lower()
+    assert all(line in text for line in lines), text
+    assert MAKE_VIDEO not in Page(page).targets()
+
+
+@pytest.mark.parametrize(("spec", "lines"), [
+    pytest.param(NO_PAIR, NO_PAIR_LINES, id="no-address-and-token"),
+    pytest.param(NO_CLIP_STORE, NO_CLIP_STORE_LINES, id="no-clip-store"),
+])
+def test_a_direct_make_video_without_the_missing_part_is_a_409_that_names_it(
+        settings, monkeypatch, spec, lines):
+    unset = FakeVideoModels(spec=spec)
+    app = _app(settings, monkeypatch, unset)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        refused = browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+
+    assert refused.status_code == 409, refused.status_code
+    text = _text(refused.text).lower()
+    assert all(line in text for line in lines), text
+    assert unset.films == [] and unset.pictures == []
+
+
+def test_the_russian_film_page_names_the_missing_address_and_token(settings, monkeypatch):
+    app = _app(settings, monkeypatch, FakeVideoModels(spec=NO_PAIR))
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        store_language(browser, "ru")
+        page = browser.get(FILM_PAGE).text
+
+    text = _text(page)
+    assert NOT_SET_UP_LINE_RU not in text, text
+    assert not any(line in text.lower() for line in NO_PAIR_LINES), text
+    assert RUSSIAN_ANEMICA_SENTENCE.search(text), text
+    assert MAKE_VIDEO not in Page(page).targets()
+
+
+@pytest.mark.parametrize(("route", "form", "before"), [
+    pytest.param(SAVE_PAIR, PAIR, None, id="save"),
+    pytest.param(CLEAR_PAIR, {}, PAIR, id="clear"),
+])
+def test_settings_refuse_to_change_the_pair_while_a_video_is_made(
+        settings, monkeypatch, route, form, before):
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    if before is not None:
+        settings.video_service_path.write_text(json.dumps(before), encoding="utf-8")
+    with TestClient(app) as browser:
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            assert held.entered.wait(EVENT_WAIT_S), "the job never polled its film job"
+            refused = browser.post(route, data=form)
+        finally:
+            browser.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"}, follow_redirects=False)
+            _settle(app, held)
+
+    assert refused.status_code == 409, refused.status_code
+    assert BEING_MADE_LINE in _text(refused.text).lower(), _text(refused.text)
+    assert f"/feed/{MEMORY}" in {
+        target.partition("?")[0] for target in Page(refused.text).targets()}
+    assert _saved_pair(settings) == before
+
+
+def test_settings_refuse_to_change_the_pair_while_a_cancelled_video_still_stops_its_job(
+        settings, monkeypatch):
+    # A new pair would send the cancel of the old anemica job to another caller: its GPU stays rented.
+    held = FakeVideoModels(hold_first=True)
+    app = _app(settings, monkeypatch, held)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            assert held.entered.wait(EVENT_WAIT_S), "the job never polled its film job"
+            browser.post(f"{MAKE_VIDEO}/cancel", data={"lang": "en"}, follow_redirects=False)
+            refused = browser.post(SAVE_PAIR, data=PAIR)
+        finally:
+            _settle(app, held)
+
+    assert refused.status_code == 409, refused.status_code
+    assert BEING_MADE_LINE in _text(refused.text).lower(), _text(refused.text)
+    assert _saved_pair(settings) is None
+
+
+@pytest.mark.parametrize(("video_waits", "status", "saved"), [
+    pytest.param(False, 200, PAIR, id="prepare-alone"),
+    pytest.param(True, 409, None, id="video-waits-behind-prepare"),
+])
+def test_a_film_prepare_lets_settings_change_the_pair_but_a_video_waiting_behind_it_does_not(
+        settings, monkeypatch, video_waits, status, saved):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+
+    def held_prepare(*args, **kwargs) -> None:
+        entered.set()
+        release.wait(JOB_WAIT_S)
+
+    monkeypatch.setattr("web.app.build_presentation", held_prepare)
+    fake = FakeVideoModels()
+    app = _app(settings, monkeypatch, fake)
+    make_ready_film(app.state.context.conn, _stores(settings), seconds=QUICK_SHOTS)
+    with TestClient(app) as browser:
+        try:
+            browser.post(f"/feed/{MEMORY}/prepare", data={"lang": "en"}, follow_redirects=False)
+            assert entered.wait(EVENT_WAIT_S), "the film Prepare never started"
+            if video_waits:
+                browser.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+            answer = browser.post(SAVE_PAIR, data=PAIR)
+        finally:
+            release.set()
+            _settle(app, fake)
+
+    assert answer.status_code == status, answer.status_code
+    assert _saved_pair(settings) == saved
+    assert (f"/feed/{MEMORY}" in {
+        target.partition("?")[0] for target in Page(answer.text).targets()}) == video_waits
+
+
+def test_settings_save_the_pair_once_the_video_has_ended(client, settings):
+    conn = client.app.state.context.conn
+    client.post(MAKE_VIDEO, data={"lang": "en"}, follow_redirects=False)
+    ended = _wait_until(lambda: bool(_ready_video_ids(conn, 1))
+                        and not getattr(client.app.state, "feed_slot_busy", False))
+
+    saved = client.post(SAVE_PAIR, data=PAIR)
+
+    assert ended, "the video never ended"
+    assert saved.status_code == 200, saved.status_code
+    assert _saved_pair(settings) == PAIR
 
 
 # --- TECH-186 AC2: the stages of the film job in Russian -----------------------------
